@@ -73,18 +73,22 @@ Describe 'The script that creates the role group' {
     BeforeEach {
         # An Exchange organization with nothing in it. Every call that changes something is noted
         $global:Org = @{ Groups = @(); Scopes = @(); Given = @(); Members = @(); Did = @() }
-        function global:Get-RoleGroup { $global:Org.Groups }
-        function global:Get-ManagementScope { $global:Org.Scopes }
-        function global:Get-ManagementRoleAssignment { param($RoleAssignee) $global:Org.Given }
-        function global:Get-RoleGroupMember { param($Identity, $ResultSize) $global:Org.Members }
-        function global:Get-OrganizationalUnit { param($Identity) [PSCustomObject]@{ CanonicalName = 'x.test/Staff' } }
+        function global:Get-RoleGroup { [CmdletBinding()] param() $global:Org.Groups }
+        function global:Get-ManagementScope { [CmdletBinding()] param() $global:Org.Scopes }
+        function global:Get-ManagementRoleAssignment { [CmdletBinding()] param($RoleAssignee) $global:Org.Given }
+        function global:Get-RoleGroupMember { [CmdletBinding()] param($Identity, $ResultSize) $global:Org.Members }
+        function global:Get-OrganizationalUnit { [CmdletBinding()] param($Identity) [PSCustomObject]@{ CanonicalName = 'x.test/Staff' } }
         function global:Get-Mailbox { [CmdletBinding()] param($ResultSize, $OrganizationalUnit, $Filter) [PSCustomObject]@{ PrimarySmtpAddress = 'q@x.test' } }
-        function global:New-ManagementScope { param($Name, $RecipientRoot, $RecipientRestrictionFilter) $global:Org.Did += "scope $Name $RecipientRoot $RecipientRestrictionFilter"; $global:Org.Scopes += [PSCustomObject]@{ Name = $Name; RecipientRoot = $RecipientRoot; RecipientFilter = "($RecipientRestrictionFilter)" } }
+        function global:New-ManagementScope { [CmdletBinding()] param($Name, $RecipientRoot, $RecipientRestrictionFilter)
+            # Like a command of a remote session: it does not see the preference of the script
+            if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
+            if ($global:Org.ScopeFails) { Write-Error 'no right to do that'; return }
+            $global:Org.Did += "scope $Name $RecipientRoot $RecipientRestrictionFilter"; $global:Org.Scopes += [PSCustomObject]@{ Name = $Name; RecipientRoot = $RecipientRoot; RecipientFilter = "($RecipientRestrictionFilter)" } }
         function global:New-RoleGroup {
-            param($Name, $Roles, $CustomRecipientWriteScope, $Members, $Description)
+            [CmdletBinding()] param($Name, $Roles, $CustomRecipientWriteScope, $Members, $Description)
             $global:Org.Did += "group $Name $($Roles -join '+') '$CustomRecipientWriteScope' $($Members -join '+')"
             $global:Org.Groups += [PSCustomObject]@{ Name = $Name }
-            foreach ($r in $Roles) { $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $Name; Role = $r; CustomRecipientWriteScope = $CustomRecipientWriteScope; Enabled = $true } }
+            foreach ($r in $Roles) { $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $Name; Role = $r; CustomRecipientWriteScope = $(if ($r -notlike 'View-Only*') { $CustomRecipientWriteScope }); RecipientOrganizationalUnitScope = ''; Enabled = $true } }
             foreach ($m in $Members) { $global:Org.Members += [PSCustomObject]@{ SamAccountName = ($m -split '\\')[-1]; Name = 'n' } }
         }
         $script:Use = @{ OrganizationalUnit = 'Staff'; QuarantineMailbox = 'q@x.test'; Member = 'X\anna' }
@@ -124,6 +128,7 @@ Describe 'The script that creates the role group' {
         @{ Name = 'one role more'; Do = { $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = 'ExchangeReSearch Operators'; Role = 'Mailbox Import Export'; CustomRecipientWriteScope = ''; Enabled = $true } }; Say = "also has the role 'Mailbox Import Export'" }
         @{ Name = 'one role less'; Do = { $global:Org.Given = @($global:Org.Given[0]) }; Say = "does not have the role 'View-Only Recipients'" }
         @{ Name = 'a role for all mailboxes'; Do = { $global:Org.Given[0].CustomRecipientWriteScope = '' }; Say = "role 'ApplicationImpersonation' of the group is for the whole organization, not for scope" }
+        @{ Name = 'a role for another OU'; Do = { $global:Org.Given[0].CustomRecipientWriteScope = ''; $global:Org.Given[0].RecipientOrganizationalUnitScope = 'x.test/All' }; Say = "is for the OU 'x.test/All', not for scope" }
         @{ Name = 'another OU in the scope'; Do = { $global:Org.Scopes[0].RecipientRoot = 'x.test' }; Say = "has the OU 'x.test', not 'x.test/Staff'" }
         @{ Name = 'another filter in the scope'; Do = { $global:Org.Scopes[0].RecipientFilter = 'Name -like "*"' }; Say = 'has the filter' }
         @{ Name = 'a role that is switched off'; Do = { $global:Org.Given[1].Enabled = $false }; Say = 'is switched off' }
@@ -140,6 +145,14 @@ Describe 'The script that creates the role group' {
         $null = & $script:Go @{ Apply = $true }
         & $script:Go @{ Apply = $true; Member = 'X\anna,X\boris' } | Should -Match 'Not in the group: X\\boris\. This script does not change the members'
         $global:Org.Did.Count | Should -Be 2
+    }
+
+    It 'a scope that was not created is no scope: no group without it' {
+        $global:Org.ScopeFails = $true
+        $t = & $script:Refused @{ Apply = $true } 2>&1
+        "$t" | Should -Match 'THROWN .*no right to do that'
+        "$t" | Should -Not -Match 'Created'
+        $global:Org.Groups.Count | Should -Be 0
     }
 
     It 'a quarantine mailbox outside the scope stops it before anything is created' {

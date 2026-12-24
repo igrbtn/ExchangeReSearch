@@ -52,6 +52,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The commands of a remote session do not see the preference above: each is told
+$stop = @{ ErrorAction = 'Stop' }
 $roles = @('ApplicationImpersonation', 'View-Only Recipients')
 $commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
 $Member = @($Member | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -87,14 +89,14 @@ try {
     if (-not $WholeOrganization) {
         $filter = if ($RecipientFilter) { $RecipientFilter } else { "RecipientType -eq 'UserMailbox'" }
         if ($OrganizationalUnit) {
-            $unit = @(Get-OrganizationalUnit -Identity $OrganizationalUnit)
+            $unit = @(Get-OrganizationalUnit -Identity $OrganizationalUnit @stop)
             if ($unit.Count -ne 1) { throw "'$OrganizationalUnit' is the name of $($unit.Count) OUs. Give the full name, such as contoso.com/Staff." }
             $root = "$($unit[0].CanonicalName)"
             $find.OrganizationalUnit = $root
         }
         $find.Filter = $filter
     }
-    $inside = @(Get-Mailbox @find -WarningAction SilentlyContinue | ForEach-Object { "$($_.PrimarySmtpAddress)" })
+    $inside = @(Get-Mailbox @find @stop -WarningAction SilentlyContinue | ForEach-Object { "$($_.PrimarySmtpAddress)" })
     "Group:   $GroupName"
     "Roles:   $($roles -join ', ')"
     if ($WholeOrganization) { 'Scope:   THE WHOLE ORGANIZATION' }
@@ -108,26 +110,29 @@ try {
 
     # --- What is there ---
     $different = @()
-    $scope = if (-not $WholeOrganization) { @(Get-ManagementScope | Where-Object { "$($_.Name)" -eq $ScopeName })[0] }
+    $scope = if (-not $WholeOrganization) { @(Get-ManagementScope @stop | Where-Object { "$($_.Name)" -eq $ScopeName })[0] }
     if ($scope) {
         if ("$($scope.RecipientRoot)" -ne $root) { $different += "scope '$ScopeName' has the OU '$($scope.RecipientRoot)', not '$root'" }
         if ((Get-FilterText $scope.RecipientFilter) -ne (Get-FilterText $filter)) { $different += "scope '$ScopeName' has the filter '$($scope.RecipientFilter)', not '$filter'" }
     }
-    $group = @(Get-RoleGroup | Where-Object { "$($_.Name)" -eq $GroupName })[0]
+    $group = @(Get-RoleGroup @stop | Where-Object { "$($_.Name)" -eq $GroupName })[0]
     $newMember = @()
     if ($group) {
-        $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
+        $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName @stop | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
         $names = @($given | ForEach-Object { "$($_.Role)" } | Select-Object -Unique)
         foreach ($r in $names) { if ($r -notin $roles) { $different += "group '$GroupName' also has the role '$r'" } }
         foreach ($r in $roles) { if ($r -notin $names) { $different += "group '$GroupName' does not have the role '$r'" } }
         foreach ($a in $given) {
-            $has = if ("$($a.CustomRecipientWriteScope)") { "scope '$($a.CustomRecipientWriteScope)'" } else { 'the whole organization' }
+            $has = if ("$($a.CustomRecipientWriteScope)") { "scope '$($a.CustomRecipientWriteScope)'" }
+                elseif ("$($a.RecipientOrganizationalUnitScope)") { "the OU '$($a.RecipientOrganizationalUnitScope)'" }
+                else { 'the whole organization' }
             $want = if ($WholeOrganization) { 'the whole organization' } else { "scope '$ScopeName'" }
-            if ("$($a.Role)" -in $roles -and $has -ne $want) { $different += "role '$($a.Role)' of the group is for $has, not for $want" }
+            # A role that only reads takes no scope: Exchange leaves it out
+            if ("$($a.Role)" -eq 'ApplicationImpersonation' -and $has -ne $want) { $different += "role '$($a.Role)' of the group is for $has, not for $want" }
             if ("$($a.Enabled)" -eq 'False') { $different += "role '$($a.Role)' of the group is switched off" }
         }
         # By any of the names an account has
-        $there = @(Get-RoleGroupMember -Identity $GroupName -ResultSize Unlimited | ForEach-Object { "$($_.SamAccountName)"; "$($_.Alias)"; "$($_.Name)"; "$($_.PrimarySmtpAddress)"; "$($_.DistinguishedName)" } | Where-Object { $_ })
+        $there = @(Get-RoleGroupMember -Identity $GroupName -ResultSize Unlimited @stop | ForEach-Object { "$($_.SamAccountName)"; "$($_.Alias)"; "$($_.Name)"; "$($_.PrimarySmtpAddress)"; "$($_.DistinguishedName)" } | Where-Object { $_ })
         $newMember = @($Member | Where-Object { $_ -notin $there -and ($_ -split '\\')[-1] -notin $there -and ($_ -split '@')[0] -notin $there })
     }
     if ($different) {
@@ -152,13 +157,13 @@ try {
     if (-not $WholeOrganization -and -not $scope) {
         $new = @{ Name = $ScopeName; RecipientRestrictionFilter = $filter }
         if ($root) { $new.RecipientRoot = $root }
-        $null = New-ManagementScope @new
+        $null = New-ManagementScope @new @stop
         "Created: management scope '$ScopeName'"
     }
     $new = @{ Name = $GroupName; Roles = $roles; Description = 'Operators of ExchangeReSearch. ApplicationImpersonation opens the full content of every mailbox in the scope.' }
     if (-not $WholeOrganization) { $new.CustomRecipientWriteScope = $ScopeName }
     if ($Member) { $new.Members = $Member }
-    $null = New-RoleGroup @new
+    $null = New-RoleGroup @new @stop
     "Created: role group '$GroupName'"
     'The roles work in new sessions; Exchange can take some minutes to notice them.'
 }
