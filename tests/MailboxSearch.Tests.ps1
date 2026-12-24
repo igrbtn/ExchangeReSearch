@@ -75,6 +75,8 @@ Describe 'A mailbox that was read' {
         $script:EwsParents = 2
         $script:Box.Items = @(& $script:NewItem 'I1' 'f2')
         try { & $script:Short (& $script:Look) | Should -Be 'Checked||I1' } finally { $script:EwsParents = 100 }
+        # Two for the lists of folders, two for the mailbox with its three folders, one for Recoverable Items
+        $script:Box.Mailbox.Count | Should -Be 5
     }
 
     It 'the entry an invitation has left in the calendar comes along, an other mail about it does not' {
@@ -133,6 +135,13 @@ Describe 'A mailbox that was not read to its end is never clean' {
         $r = & $script:Look
         & $script:Short $r | Should -Be 'NotChecked|Partial|I1,I2'
         $r.Reason | Should -Be 'mailbox: \Inbox: ErrorInternalServerError: text'
+    }
+
+    It 'a mail goes away between two pages: the one that has moved up in its place is not lost' {
+        $script:Box.Limit = 2
+        $script:Box.Items = @(foreach ($i in 1..4) { & $script:NewItem "I$i" 'F1' })
+        $script:Box.Fail['FindItem F1'] = { param($Offset) if ($Offset -eq 2) { $script:Box.Items = @($script:Box.Items | Where-Object { $_.Id -ne 'I1' }) } }
+        & $script:Short (& $script:Look) | Should -Be 'Checked||I2,I3,I4'
     }
 
     It 'mail comes in between two pages: read again; when it never stops: not read' {
