@@ -207,7 +207,7 @@ function Read-IncidentJournal {
         Entries of the journal in a folder, and Damage: what is wrong with it, or nothing. A
         damaged line is named and left out, the rest is there. Never throws for what is in the file.
     .DESCRIPTION
-        Torn is a last line without its end: Line, From (its first byte), Bytes and Text. It was
+        Torn is a last line without its end: Line, From (its first byte), Bytes, Text and Base64. It was
         never on the disk as a whole, so nobody has acted on it. It is no damage and no entry;
         Repair-IncidentJournal cuts it off.
     #>
@@ -241,7 +241,7 @@ function Read-IncidentJournal {
         $null = $entries.Add($e)
     }
     if ($end -lt $bytes.Length) {
-        $r.Torn = [PSCustomObject]@{ Line = $line + 1; From = $end; Bytes = $bytes.Length - $end; Text = $script:IncidentUtf8.GetString($bytes, $end, $bytes.Length - $end) }
+        $r.Torn = [PSCustomObject]@{ Line = $line + 1; From = $end; Bytes = $bytes.Length - $end; Text = $script:IncidentUtf8.GetString($bytes, $end, $bytes.Length - $end); Base64 = [Convert]::ToBase64String($bytes, $end, $bytes.Length - $end) }
         if ($r.Torn.Text -match '^\{"v":(\d{1,9})' -and [int]$Matches[1] -gt $script:IncidentFormat) { $wrong = @("it was written by a newer version of the program (format $($Matches[1]), this version knows $script:IncidentFormat)") }
     }
     if ($wrong.Count -eq 0 -and ($entries.Count -eq 0 -or $entries[0].type -cne 'INCIDENT')) { $wrong += 'the journal has no beginning' }
@@ -256,7 +256,8 @@ function Repair-IncidentJournal {
         Cut off the last line of a journal when it has no end, and write down what was cut.
         Nothing else is ever repaired. The caller holds the lock; the handle gets Next and Damage.
     .DESCRIPTION
-        What is cut goes into a file of its own first: a crash after the cut would lose it.
+        What is cut goes into a file of its own first: a crash after the cut would lose it. When
+        the entry CUT is missing after such a crash, it is written now.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Incident)
@@ -265,18 +266,33 @@ function Repair-IncidentJournal {
     $Incident.Next = $journal.Next
     $Incident.Damage = $journal.Damage
     $torn = $journal.Torn
-    if (-not $torn -or $journal.Damage) { return }
+    if ($journal.Damage) { return }
     try {
-        $path = Get-IncidentFilePath -Path $Incident.Path -Kind 'cut' -Number (Get-NextFileNumber -Path $Incident.Path -Kind 'cut')
-        $null = Write-IncidentFile -Path $path -Kind 'cut' -Fact ([ordered]@{ incident = $Incident.Number; line = $torn.Line; from = $torn.From; bytes = $torn.Bytes; text = $torn.Text })
-        $stream = [System.IO.File]::Open((Join-Path $Incident.Path 'journal.jsonl'), 'Open', 'ReadWrite', 'Read')
-        try {
-            if ($stream.Length -ne $torn.From + $torn.Bytes) { throw 'it has changed meanwhile' }
-            $stream.SetLength($torn.From)
-            $stream.Flush($true)
-        } finally { $stream.Dispose() }
-        $null = Add-IncidentEntry -Incident $Incident -Type CUT -With @{ line = $torn.Line; bytes = $torn.Bytes; entry = (Get-TornType -Text $torn.Text); file = (Split-Path $path -Leaf) }
+        if ($torn) {
+            $path = Get-IncidentFilePath -Path $Incident.Path -Kind 'cut' -Number (Get-NextFileNumber -Path $Incident.Path -Kind 'cut')
+            # The bytes too: the cut may go through the middle of a letter
+            $null = Write-IncidentFile -Path $path -Kind 'cut' -Fact ([ordered]@{ incident = $Incident.Number; line = $torn.Line; from = $torn.From; bytes = $torn.Bytes; text = $torn.Text; base64 = $torn.Base64 })
+            $stream = [System.IO.File]::Open((Join-Path $Incident.Path 'journal.jsonl'), 'Open', 'ReadWrite', 'Read')
+            try {
+                if ($stream.Length -ne $torn.From + $torn.Bytes) { throw 'it has changed meanwhile' }
+                $stream.SetLength($torn.From)
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+        }
+        foreach ($name in @(Get-LooseCut -Path $Incident.Path -Entry $journal.Entries)) {
+            # One that cannot be read may have been anything
+            $fact = try { (Read-IncidentFile -Path (Join-Path $Incident.Path $name) -Kind 'cut').Fact } catch { $null }
+            $null = Add-IncidentEntry -Incident $Incident -Type CUT -With @{ line = $fact.line; bytes = $fact.bytes; entry = (Get-TornType -Text "$($fact.text)"); file = $name }
+        }
     } catch { throw "The last line of the journal has no end and could not be cut off: $(Get-PlainError $_)" }
+}
+
+function Get-LooseCut {
+    # Names of the files with a cut line that no entry CUT names: the program ended in between
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [AllowEmptyCollection()][array]$Entry = @())
+    $named = @($Entry | Where-Object { $_.type -ceq 'CUT' } | ForEach-Object { "$($_.file)" })
+    foreach ($f in [System.IO.Directory]::GetFiles($Path, 'cut-*.jsonl') | Sort-Object) { $name = Split-Path $f -Leaf; if ($name -match '\.jsonl\z' -and $named -notcontains $name) { $name } }
 }
 
 function Get-TornType {

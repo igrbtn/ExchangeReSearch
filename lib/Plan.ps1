@@ -16,6 +16,8 @@ $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid
 $script:PlanClockSec = 60
 $script:PlanCut = 'the last entry of its journal was written only in part'
+# Kinds of a line without its end that may have ended the plan. CUT stands for an earlier one
+$script:MayExpire = 'EXPIRED', 'CUT', ''
 
 function Get-OperatorName {
     # Of the logon, not of the environment, which anybody can set
@@ -91,7 +93,8 @@ function Get-PlanReason {
     $byClock = ($Now.ToUniversalTime() - $made).TotalSeconds
     $byUptime = $Uptime - [double]$Fact.uptime
     if ([math]::Max($byClock, $byUptime) -ge ($until - $made).TotalSeconds) { return "it was valid until $($until.ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture))" }
-    if ($byUptime -lt 0) { return 'the computer was started again since it was made' }
+    # The second: it was started after the plan was made
+    if ($byUptime -lt 0 -or $byClock -ge $Uptime) { return 'the computer was started again since it was made' }
     if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { return 'the clock of this computer was changed since it was made' }
     if ($Server -and $Server -ne "$($Fact.server)") { return "the window is connected to $Server, and it was made on $($Fact.server)" }
     if ($Ews -and $Ews -ne "$($Fact.ews)") { return "mailboxes are read through $Ews now, and it was made through $($Fact.ews)" }
@@ -117,33 +120,40 @@ function Get-PlanState {
 function Get-SearchAge {
     <#
     .SYNOPSIS
-        Age of what a search has found: Ended and Seconds of the oldest part that is still in
+        Age of what a search has found: Began and Seconds of the oldest part that is still in
         use, and Wrong, why it cannot be told. Nothing when no mailbox was read.
     .DESCRIPTION
-        Continue reads only what is open, so results of several times stand side by side. The
-        longer one of the two times counts, as for a plan.
+        Counted from the beginning of a part: its first mailbox was read then. Continue reads
+        only what is open, so results of several times stand side by side. The longer one of the
+        two times counts, as for a plan.
     .PARAMETER Parts
-        By the number of the search: search, ended, uptime and computer.
+        By the number of the search: search, started, uptime (of the start), ended and computer.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Parts, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec))
     $used = @{}
     foreach ($r in $Progress.Values) { if ($r.State -eq 'Checked' -or $r.Found) { $used["$($r.Part)"] = $true } }
+    $utc = $Now.ToUniversalTime()
+    # When this computer was started, as its clock has it now
+    $boot = $utc.AddSeconds(-$Uptime)
     $age = $null
     foreach ($key in $used.Keys) {
         $part = $Parts[$key]
+        $began = if ($part) { ConvertTo-UtcTime $part.started }
         $ended = if ($part) { ConvertTo-UtcTime $part.ended }
-        if ($null -eq $ended -or $part.uptime -isnot [ValueType]) { return [PSCustomObject]@{ Ended = $null; Seconds = 0; Wrong = 'when a part of this search was made is not known' } }
-        $sec = $byClock = ($Now.ToUniversalTime() - $ended).TotalSeconds
-        $wrong = if ($byClock -lt -$script:PlanClockSec) { 'the clock of this computer was changed since the search' } else { '' }
-        # Without a new start of the computer both times have to agree
-        if ("$($part.computer)" -eq [Environment]::MachineName -and $Uptime -ge [double]$part.uptime) {
+        if ($null -eq $began -or $null -eq $ended -or $part.uptime -isnot [ValueType]) { return [PSCustomObject]@{ Began = $null; Seconds = 0; Wrong = 'when a part of this search was made is not known' } }
+        $sec = $byClock = ($utc - $began).TotalSeconds
+        $changed = ($utc - $ended).TotalSeconds -lt -$script:PlanClockSec
+        if ("$($part.computer)" -eq [Environment]::MachineName) {
             $byUptime = $Uptime - [double]$part.uptime
-            if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { $wrong = 'the clock of this computer was changed since the search' }
-            $sec = [math]::Max($byClock, $byUptime)
+            # Started again after the part has ended: only the clock is left. Else both times have to agree
+            if ($boot -lt $ended) {
+                if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { $changed = $true }
+                $sec = [math]::Max($byClock, $byUptime)
+            }
         }
-        if ($wrong) { return [PSCustomObject]@{ Ended = $ended; Seconds = $sec; Wrong = $wrong } }
-        if ($null -eq $age -or $sec -gt $age.Seconds) { $age = [PSCustomObject]@{ Ended = $ended; Seconds = $sec; Wrong = '' } }
+        if ($changed) { return [PSCustomObject]@{ Began = $began; Seconds = $sec; Wrong = 'the clock of this computer was changed since the search' } }
+        if ($null -eq $age -or $sec -gt $age.Seconds) { $age = [PSCustomObject]@{ Began = $began; Seconds = $sec; Wrong = '' } }
     }
     $age
 }
@@ -155,7 +165,7 @@ function Assert-SearchAge {
     $age = Get-SearchAge -Progress $Progress -Parts $Parts
     if (-not $age) { throw 'No mailbox was read. Search again' }
     if ($age.Wrong) { throw "How old this search is cannot be told: $($age.Wrong). Search again" }
-    if ($age.Seconds -ge $Hours * 3600) { throw "$(if ($Parts.Count -gt 1) { 'The oldest part of this search' } else { 'This search' }) is from $(Format-LocalTime $age.Ended), and a plan needs one that is not older than $(Format-Count $Hours hour) (Settings). Search again" }
+    if ($age.Seconds -ge $Hours * 3600) { throw "$(if ($Parts.Count -gt 1) { 'The oldest part of this search' } else { 'This search' }) began at $(Format-LocalTime $age.Began), and a plan needs one that began less than $(Format-Count $Hours hour) ago. Search again. If a search itself takes that long, raise this limit in Settings: Search for a plan begun at most, hours ago" }
     $age
 }
 
@@ -492,7 +502,7 @@ function New-DeletionPlan {
     $all.made = Format-UtcTime $made
     $all.until = Format-UtcTime $made.AddSeconds($sec)
     $all.uptime = Get-UptimeSec
-    $all.searched = Format-UtcTime $age.Ended
+    $all.searched = Format-UtcTime $age.Began
     $all.computer = [Environment]::MachineName
     $all.operator = Get-OperatorName
     $all.program = $script:ProgramVersion
@@ -557,7 +567,7 @@ function Get-PlanNumber {
     & $row 'Quarantine mailbox' $(if ("$($Fact.quarantine)") { $Fact.quarantine } else { 'not set' }) (-not "$($Fact.quarantine)")
     $made = ConvertTo-UtcTime $Fact.made
     $searched = ConvertTo-UtcTime $Fact.searched
-    & $row 'Searched' $(if ($searched) { "$(Format-LocalTime $searched), $(Format-Age ($made - $searched).TotalSeconds) before the plan" } else { 'not known' })
+    & $row 'Search begun' $(if ($searched) { "$(Format-LocalTime $searched), $(Format-Age ($made - $searched).TotalSeconds) before the plan" } else { 'not known' })
     & $row 'Made' "$(Format-LocalTime (ConvertTo-UtcTime $Fact.made)) by $($Fact.operator)"
     & $row 'Valid until' (Format-LocalTime (ConvertTo-UtcTime $Fact.until))
     & $row 'Server' "$($Fact.server), read through $($Fact.ews)"
@@ -676,17 +686,30 @@ function Get-IncidentStory {
             }
             'PLAN' {
                 $story.Plan = $e; $story.Expired = '' ; $story.Ended = $false
-                if (-not $story.Search -or -not $story.Search.Outcome -or $e.searchResult -ne $story.Search.Outcome.n) { $wrong = "the plan in entry $($e.n) of the journal is not of the search before it" }
+                # A Continue that was killed leaves the result it went on from, and a plan may be made of that
+                $of = if ($story.Search) { if ($story.Search.Outcome) { $story.Search.Outcome } else { $story.Search.Before } }
+                if (-not $of -or $e.searchResult -ne $of.n) { $wrong = "the plan in entry $($e.n) of the journal is not of the search before it" }
             }
             'EXPIRED' { if ($story.Plan -and $e.plan -eq $story.Plan.plan) { $story.Expired = "$($e.reason)" } }
             'ENDED' { $story.Ended = $true }
-            'CUT' { if ($story.Plan -and -not $story.Expired -and $e.entry -cin 'EXPIRED', '') { $story.Expired = $script:PlanCut } }
+            'CUT' { if ($story.Plan -and -not $story.Expired -and $e.entry -cin $script:MayExpire) { $story.Expired = $script:PlanCut } }
         }
         if ($wrong -and -not $story.Damage) { $story.Damage = $wrong }
     }
     # The line without an end may have been the word that the plan is over
-    if ($story.Torn -and $story.Plan -and -not $story.Expired -and (Get-TornType -Text $story.Torn.Text) -cin 'EXPIRED', '') { $story.Expired = $script:PlanCut }
+    if ($story.Torn -and $story.Plan -and -not $story.Expired -and (Get-TornType -Text $story.Torn.Text) -cin $script:MayExpire) { $story.Expired = $script:PlanCut }
+    # Cut off, and the entry that says so is not there: nobody knows what it was
+    if ($story.Plan -and -not $story.Expired -and @(Get-LooseCut -Path $Path -Entry $journal.Entries).Count) { $story.Expired = $script:PlanCut }
     $story
+}
+
+function Repair-Incident {
+    # Repair-IncidentJournal, but nothing is written into an incident that can only be looked at:
+    # a copy of a folder or a wrong chain is seen only in the whole journal
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Incident)
+    $damage = (Get-IncidentStory -Path $Incident.Path).Damage
+    if ($damage) { $Incident.Damage = $damage } else { Repair-IncidentJournal -Incident $Incident }
 }
 
 function Get-StoryView {

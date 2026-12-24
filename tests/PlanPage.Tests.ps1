@@ -198,10 +198,10 @@ Describe 'Make plan' {
         $n = @($all | Where-Object { $_.type -eq 'RESULT' -and $_.action -eq 'Search' })[0].n
         $e = @($all | Where-Object { $_.type -eq 'PLAN' })[0]
         "$($e.searchResult)|$($e.doubt)|$($e.quarantine)|$(@($all | Where-Object { $_.type -eq 'INTENT' -and $_.action -eq 'Plan' })[0].searchResult)" | Should -Be "$n|The list may not be complete|quar@x.test|$n"
-        ConvertTo-UtcTime $e.searched | Should -Be (ConvertTo-UtcTime @($s.Parts.Values)[0].ended)
+        ConvertTo-UtcTime $e.searched | Should -Be (ConvertTo-UtcTime @($s.Parts.Values)[0].started)
         # The file of the search has the time of its part, and each mailbox names the part
         $f = Read-IncidentFile -Path (Join-Path $script:App.Incident.Record.Folder.Path 'search-001.jsonl') -Kind 'search'
-        "$(@($f.Fact.parts).Count) $($f.Fact.parts[0].search) $($f.Fact.parts[0].ended) $(@($f.Rows | Where-Object address -EQ 'a@x.test')[0].part)" | Should -Be "1 1 $($e.searched) 1"
+        "$(@($f.Fact.parts).Count) $($f.Fact.parts[0].search) $($f.Fact.parts[0].started) $(@($f.Rows | Where-Object address -EQ 'a@x.test')[0].part)" | Should -Be "1 1 $($e.searched) 1"
         # The quarantine is another one now, or none
         & $script:State | Should -BeLike '3 messages*'
         Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }
@@ -220,19 +220,35 @@ Describe 'Make plan' {
 
     It 'is refused from a search that is older than the limit, and the page says so before' {
         & $script:Searched
-        $script:Tab.LblDetail.Text | Should -BeLike '*Results of 20*, less than a minute ago*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Results of a search begun at 20*, less than a minute ago*'
         $script:Tab.LblDetail.Text | Should -Not -BeLike '*search again*'
-        foreach ($x in $script:App.Search.Incident.Parts.Values) { $x.ended = Format-UtcTime ([datetime]::UtcNow.AddMinutes(-245)); $x.uptime -= 245 * 60 }
+        foreach ($x in $script:App.Search.Incident.Parts.Values) { $x.started = $x.ended = Format-UtcTime ([datetime]::UtcNow.AddMinutes(-245)); $x.uptime -= 245 * 60 }
         # The page counts on by itself
         $script:App.Incident.Record.NextAge = [datetime]::MinValue
         & $script:App.Tabs[0].Tick
-        $script:Tab.LblDetail.Text | Should -BeLike '*4 h 5 min ago. A plan needs a search not older than 4 hours: search again*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*4 h 5 min ago. A plan needs one begun less than 4 hours ago (Settings): search again*'
         & $script:Click 'BtnPlan'; & $script:RunPlan
-        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made. This search is from *not older than 4 hours*'
+        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made. This search began at *less than 4 hours ago. Search again. If a search itself takes that long, raise this limit in Settings*'
         Save-AppSettings @{ SearchValidHours = 5 }
         & $script:Click 'BtnPlan'; & $script:RunPlan
         & $script:State | Should -BeLike '3 messages*'
-        $script:Tab.LblDetail.Text | Should -BeLike '*Searched at 20*, 4 h 5 min before the plan*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Search begun at 20*, 4 h 5 min before the plan*'
+    }
+
+    It 'the age counts from before the first mailbox was read' {
+        & $script:Window; & $script:Online
+        $script:Tab.TxtMessageId.Text = '<a@x.test>'
+        $was = Get-UptimeSec
+        & $script:Click 'BtnSearch'
+        $asked = [datetime]::UtcNow; $up = Get-UptimeSec
+        Start-Sleep -Milliseconds 1200
+        foreach ($a in 'a', 'b', 'c') { & $script:Has "$a@x.test" @(& $script:Item "i$a") }
+        & $script:Bring 'Search' $null
+        $part = @($script:App.Search.Incident.Parts.Values)[0]
+        ConvertTo-UtcTime $part.started | Should -BeLessOrEqual $asked
+        $part.uptime | Should -BeGreaterOrEqual $was
+        $part.uptime | Should -BeLessOrEqual $up
+        ((ConvertTo-UtcTime $part.ended) - (ConvertTo-UtcTime $part.started)).TotalSeconds | Should -BeGreaterThan 1.1
     }
 
     It 'is refused when the outcome of the search is not in the folder' {
@@ -569,6 +585,55 @@ Describe 'After a restart' {
         ((Read-IncidentJournal -Path $path).Entries | Select-Object -Last 2 | ForEach-Object type) -join ',' | Should -Be 'CUT,ENDED'
     }
 
+    It 'stopped, gone on, killed, a plan of what was there: it can be opened again and goes on' {
+        & $script:Searched -Stop
+        & $script:Restart; & $script:Open; & $script:Online
+        & $script:Click 'BtnContinue'
+        & $script:Restart -Killed; & $script:Open; & $script:Online
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        & $script:State | Should -BeLike '3 messages in 2 mailboxes. Valid until T|*'
+        & $script:Restart
+        $script:Tab.GridUnfinished.Items[0]['State'] | Should -BeLike '3 messages in 2 mailboxes. Valid until *'
+        & $script:Open
+        $script:App.Incident.Record.Folder.Damage | Should -BeNullOrEmpty
+        & $script:State | Should -BeLike '3 messages in 2 mailboxes. Valid until T|*'
+        & $script:Online
+        $n = & $script:JobCount 'Search'
+        & $script:Click 'BtnBack'; & $script:Click 'BtnContinue'
+        & $script:JobCount 'Search' | Should -Be ($n + 1)
+    }
+
+    It 'a copy of a folder is looked at only: opening and taking off write nothing into it' {
+        & $script:Planned
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:Restart
+        $copy = Join-Path (Split-Path $path) 'INC-2099-0001'
+        Copy-Item $path $copy -Recurse
+        $file = Join-Path $copy 'journal.jsonl'
+        [System.IO.File]::AppendAllText($file, '{"v":1,"n"')
+        $was = "$((Get-Item $file).Length) $((Get-ChildItem $copy).Count)"
+        & $script:ReadList
+        $script:Tab.GridUnfinished.Items[0]['Incident'] | Should -Be 'INC-2099-0001'
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnTakeOff'
+        $script:Tab.LblHint.Text | Should -BeLike 'INC-2099-0001 was not taken off the list: this is a copy of the folder of INC-*It stays in the list*'
+        & $script:Open
+        $script:App.Incident.Record.Folder.Damage | Should -BeLike 'this is a copy of the folder of INC-*'
+        & $script:LetGo
+        "$((Get-Item $file).Length) $((Get-ChildItem $copy).Count)" | Should -Be $was
+    }
+
+    It 'damage that the job finds makes the incident one to look at only' {
+        & $script:Planned; & $script:Restart
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnOpen'
+        $j = & $script:LastJob 'IncidentOpen'
+        $a = Read-Incident -Path $j.Request.Parameters.Path
+        $a.Story.Damage = 'the plan in entry 5 of the journal is not of the search before it'
+        & $j.OnComplete $a $j.State
+        { Add-IncidentEntry -Incident $script:App.Incident.Record.Folder -Type CLOSED } | Should -Throw '*is not of the search before it*'
+    }
+
     It 'a search that was started meanwhile is not replaced by the opened one' {
         & $script:Planned; & $script:Restart
         $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
@@ -638,7 +703,7 @@ Describe 'After a restart' {
         $s = $script:App.Search.Incident
         "$($s.Progress['a@x.test'].Part)|$($s.Progress['c@x.test'].Part)|$(@($s.Parts.Keys | Sort-Object) -join ',')" | Should -Be '1|2|1,2'
         & $script:App.Tabs[0].Tick
-        $script:Tab.LblDetail.Text | Should -BeLike '*The oldest results are of 20*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*The oldest results are of a search begun at 20*'
         & $script:Click 'BtnPlan'; & $script:RunPlan
         & $script:State | Should -BeLike '3 messages in 2 mailboxes*'
         # An invitation or a second run does not make the conditions other ones

@@ -118,6 +118,7 @@ Describe 'The journal' {
         "$($j.Damage)|$([bool]$j.Torn)|$(($j.Entries | ForEach-Object type) -join ',')" | Should -Be '|False|INCIDENT,INTENT,CUT'
         "$($j.Entries[2].line)|$($j.Entries[2].bytes)|$($j.Entries[2].entry)|$($j.Entries[2].file)" | Should -Be "3|$($bytes.Length)|$Type|cut-001.jsonl"
         (Read-IncidentFile -Path (Join-Path $i.Path 'cut-001.jsonl') -Kind 'cut').Fact.text.StartsWith($Text.Substring(0, 30)) | Should -BeTrue
+        [BitConverter]::ToString([Convert]::FromBase64String((Read-IncidentFile -Path (Join-Path $i.Path 'cut-001.jsonl') -Kind 'cut').Fact.base64)) | Should -Be ([BitConverter]::ToString($bytes))
         # What was whole is there byte for byte
         $now = [System.IO.File]::ReadAllBytes($file)
         [BitConverter]::ToString($now, 0, $good.Length) | Should -Be ([BitConverter]::ToString($good))
@@ -136,6 +137,31 @@ Describe 'The journal' {
         [System.IO.File]::WriteAllText((Join-Path $i.Path 'journal.jsonl'), '{"v":1,"n":1')
         Repair-IncidentJournal -Incident $i
         $i.Damage | Should -Be 'the journal has no beginning'
+        Close-Incident -Incident $i
+    }
+
+    It 'a journal that has grown meanwhile is not cut' {
+        $i = & $script:Fresh
+        & $script:Append $i '{"v":1,"n":2'
+        Mock Write-IncidentFile { & $script:Append $i 'more' }
+        { Repair-IncidentJournal -Incident $i } | Should -Throw '*it has changed meanwhile'
+        [System.IO.File]::ReadAllText((Join-Path $i.Path 'journal.jsonl')) | Should -BeLike '*{"v":1,"n":2more'
+        Close-Incident -Incident $i
+    }
+
+    It 'when the entry about a cut cannot be written, the next opening writes it' {
+        $i = & $script:Fresh
+        & $script:Append $i '{"v":1,"n":2,"at":"x","type":"EXPIRED"'
+        Mock Add-IncidentEntry { throw 'disk full' }
+        { Repair-IncidentJournal -Incident $i } | Should -Throw '*disk full'
+        (Read-IncidentJournal -Path $i.Path).Torn | Should -BeNullOrEmpty
+        Get-LooseCut -Path $i.Path -Entry (Read-IncidentJournal -Path $i.Path).Entries | Should -Be 'cut-001.jsonl'
+        Mock Add-IncidentEntry { $script:Told = "$Type $($With.entry) $($With.file) $($With.line)" }
+        Repair-IncidentJournal -Incident $i
+        $script:Told | Should -Be 'CUT EXPIRED cut-001.jsonl 2'
+        [System.IO.File]::WriteAllText((Join-Path $i.Path 'cut-001.jsonl'), 'x')
+        Repair-IncidentJournal -Incident $i
+        $script:Told | Should -Be 'CUT  cut-001.jsonl ' -Because 'it may have been anything'
         Close-Incident -Incident $i
     }
 

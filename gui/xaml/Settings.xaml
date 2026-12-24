@@ -62,8 +62,8 @@
                 </DockPanel>
                 <TextBlock Text="1 to 240. Counts for the next plan, one that is made keeps its time." Style="{DynamicResource LaterText}"/>
                 <DockPanel>
-                  <TextBlock Text="Search for a plan not older than, hours:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
-                  <TextBox x:Name="TxtSearchValid" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Search for a plan not older than, hours"/>
+                  <TextBlock Text="Search for a plan begun at most, hours ago:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtSearchValid" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Search for a plan begun at most, hours ago"/>
                 </DockPanel>
                 <TextBlock Text="1 to 24. The oldest part of the search counts. A plan is never valid beyond it." Style="{DynamicResource LaterText}"/>
                 <DockPanel>

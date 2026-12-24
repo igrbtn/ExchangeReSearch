@@ -27,7 +27,7 @@ BeforeAll {
     $script:Facts = [ordered]@{ incident = 'INC-2026-0001'; plan = 1; made = '2026-12-24T09:00:00.000Z'; until = '2026-12-24T09:15:00.000Z'; uptime = 1000.5; computer = 'PC1'; operator = 'D\op'; server = 'EX1'; ews = 'mail.x.test'; quarantine = 'q@x.test'; condition = (ConvertTo-ConditionFact -Condition (New-SearchCondition -MessageId 'a@x.test')); text = 'MessageId a@x.test' }
     $script:Content = { param([hashtable]$With = @{}) $a = @{ Condition = (New-SearchCondition -MessageId 'a@x.test'); With = $script:Facts }; foreach ($k in $With.Keys) { $a[$k] = $With[$k] }; New-PlanContent -Mailbox $script:Mailbox -Progress $script:Progress -Fact @{} @a }
     # Parts of a search: number -> hours ago
-    $script:Part = { param([hashtable]$Hours) $p = @{}; foreach ($n in $Hours.Keys) { $p["$n"] = [PSCustomObject]@{ search = $n; ended = (Format-UtcTime ([datetime]::UtcNow.AddHours(-$Hours[$n]))); uptime = (Get-UptimeSec) - 3600 * $Hours[$n]; computer = [Environment]::MachineName } }; $p }
+    $script:Part = { param([hashtable]$Hours) $p = @{}; foreach ($n in $Hours.Keys) { $t = Format-UtcTime ([datetime]::UtcNow.AddHours(-$Hours[$n])); $p["$n"] = [PSCustomObject]@{ search = $n; started = $t; ended = $t; uptime = (Get-UptimeSec) - 3600 * $Hours[$n]; computer = [Environment]::MachineName } }; $p }
     $script:Counts = { param($Content) ($Content.Fact.counts.GetEnumerator() | Where-Object Value | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ' }
     $script:Rows = { param($Content) $Content.Line | ConvertFrom-Json }
 }
@@ -305,10 +305,11 @@ Describe 'Until when a plan may be used' {
         @{ Name = 'the same name in another domain'; With = @{ Operator = 'E\op' }; Say = 'it was made by D\op, and you are E\op' }
         @{ Name = 'another server'; With = @{ Server = 'EX2' }; Say = 'the window is connected to EX2, and it was made on EX1' }
         @{ Name = 'another EWS address'; With = @{ Ews = 'other.x.test' }; Say = 'mailboxes are read through other.x.test now*' }
+        @{ Name = 'the computer was started again and has run for longer than then'; With = @{ Now = [datetime]::SpecifyKind([datetime]'2026-12-24T09:10:00', 'Utc'); Uptime = 100 }; Then = @{ uptime = 60 }; Say = 'the computer was started again since it was made' }
         @{ Name = 'other conditions'; With = @{ Condition = 'messageId=b@x.test' }; Say = 'the conditions of the search were changed' }
         @{ Name = 'another quarantine mailbox'; With = @{ Quarantine = 'a@x.test' }; Say = 'the quarantine mailbox is a@x.test now, and it was q@x.test' }
         @{ Name = 'no quarantine mailbox any more'; With = @{ Quarantine = '' }; Say = 'the quarantine mailbox is not set now, and it was q@x.test' }
-    ) { & $script:Why $With | Should -BeLike $Say }
+    ) { & $script:Why $With $(if ($Then) { $Then } else { @{} }) | Should -BeLike $Say }
 
     It 'a plan without a proper time is never valid: <Name>' -TestCases @(@{ Name = 'none'; Fact = @{ until = '' } }, @{ Name = 'text'; Fact = @{ until = 'soon' } }, @{ Name = 'no uptime'; Fact = @{ uptime = $null } }, @{ Name = 'end before the beginning'; Fact = @{ until = '2026-12-24T08:00:00.000Z' } }) {
         & $script:Why @{} $Fact | Should -Be 'it does not say until when it is valid'
@@ -340,9 +341,9 @@ Describe 'How old a search may be for a plan' {
 
     It 'cannot be told: <Name>' -TestCases @(
         @{ Name = 'a part without its time'; Do = { param($p) $p.Remove('2') }; Say = 'when a part of this search was made is not known' }
-        @{ Name = 'a time that is none'; Do = { param($p) $p['2'].ended = 'soon' }; Say = 'when a part of this search was made is not known' }
+        @{ Name = 'a time that is none'; Do = { param($p) $p['2'].started = 'soon' }; Say = 'when a part of this search was made is not known' }
         @{ Name = 'the clock was set back'; Do = { param($p) $p['2'].uptime -= 7200 }; Say = 'the clock of this computer was changed since the search' }
-        @{ Name = 'it is of tomorrow'; Do = { param($p) $p['2'].ended = Format-UtcTime ([datetime]::UtcNow.AddDays(1)); $p['2'].computer = 'OTHER' }; Say = 'the clock of this computer was changed since the search' }
+        @{ Name = 'it is of tomorrow'; Do = { param($p) $p['2'].started = $p['2'].ended = Format-UtcTime ([datetime]::UtcNow.AddDays(1)); $p['2'].computer = 'OTHER' }; Say = 'the clock of this computer was changed since the search' }
     ) {
         $p = & $script:Part @{ 1 = 1; 2 = 1; 3 = 1 }
         & $Do $p
@@ -358,10 +359,29 @@ Describe 'How old a search may be for a plan' {
         $s | Should -BeLessThan 3660
     }
 
-    It 'after a new start of the computer the clock counts' {
-        $p = & $script:Part @{ 1 = 1; 2 = 2; 3 = 1 }
-        foreach ($k in $p.Keys) { $p[$k].uptime = (Get-UptimeSec) + 5000 }
-        [math]::Round((Get-SearchAge -Progress $script:Progress -Parts $p).Seconds / 3600, 2) | Should -Be 2
+    It 'counts from the beginning of a part, not from its end' {
+        $p = & $script:Part @{ 1 = 3; 2 = 3; 3 = 3 }
+        foreach ($k in $p.Keys) { $p[$k].ended = Format-UtcTime ([datetime]::UtcNow) }
+        [math]::Round((Get-SearchAge -Progress $script:Progress -Parts $p).Seconds / 3600, 2) | Should -Be 3
+        $p['2'].started = Format-UtcTime ([datetime]::UtcNow.AddHours(-5)); $p['2'].uptime = (Get-UptimeSec) - 5 * 3600
+        { Assert-SearchAge -Progress $script:Progress -Parts $p -Hours 4 } | Should -Throw 'The oldest part of this search began at *raise this limit in Settings: Search for a plan begun at most, hours ago'
+    }
+
+    It 'the computer and its clock: <Name>' -TestCases @(
+        # The part began 3 h ago and ran for 10 min, the computer had been running for 10 min then
+        @{ Name = 'started again, running for less time than then'; Uptime = 300; Back = 0; Hours = 3; Wrong = $false }
+        @{ Name = 'started again, running for longer than then'; Uptime = 1800; Back = 0; Hours = 3; Wrong = $false }
+        @{ Name = 'not started again'; Uptime = 600 + 3 * 3600; Back = 0; Hours = 3; Wrong = $false }
+        @{ Name = 'not started again, set back'; Uptime = 600 + 3 * 3600; Back = 90; Hours = 3; Wrong = $true }
+        @{ Name = 'started again, set back before the end of the search'; Uptime = 300; Back = 175; Hours = 0; Wrong = $true }
+        @{ Name = 'started again long ago, set back before the end of the search'; Uptime = 3600; Back = 160; Hours = 0; Wrong = $true }
+    ) {
+        $now = [datetime]::UtcNow
+        $p = & $script:Part @{ 1 = 3; 2 = 3; 3 = 3 }
+        foreach ($k in $p.Keys) { $p[$k].started = Format-UtcTime $now.AddHours(-3); $p[$k].ended = Format-UtcTime $now.AddMinutes(-170); $p[$k].uptime = 600 }
+        $age = Get-SearchAge -Progress $script:Progress -Parts $p -Now $now.AddMinutes(-$Back) -Uptime $Uptime
+        [bool]$age.Wrong | Should -Be $Wrong
+        if (-not $Wrong) { [math]::Round($age.Seconds / 3600, 2) | Should -Be $Hours }
     }
 
     It 'a plan: <Name>' -TestCases @(
@@ -372,11 +392,11 @@ Describe 'How old a search may be for a plan' {
         Mock Read-PlanMailbox { @{} }
         $path = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).jsonl"
         $make = { New-DeletionPlan -Path $path -Mailbox $script:Mailbox -Progress $script:Progress -Control $script:Control -Condition (New-SearchCondition -MessageId 'a@x.test') -Connection @{} -With ([ordered]@{ incident = 'I'; plan = 1 }) -Minutes 15 -Hours 4 -Parts (& $script:Part @{ 1 = 0; 2 = $Hours; 3 = 0 }) }
-        if (-not $Minutes) { $make | Should -Throw 'The oldest part of this search is from *not older than 4 hours (Settings). Search again'; Should -Invoke Read-PlanMailbox -Times 0 -Exactly; return }
+        if (-not $Minutes) { $make | Should -Throw 'The oldest part of this search began at *less than 4 hours ago. Search again*'; Should -Invoke Read-PlanMailbox -Times 0 -Exactly; return }
         $f = (& $make).Fact
         [math]::Round(((ConvertTo-UtcTime $f.until) - (ConvertTo-UtcTime $f.made)).TotalMinutes) | Should -Be $Minutes
         [math]::Round(((ConvertTo-UtcTime $f.made) - (ConvertTo-UtcTime $f.searched)).TotalHours, 1) | Should -Be ([math]::Round($Hours, 1))
-        @(Get-PlanNumber -Fact $f | Where-Object Name -EQ 'Searched')[0].Value | Should -BeLike '20*, * before the plan'
+        @(Get-PlanNumber -Fact $f | Where-Object Name -EQ 'Search begun')[0].Value | Should -BeLike '20*, * before the plan'
     }
 
     It 'the age reads as a person says it' { "$(Format-Age 59)|$(Format-Age 60)|$(Format-Age 3599)|$(Format-Age 7800)|$(Format-Age -5)" | Should -Be 'less than a minute|1 min|59 min|2 h 10 min|less than a minute' }
@@ -539,6 +559,64 @@ Describe 'What the folders tell after a restart' {
         & $script:End (& $script:Begin) $false
         & $script:MakePlan -Of 1
         & $script:Told | Should -BeLike 'The plan is out of date: the plan in entry 4 of the journal is not of the search before it*'
+    }
+
+    It 'a plan may be made of what a killed Continue went on from' {
+        & $script:End (& $script:Begin) $true
+        $null = & $script:Begin -Again -Before $script:Result
+        & $script:MakePlan
+        & $script:Told | Should -BeLike '1 message in 1 mailbox. Valid until *'
+        $s = Get-IncidentStory -Path $script:Inc.Path
+        "$($s.Damage)|$($s.Plan.plan)" | Should -Be '|1'
+    }
+
+    It 'a plan of an older result is damage, also when a killed Continue came after it' {
+        & $script:End (& $script:Begin) $true
+        $old = $script:Result
+        & $script:End (& $script:Begin -Again -Before $old) $true 'search-002.jsonl'
+        $null = & $script:Begin -Again -Before $script:Result
+        & $script:MakePlan -Of $old
+        & $script:Told | Should -BeLike '*is not of the search before it*'
+    }
+
+    It 'the word that a plan is over may be in a line that was cut: <Name>' -TestCases @(
+        @{ Name = 'EXPIRED'; Text = '{"v":1,"n":5,"at":"x","type":"EXPIRED","pl'; Over = $true }
+        @{ Name = 'CUT, after another line was cut'; Text = '{"v":1,"n":5,"at":"x","type":"CUT","by'; Over = $true }
+        @{ Name = 'nobody knows'; Text = '{"v":1,"n":5'; Over = $true }
+        @{ Name = 'CLOSED'; Text = '{"v":1,"n":5,"at":"x","type":"CLOSED","re'; Over = $false }
+    ) {
+        & $script:End (& $script:Begin) $false
+        & $script:MakePlan
+        Close-Incident -Incident $script:Inc
+        $file = Join-Path $script:Inc.Path 'journal.jsonl'
+        $good = [System.IO.File]::ReadAllText($file)
+        [System.IO.File]::AppendAllText($file, $Text)
+        $want = if ($Over) { 'the last entry of its journal was written only in part' } else { '' }
+        (Get-IncidentStory -Path $script:Inc.Path).Expired | Should -Be $want
+        $script:Inc.Lock = Lock-Incident -Path $script:Inc.Path
+        Repair-Incident -Incident $script:Inc
+        (Get-IncidentStory -Path $script:Inc.Path).Expired | Should -Be $want -Because 'the entry CUT says it'
+        # The program ended after the cut and before the entry
+        [System.IO.File]::WriteAllText($file, $good)
+        (Get-IncidentStory -Path $script:Inc.Path).Expired | Should -Be 'the last entry of its journal was written only in part' -Because 'no entry names the file'
+        # The next opening writes the entry, and a new plan is not touched by the old line
+        Repair-Incident -Incident $script:Inc
+        $s = Get-IncidentStory -Path $script:Inc.Path
+        "$($s.Damage)|$($s.Expired)" | Should -Be "|$want"
+        Repair-Incident -Incident $script:Inc
+        @((Read-IncidentJournal -Path $script:Inc.Path).Entries | Where-Object type -EQ 'CUT').Count | Should -Be 1
+    }
+
+    It 'nothing is written into an incident that can only be looked at' {
+        & $script:End (& $script:Begin) $false
+        & $script:MakePlan -Of 1
+        $file = Join-Path $script:Inc.Path 'journal.jsonl'
+        [System.IO.File]::AppendAllText($file, '{"v":1,"n":5')
+        $size = (Get-Item $file).Length
+        Repair-Incident -Incident $script:Inc
+        $script:Inc.Damage | Should -BeLike '*is not of the search before it'
+        (Get-Item $file).Length | Should -Be $size
+        { Add-IncidentEntry -Incident $script:Inc -Type ENDED } | Should -Throw '*is not of the search before it*'
     }
 
     It 'what goes on after opening is all there: keys of invitations, open calendars, tries, parts, doubt' {

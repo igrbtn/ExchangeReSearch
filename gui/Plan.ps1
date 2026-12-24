@@ -37,7 +37,7 @@ function Get-AgeText {
     if ($age.Wrong) { return "How old these results are cannot be told: $($age.Wrong). A plan needs a new search" }
     $hours = [int](Get-AppSettings).SearchValidHours
     $old = $age.Seconds -ge $hours * 3600
-    "$(if ($Search.Parts.Count -gt 1) { 'The oldest results are' } else { 'Results' }) of $(Format-LocalTime $age.Ended), $(Format-Age $age.Seconds) ago$(if ($old) { ". A plan needs a search not older than $(Format-Count $hours hour): search again" })"
+    "$(if ($Search.Parts.Count -gt 1) { 'The oldest results are' } else { 'Results' }) of a search begun at $(Format-LocalTime $age.Began), $(Format-Age $age.Seconds) ago$(if ($old) { ". A plan needs one begun less than $(Format-Count $hours hour) ago (Settings): search again" })"
 }
 
 function Get-OpenPlan {
@@ -71,6 +71,8 @@ function Start-IncidentRecord {
     }
     $path = $r.Folder.Path
     $former = $r.Search
+    # Before the first mailbox is read: the age of the results counts from here
+    $began = [datetime]::UtcNow; $uptime = Get-UptimeSec
     try { $number = [math]::Max((Get-NextFileNumber -Path $path -Kind 'scope'), (Get-NextFileNumber -Path $path -Kind 'search')) } catch { throw "The folder of the incident cannot be read: $(Get-PlainError $_)" }
     $scope = if ($Again) { $r.Search }
     if (-not $scope) {
@@ -86,7 +88,7 @@ function Start-IncidentRecord {
         operator = (Get-OperatorName); target = $s.Target; where = $s.Where; doubt = $s.Doubt
     }
     # Outcome: the entry of the journal that says what was found. Until it is there nothing goes on from this
-    $r.Search = @{ Entry = $entry; Number = $number; Scope = $scope.Scope; ScopeSha = $scope.ScopeSha; Outcome = 0; Former = $former }
+    $r.Search = @{ Entry = $entry; Number = $number; Scope = $scope.Scope; ScopeSha = $scope.ScopeSha; Outcome = 0; Former = $former; Began = $began; Uptime = $uptime }
     $r.Plan = $null
     $r.View = 'Search'
 }
@@ -113,9 +115,9 @@ function Complete-IncidentRecord {
     $entry = $r.Search.Entry
     $r.Search.Entry = 0
     $r.Search.Former = $null
-    # Until when this part has read. The search before Continue has the same table
+    # When this part has read. The search before Continue has the same table
     $s.Parts = $s.Parts.Clone()
-    $s.Parts["$($r.Search.Number)"] = [PSCustomObject][ordered]@{ search = $r.Search.Number; ended = (Format-UtcTime ([datetime]::UtcNow)); uptime = (Get-UptimeSec); computer = [Environment]::MachineName }
+    $s.Parts["$($r.Search.Number)"] = [PSCustomObject][ordered]@{ search = $r.Search.Number; started = (Format-UtcTime $r.Search.Began); uptime = $r.Search.Uptime; ended = (Format-UtcTime ([datetime]::UtcNow)); computer = [Environment]::MachineName }
     $s.Age = Get-SearchAge -Progress $s.Progress -Parts $s.Parts
     $counts = [ordered]@{}
     foreach ($name in 'Checked', 'Messages', 'With', 'Similar', 'SimilarWith', 'Cut', 'Recoverable') { $counts[$name] = [int]$s.Control[$name] }
@@ -379,7 +381,7 @@ function Show-IncidentPlan {
     $more = @(
         "Searched for: $($p.Fact.text)$(if ("$($p.Fact.condition.unit)") { ", only in $($p.Fact.condition.unit)" })."
         if ($p.Fact.interrupted) { 'The search was stopped before its end' }
-        if ($searched = ConvertTo-UtcTime $p.Fact.searched) { "Searched at $(Format-LocalTime $searched), $(Format-Age ((ConvertTo-UtcTime $p.Fact.made) - $searched).TotalSeconds) before the plan" }
+        if ($searched = ConvertTo-UtcTime $p.Fact.searched) { "Search begun at $(Format-LocalTime $searched), $(Format-Age ((ConvertTo-UtcTime $p.Fact.made) - $searched).TotalSeconds) before the plan" }
         if ($c.calendar) { "$(Format-Count $c.calendar 'calendar entry') of the invitation among them" }
         if ($c.notRead) { "$(Format-Count $c.notRead mailbox) could not be checked: the message may be there too" }
         if ($c.heldBack) { "$(Format-Count $c.heldBack message) held back: only the beginning of the MessageId is known" }
@@ -478,7 +480,7 @@ function Open-ChosenIncident {
         $lock = Lock-Incident -Path $path -Tries 4
         $script:App.Incident.Opening = New-IncidentHandle -Path $path -Lock $lock
         # A line that a power cut has left without its end. No server is asked
-        Repair-IncidentJournal -Incident $script:App.Incident.Opening
+        Repair-Incident -Incident $script:App.Incident.Opening
         $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows) -OnComplete {
             param($result)
             Complete-IncidentOpen -Answer (@($result) | Select-Object -First 1)
@@ -567,7 +569,7 @@ function Remove-ChosenIncident {
     $folder = $null
     try {
         $folder = New-IncidentHandle -Path $path -Lock (Lock-Incident -Path $path -Tries 4)
-        Repair-IncidentJournal -Incident $folder
+        Repair-Incident -Incident $folder
         if ($folder.Damage) { throw "$($folder.Damage). It stays in the list as long as its folder is there" }
         Write-ShellLog -Action 'Take off the list' -Target $number -Result STARTED -Details 'The folder stays'
         try { $null = Add-IncidentEntry -Incident $folder -Type ENDED -With @{ reason = 'taken off the list by the operator' } }

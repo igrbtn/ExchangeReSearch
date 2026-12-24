@@ -53,7 +53,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - What Exchange did not tell of a mailbox is "not known", never "no". Holds of the whole organization are always "not known": the role of the operators does not show them.
 - Entries in calendars are counted on their own. One comes in only when the meeting was called by the sender of the invitation that was found; others are held back and named, with both addresses. An invitation that was forged with the address of the real organizer cannot be told apart.
 - The page is yellow when something may be left after all of this is deleted: mailboxes that could not be checked or were left out, messages or calendar entries that are held back, items that are not mail, or a list of mailboxes that may not be complete.
-- The search must not be older than 4 hours (Settings); its oldest part counts when it went on after a stop. The page says of what time the results are.
+- The search must have begun less than 4 hours ago (Settings); its oldest part counts when it went on after a stop. A search that itself takes that long needs a higher limit. The page says when the search began.
 - A plan never changes. Other ticks make a new plan with the next number, the old file stays.
 - It is valid for 15 minutes (Settings). It is out of date earlier when the server, the EWS address, the operator, the computer, the quarantine mailbox or the conditions are others, when the computer or its clock was set anew, or when the file was changed. Then only **Search again** goes on.
 - The SHA-256 of the file finds damage and an edited file. **It is not a signature**: someone who can write in the folder can also calculate a new one.

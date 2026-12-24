@@ -67,7 +67,7 @@ function Get-SettingError {
     switch ($Name) {
         'QuarantineMailbox' { if ($text -and $text -notmatch '^[^@\s<>"]+@[^@\s<>"]+\z') { "Quarantine mailbox: '$text' is not an address such as quarantine@contoso.com" } }
         'PlanValidMinutes' { if (-not $whole -or $number -lt 1 -or $number -gt 240) { "Plan is valid for: '$text' is not a whole number from 1 to 240" } }
-        'SearchValidHours' { if (-not $whole -or $number -lt 1 -or $number -gt 24) { "Plan only from a search not older than: '$text' is not a whole number from 1 to 24" } }
+        'SearchValidHours' { if (-not $whole -or $number -lt 1 -or $number -gt 24) { "Search for a plan begun at most, hours ago: '$text' is not a whole number from 1 to 24" } }
         'MailboxesAtOnce' { if (-not $whole -or $number -lt 1 -or $number -gt 8) { "Mailboxes checked at once: '$text' is not a whole number from 1 to 8" } }
         # Only this path: the logon goes there
         'EwsAddress' {

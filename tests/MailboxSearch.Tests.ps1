@@ -594,6 +594,22 @@ Describe 'Many mailboxes' {
         "$($c.Checked)" | Should -Be $Want
     }
 
+    It 'what stays from an earlier part keeps the age of that part: <Name>' -TestCases @(
+        @{ Name = 'read whole now'; Old = 1; State = 'Checked'; Again = $false; Part = 2 }
+        @{ Name = 'refused now, with a message from before'; Old = 1; State = 'NotChecked'; Again = $false; Part = 1 }
+        @{ Name = 'refused now, nothing from before'; Old = 0; State = 'NotChecked'; Again = $false; Part = 2 }
+        @{ Name = 'only the calendar was read again'; Old = 1; State = 'Checked'; Again = $true; Part = 1 }
+    ) {
+        $p = New-SearchProgress -Mailbox @([PSCustomObject]@{ Address = 'm1@x.test' })
+        $p['m1@x.test'].Part = 1
+        if ($Old) { $p['m1@x.test'].Found = @([PSCustomObject]@{ ItemId = 'i1' }) }
+        $c = New-SearchControl -Mailbox @() -Progress $p
+        $c.Part = 2; $c.Again = $Again
+        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = $State; $r.Kind = $(if ($State -eq 'Checked') { '' } else { 'Refused' })
+        Save-MailboxResult -Control $c -Progress $p -Key 'm1@x.test' -Result $r
+        $p['m1@x.test'].Part | Should -Be $Part
+    }
+
     It 'a job that ends after Continue has begun changes nothing any more' {
         $p = New-SearchProgress -Mailbox $script:List
         $old = New-SearchControl -Mailbox $script:List -Progress $p

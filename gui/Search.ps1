@@ -24,7 +24,7 @@ function New-TabSearch {
         # Server the window was connected to
         Server = ''
         Interrupted = $false; Reason = ''; Note = ''
-        # When each part of it has ended, by its number, and the age of the oldest one: Get-SearchAge
+        # When each part of it began and ended, by its number, and the age of the oldest one: Get-SearchAge
         Parts = @{}; Age = $null
         # What the tables show already, and when they may be filled again
         Drawn = -1; NextDraw = [datetime]::MinValue
