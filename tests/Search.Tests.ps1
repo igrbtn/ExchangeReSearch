@@ -43,7 +43,7 @@ BeforeAll {
     }
     $script:State = { "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)|$(@(foreach ($b in 'BtnStop', 'BtnContinue', 'BtnShowSimilar', 'BtnNew') { if ($script:Tab[$b] -and $script:Tab[$b].Visibility -eq 'Visible') { $script:Tab[$b].Content } }) -join ',')" }
     $script:Go = { $script:Tab.TxtMessageId.Text = '<a@x.test>'; & $script:Click 'BtnSearch' }
-    $script:Track = { param([string]$Server, [array]$To, [string]$Fail) $c = $script:App.Incident.Tracking.Control; $c.Servers[$Server] = [PSCustomObject]@{ Server = $Server; State = $(if ($Fail) { 'Failed' } else { 'Read' }); Error = $Fail; Limit = $false; Rows = @(foreach ($t in $To) { if ($t) { [PSCustomObject]@{ Recipient = $t; Time = [datetime]'2026-12-24'; Server = $Server; MessageId = '<a@x.test>'; Sender = 's@x.test'; Subject = 'Pay' } } }) }; $c.Done++ }
+    $script:Track = { param([string]$Server, [array]$To, [string]$Fail) $c = $script:App.Incident.Tracking.Control; $c.Servers[$Server] = [PSCustomObject]@{ Server = $Server; State = $(if ($Fail) { 'Failed' } else { 'Read' }); Error = $Fail; Limit = $false; Rows = @(foreach ($t in $To) { if ($t) { New-DeliveryRow -Recipient $t -Time ([datetime]'2026-12-24') -Server $Server -MessageId '<a@x.test>' -Sender 's@x.test' -Subject 'Pay' } }) }; $c.Done++ }
 }
 
 AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
@@ -339,6 +339,15 @@ Describe 'Delivered to' {
         $script:Stopped | Should -Contain 'Message tracking on 2 server(s)'
         $script:Tab.LblDeliveredInfo.Text | Should -Be 'INCOMPLETE: stopped by the operator; EX1, EX2 not asked to the end'
         $script:Tab.LblNoDelivered.Text | Should -BeLike 'No delivery is known, and the list is not complete*'
+    }
+
+    It 'a slow list of deliveries puts off the next drawing too' {
+        & $script:Ready
+        & $script:Go
+        Mock Show-IncidentDelivery { Start-Sleep -Milliseconds 300 }
+        & $script:Has 'm1@x.test' @(& $script:Item)
+        Show-IncidentTables
+        ($script:App.Search.Incident.NextDraw - [datetime]::UtcNow).TotalSeconds | Should -BeGreaterThan 4
     }
 
     It 'a server that did not answer is asked again by Continue, though the tracking had ended by itself' {

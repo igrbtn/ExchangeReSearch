@@ -186,12 +186,24 @@ Describe 'Message tracking' {
     ) {
         $map = @{ 'alias@x.test' = 'a@x.test'; 'b@x.test' = 'b@x.test'; 'c@x.test' = 'c@x.test'; 'w@x.test' = 'w@x.test' }
         $p = @{ 'a@x.test' = (& $script:Result 'a@x.test' 'Checked' @(& $script:Item)); 'b@x.test' = (& $script:Result 'b@x.test'); 'c@x.test' = (& $script:Result 'c@x.test' 'NotChecked'); 'w@x.test' = (New-MailboxResult -Address 'w@x.test') }
-        $row = [PSCustomObject]@{ Recipient = $To; MessageId = '<a@x.test>' }
-        $r = Get-DeliveryState -Row $row -Map $map -Progress $p -Running
-        "$($r.Text)|$($r.Missing)" | Should -Be $Want
+        $row = New-DeliveryRow -Recipient $To -Time ([datetime]'2026-12-24') -MessageId '<a@x.test>'
+        $r = Set-DeliveryState -Row $row -Map $map -Progress $p -Running
+        "$($r.Rows[0].State)|$($r.Missing -eq 1)" | Should -Be $Want
         # After a stop its turn does not come any more, but nothing was tried either
-        if ($Name -eq 'waiting') { (Get-DeliveryState -Row $row -Map $map -Progress $p).Text | Should -Be 'the mailbox was not searched' }
-        if ($Name -eq 'found') { $row.MessageId = '<other@x.test>'; (Get-DeliveryState -Row $row -Map $map -Progress $p).Missing | Should -BeTrue }
+        if ($Name -eq 'waiting') { (Set-DeliveryState -Row $row -Map $map -Progress $p).Rows[0].State | Should -Be 'the mailbox was not searched' }
+        if ($Name -eq 'found') { $row.MessageId = '<other@x.test>'; (Set-DeliveryState -Row $row -Map $map -Progress $p).Missing | Should -Be 1 }
+    }
+
+    It 'thousands of deliveries: no call for each of them, the missing one first' {
+        # With a call for each row 5000 of them held the window for three seconds
+        Mock Test-MessageId { throw 'called' }
+        $map = @{}; $p = @{}
+        $rows = @(foreach ($i in 1..500) {
+            $a = "u$i@x.test"; $map[$a] = $a; $p[$a] = & $script:Result $a 'Checked' @(if ($i -ne 400) { $f = & $script:Item; $f.MessageId = '<a@x.test>'; $f })
+            New-DeliveryRow -Recipient $a -Time ([datetime]'2026-12-24') -MessageId '<a@x.test>'
+        })
+        $r = Set-DeliveryState -Row $rows -Map $map -Progress $p
+        "$($r.Rows.Count) $($r.Missing) $($r.Rows[0].Recipient)" | Should -Be '500 1 u400@x.test'
     }
 }
 

@@ -8,7 +8,7 @@
 #>
 
 # Rows a table shows at most, and how old the list of mailboxes may be
-$script:IncidentMostRows = 2000
+$script:IncidentMostRows = 1000
 $script:MailboxListMinutes = 30
 $script:IncidentChoice = [ordered]@{ 'With the message' = 'Found'; 'Could not be checked' = 'NotChecked'; 'Similar messages' = 'Similar'; 'All mailboxes' = 'All' }
 
@@ -308,9 +308,13 @@ function Show-Incident {
 function Show-IncidentTables {
     [CmdletBinding()]
     param()
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
     Show-Incident
     Show-IncidentMailbox
     Show-IncidentDelivery
+    # Both tables count: the next drawing waits longer when this one was slow
+    $s = $script:App.Search.Incident
+    if ($s.Phase -ne 'Draft') { Set-TabSearchDrawn -Search $s -Changes $s.Drawn -Ms $watch.ElapsedMilliseconds }
 }
 
 function Show-IncidentMailbox {
@@ -349,14 +353,8 @@ function Get-IncidentDelivery {
     $t = $script:App.Incident.Tracking
     $s = $script:App.Search.Incident
     $map = if ($t.Map) { $t.Map } elseif ($script:App.Incident.List.Answer) { $script:App.Incident.List.Answer.Map } else { @{} }
-    $missing = 0
-    $rows = @(foreach ($r in $t.Rows) {
-        $state = Get-DeliveryState -Row $r -Map $map -Progress $s.Progress -ById:([bool]$s.Condition.MessageId) -Running:($s.Phase -eq 'Running')
-        if ($state.Missing) { $missing++ }
-        [PSCustomObject]@{ RowKey = "$($r.Recipient)|$($r.MessageId)"; Recipient = $r.Recipient; Delivered = (Format-LocalTime $r.Time); State = $state.Text; Server = $r.Server; Sender = $r.Sender; Subject = $r.Subject; MessageId = $r.MessageId; RowLevel = $state.Level; Order = [int](-not $state.Missing) }
-    })
     # First what the operator has to look at
-    [PSCustomObject]@{ Rows = @($rows | Sort-Object -Property Order, Recipient); Missing = $missing }
+    Set-DeliveryState -Row @($t.Rows) -Map $map -Progress $s.Progress -ById:([bool]$s.Condition.MessageId) -Running:($s.Phase -eq 'Running')
 }
 
 function Show-IncidentDelivery {

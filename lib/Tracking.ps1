@@ -73,7 +73,7 @@ function Read-TrackingLog {
     $rows = @(foreach ($e in @($events | Select-Object -First $Limit)) {
         if ($Ask.SenderPart -and "$($e.Sender)".IndexOf($Ask.SenderPart, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         foreach ($to in $e.Recipients) {
-            [PSCustomObject]@{ Recipient = "$to"; Time = ([datetime]$e.Timestamp).ToLocalTime(); Server = $Server; MessageId = "$($e.MessageId)"; Sender = "$($e.Sender)"; Subject = "$($e.MessageSubject)" }
+            New-DeliveryRow -Recipient "$to" -Time ([datetime]$e.Timestamp).ToLocalTime() -Server $Server -MessageId "$($e.MessageId)" -Sender "$($e.Sender)" -Subject "$($e.MessageSubject)"
         }
     })
     [PSCustomObject]@{ Rows = $rows; Limit = $events.Count -gt $Limit; Warnings = $warned }
@@ -112,42 +112,74 @@ function Read-TrackingServer {
 }
 
 function Merge-TrackingRow {
-    # One row per recipient and message, with the last delivery
+    # One row per recipient and message, with the last delivery, in the order of the recipients
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control)
     $all = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($s in @($Control.Servers.Values)) {
         foreach ($r in $s.Rows) {
-            $key = "$($r.Recipient)|$($r.MessageId)"
-            $had = $all[$key]
-            if (-not $had -or $had.Time -lt $r.Time) { $all[$key] = $r }
+            $had = $all[$r.RowKey]
+            if (-not $had -or $had.Time -lt $r.Time) { $all[$r.RowKey] = $r }
         }
     }
-    @($all.Values)
+    @($all.Values | Sort-Object -Property Recipient)
 }
 
-function Get-DeliveryState {
+function New-DeliveryRow {
+    # One delivery as the table shows it. Made in the job that reads the log; the window only fills
+    # in what the search says about it (Set-DeliveryState)
+    [CmdletBinding()]
+    param([string]$Recipient, [datetime]$Time, [string]$Server, [string]$MessageId, [string]$Sender, [string]$Subject)
+    [PSCustomObject]@{
+        RowKey = "$Recipient|$MessageId"; Recipient = $Recipient; State = ''; Server = $Server; Sender = $Sender; Subject = $Subject; MessageId = $MessageId; RowLevel = ''
+        Delivered = $Time.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture); Time = $Time
+    }
+}
+
+function Set-DeliveryState {
     <#
     .SYNOPSIS
-        What the search says about one delivery: found, not found in the mailbox, or why that is
-        not known.
+        Write into each delivery what the search says about it: found, not found in the mailbox,
+        or why that is not known. Returns the rows, first the ones that are missing: Rows and
+        Missing.
+    .DESCRIPTION
+        One loop without a call for each row: the thread of the window does this again and again
+        while the search runs, and for 5000 rows the calls alone took three seconds.
     .PARAMETER Map
         Addresses of the mailboxes by each of their addresses (Read-MailboxList).
     .PARAMETER ById
         The search was for this very MessageId. Otherwise the message is compared.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Row, [Parameter(Mandatory)][hashtable]$Map, [hashtable]$Progress, [switch]$ById, [switch]$Running)
-    $address = $Map[$Row.Recipient]
-    $r = if ($address -and $Progress) { $Progress[$address] }
-    $id = "$($Row.MessageId)".Trim('<', '>', ' ')
-    $there = $r -and @($r.Found | Where-Object { $_ -and ($ById -or ($id -and (Test-MessageId -Text $_.MessageId -Id $id))) }).Count -gt 0
-    if ($there) { [PSCustomObject]@{ Text = 'found'; Level = ''; Missing = $false } }
-    elseif (-not $address -or ($Progress -and -not $r)) { [PSCustomObject]@{ Text = 'not among the searched mailboxes'; Level = 'Warning'; Missing = $false } }
-    elseif (-not $r -or ($Running -and $r.Kind -eq 'Waiting')) { [PSCustomObject]@{ Text = 'not searched yet'; Level = ''; Missing = $false } }
-    elseif ($r.Kind -eq 'Waiting') { [PSCustomObject]@{ Text = 'the mailbox was not searched'; Level = 'Warning'; Missing = $false } }
-    elseif ($r.State -ne 'Checked') { [PSCustomObject]@{ Text = 'the mailbox could not be checked'; Level = 'Warning'; Missing = $false } }
-    else { [PSCustomObject]@{ Text = 'delivered, but not found in the mailbox'; Level = 'Warning'; Missing = $true } }
+    param([AllowEmptyCollection()][array]$Row = @(), [Parameter(Mandatory)][hashtable]$Map, [hashtable]$Progress, [switch]$ById, [switch]$Running)
+    $gone = New-Object System.Collections.ArrayList
+    $rest = New-Object System.Collections.ArrayList
+    foreach ($d in $Row) {
+        $address = $Map[$d.Recipient]
+        $r = if ($address -and $Progress) { $Progress[$address] }
+        $there = $false
+        if ($r -and $r.Found.Count -gt 0) {
+            if ($ById) { $there = $true }
+            else {
+                # The same header first: it saves the call
+                foreach ($f in $r.Found) { if ($d.MessageId -and $f.MessageId -eq $d.MessageId) { $there = $true; break } }
+                $id = $d.MessageId.Trim('<', '>', ' ')
+                if (-not $there -and $id) { foreach ($f in $r.Found) { if (Test-MessageId -Text $f.MessageId -Id $id) { $there = $true; break } } }
+            }
+        }
+        $level = 'Warning'
+        $missing = $false
+        if ($there) { $text = 'found'; $level = '' }
+        elseif (-not $address -or ($Progress -and -not $r)) { $text = 'not among the searched mailboxes' }
+        elseif (-not $r -or ($Running -and $r.Kind -eq 'Waiting')) { $text = 'not searched yet'; $level = '' }
+        elseif ($r.Kind -eq 'Waiting') { $text = 'the mailbox was not searched' }
+        elseif ($r.State -ne 'Checked') { $text = 'the mailbox could not be checked' }
+        else { $text = 'delivered, but not found in the mailbox'; $missing = $true }
+        $d.State = $text
+        $d.RowLevel = $level
+        if ($missing) { $null = $gone.Add($d) } else { $null = $rest.Add($d) }
+    }
+    [PSCustomObject]@{ Rows = @($gone) + @($rest); Missing = $gone.Count }
 }
 
 # --- The list of mailboxes ---------------------------------------------------
