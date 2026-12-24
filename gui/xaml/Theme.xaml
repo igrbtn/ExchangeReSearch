@@ -17,9 +17,12 @@
   <SolidColorBrush x:Key="BrushTextWarning" Color="#A65300"/>
   <SolidColorBrush x:Key="BrushTextNotice" Color="#6A3FA8"/>
   <SolidColorBrush x:Key="BrushTextError" Color="#C00000"/>
+  <!-- Something runs, or was found and nothing is wrong -->
+  <SolidColorBrush x:Key="BrushTextWorking" Color="#0F5FC4"/>
   <SolidColorBrush x:Key="BrushErrorHover" Color="#9A0000"/>
   <!-- Background of the alert header -->
   <SolidColorBrush x:Key="BrushBackOk" Color="#E4F3E6"/>
+  <SolidColorBrush x:Key="BrushBackWorking" Color="#E3EEFB"/>
   <SolidColorBrush x:Key="BrushBackWarning" Color="#FFF1DC"/>
   <SolidColorBrush x:Key="BrushBackError" Color="#FBDEDE"/>
   <!-- Background of a table row or cell -->
@@ -94,6 +97,7 @@
   <Style x:Key="LevelText" TargetType="TextBlock">
     <Style.Triggers>
       <Trigger Property="Tag" Value="Busy"><Setter Property="Foreground" Value="{DynamicResource BrushTextBusy}"/></Trigger>
+      <Trigger Property="Tag" Value="Working"><Setter Property="Foreground" Value="{DynamicResource BrushTextWorking}"/></Trigger>
       <Trigger Property="Tag" Value="Ok"><Setter Property="Foreground" Value="{DynamicResource BrushTextOk}"/></Trigger>
       <Trigger Property="Tag" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></Trigger>
       <Trigger Property="Tag" Value="Error"><Setter Property="Foreground" Value="{DynamicResource BrushTextError}"/></Trigger>
@@ -332,6 +336,35 @@
   <Style x:Key="PlainText" TargetType="TextBlock">
     <Setter Property="TextWrapping" Value="Wrap"/>
     <Setter Property="Margin" Value="0,3"/>
+  </Style>
+  <!-- State of a search, docs/design.md, section 3: grey, blue or yellow. No green before a deletion is proven -->
+  <Style x:Key="StateBar" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource BrushPanel}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BrushMuted}"/>
+    <Setter Property="BorderThickness" Value="4,0,0,0"/>
+    <Setter Property="Padding" Value="12,5"/>
+    <Setter Property="Margin" Value="0,6"/>
+    <Style.Triggers>
+      <Trigger Property="Tag" Value="Working">
+        <Setter Property="Background" Value="{DynamicResource BrushBackWorking}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BrushTextWorking}"/>
+      </Trigger>
+      <Trigger Property="Tag" Value="Warning">
+        <Setter Property="Background" Value="{DynamicResource BrushBackWarning}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BrushTextWarning}"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="StateTitle" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="13pt"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="StepArea" TargetType="StackPanel">
+    <Setter Property="Orientation" Value="Horizontal"/>
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.6"/></Trigger>
+    </Style.Triggers>
   </Style>
   <!-- The number of a step of the incident -->
   <Style x:Key="StepMark" TargetType="Border">

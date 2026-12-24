@@ -234,7 +234,7 @@ function Stop-AppJobs {
             if (-not $why) { $why = 'the window was closed before the answer' }
             try { & $job.State.Log $job.State.Server 'FAILED' $why } catch { try { Write-AsyncLog ERROR "$_" } catch {} }
         }
-        try { Start-AsyncCleanup -PowerShell $job.PowerShell -Runspace $job.Runspace -Stop $job.PowerShell.BeginStop($null, $null) } catch {}
+        try { Start-AsyncCleanup -PowerShell $job.PowerShell -Runspace $job.Runspace -Stop (Start-PowerShellStop -PowerShell $job.PowerShell) } catch {}
     }
 }
 

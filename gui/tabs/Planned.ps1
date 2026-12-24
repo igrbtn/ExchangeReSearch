@@ -1,7 +1,6 @@
 <#
 .SYNOPSIS
-    The tabs whose functions come with later versions: Incident, Mailbox, Export, Cleanup
-    and eDiscovery.
+    The tabs whose functions come with later versions: Export, Cleanup and eDiscovery.
 .DESCRIPTION
     Each page is its XAML file and nothing else: a bar with what is missing, and under it
     the page of the later version, switched off as a whole. No code belongs to it, so no

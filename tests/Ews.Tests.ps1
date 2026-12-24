@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'AsyncRunner', 'AppState', 'Requests') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Incident', 'AsyncRunner', 'AppState', 'Requests') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Cert = & $script:NewCertificate
@@ -236,7 +236,7 @@ Describe 'A mailbox over the wire' {
         & $script:Say @{ Mode = 'hang' }
         Reset-AppState
         $progress = New-SearchProgress -Mailbox $script:One
-        $request = New-MailboxSearchRequest -Connection (New-EwsConnection -Address $script:Address -Trusted $script:Trust) -Mailbox $script:One -Condition (New-SearchCondition -MessageId '<a@x.test>') -Progress $progress
+        $request = New-MailboxSearchRequest -Connection (New-EwsConnection -Address $script:Address -Trusted $script:Trust) -Mailbox $script:One -Condition (New-SearchCondition -MessageId '<a@x.test>') -Progress $progress -Control (New-SearchControl -Mailbox $script:One -Progress $progress)
         $job = Start-Request -Request $request -OnComplete { $script:Called = $true } -OnError { $script:Called = $true }
         $script:Called = $false
         $sw = [System.Diagnostics.Stopwatch]::StartNew()

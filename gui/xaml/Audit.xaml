@@ -12,6 +12,7 @@
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Style.Triggers>
         <DataTrigger Binding="{Binding RowLevel}" Value="Ok"><Setter Property="Foreground" Value="{DynamicResource BrushTextOk}"/></DataTrigger>
+        <DataTrigger Binding="{Binding RowLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
         <DataTrigger Binding="{Binding RowLevel}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource BrushTextError}"/></DataTrigger>
       </Style.Triggers>
     </Style>

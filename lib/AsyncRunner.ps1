@@ -8,7 +8,8 @@
 .NOTES
     Copied from ExchangeRetry 0.11.2
     Changed: jobs never load an Exchange snap-in, only the module of the remote session;
-    other lib files are loaded into the runspace of a job; a job can be stopped.
+    other lib files are loaded into the runspace of a job; a job can be stopped, and a job
+    without Exchange commands of its own does not load the module; a stop does not hold the window.
 #>
 
 # --- Job Tracker -------------------------------------------------------------
@@ -84,7 +85,7 @@ function Get-AsyncExchangeModule {
 $script:AsyncInitScriptText = @'
 param([string]$ExchangeReSearchLibRoot, [string]$ExchangeReSearchWorkDir, [string]$ExchangeReSearchRemoteModule, [hashtable]$ExchangeReSearchLink)
 Set-Location -LiteralPath $ExchangeReSearchWorkDir
-foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Rights.ps1') {
+foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1') {
     . (Join-Path $ExchangeReSearchLibRoot $ExchangeReSearchLib)
 }
 if ($ExchangeReSearchRemoteModule) {
@@ -189,7 +190,9 @@ function Start-AsyncJob {
         [scriptblock]$OnStale,
         # A read that is repeated all the time (Follow): the job log has only its
         # failures, and it does not hold up the auto-refresh
-        [switch]$Quiet
+        [switch]$Quiet,
+        # Calls no Exchange command: loading the module holds up the window
+        [switch]$NoExchange
     )
 
     $script:AsyncJobId++
@@ -203,7 +206,7 @@ function Start-AsyncJob {
 
     $link = [hashtable]::Synchronized(@{})
     $init = New-AsyncInitScript -Link $link -ScriptRoot $PSScriptRoot -WorkingDirectory $PWD.Path `
-        -RemoteModule $script:ExchangeRemoteModule
+        -RemoteModule $(if ($NoExchange) { '' } else { $script:ExchangeRemoteModule })
 
     $ps = [powershell]::Create()
     $ps.Runspace = $runspace
@@ -263,7 +266,7 @@ function Stop-AsyncJob {
     $Job.EndTime = Get-Date
     $Job.Duration = $Job.EndTime - $Job.StartTime
     Write-AsyncLog STOP "#$($Job.Id) $($Job.Name) ($([math]::Round($Job.Duration.TotalSeconds, 1))s)"
-    try { Start-AsyncCleanup -PowerShell $Job.PowerShell -Runspace $Job.Runspace -Stop $Job.PowerShell.BeginStop($null, $null) }
+    try { Start-AsyncCleanup -PowerShell $Job.PowerShell -Runspace $Job.Runspace -Stop (Start-PowerShellStop -PowerShell $Job.PowerShell) }
     catch { Write-AsyncLog WARN "#$($Job.Id) $($Job.Name): its session was not closed: $_" }
     $Job.PowerShell = $Job.Runspace = $Job.Link = $Job.AsyncResult = $null
     Update-AsyncProgress
@@ -273,7 +276,7 @@ function Stop-AsyncJob {
 
 $script:AsyncCleanupScript = @'
 param($PowerShell, $Runspace, $Stop)
-if ($Stop) { try { $PowerShell.EndStop($Stop) } catch {} }
+if ($Stop) { try { $Stop.Wait() } catch {} }
 # The remoting module opened a session in the runspace: closed only together with the
 # runspace, it stays in memory for good (about 2 MB and 20 handles per job)
 try {
@@ -286,13 +289,21 @@ try { $Runspace.Close() } catch {}
 try { $Runspace.Dispose() } catch {}
 '@
 
+function Start-PowerShellStop {
+    # Stop a pipeline from another thread. BeginStop held the window for up to 2.5 s when a search
+    # and the tracking were running (measured with Windows PowerShell 5.1; why, is not known)
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][powershell]$PowerShell)
+    [System.Threading.Tasks.Task]::Run([Action][Delegate]::CreateDelegate([Action], $PowerShell, 'Stop'))
+}
+
 function Start-AsyncCleanup {
     <#
     .SYNOPSIS
         Close the session and the runspace of a job in the background. It goes on by
         itself, also when nobody calls Update-AsyncCleanup any more.
     .PARAMETER Stop
-        Result of BeginStop when the job is cut off.
+        Result of Start-PowerShellStop when the job is cut off.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][powershell]$PowerShell, [Parameter(Mandatory)]$Runspace, $Stop)

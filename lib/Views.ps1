@@ -252,7 +252,7 @@ function ConvertTo-AuditTable {
         [PSCustomObject]@{
             RowKey = $r.RowKey; Time = $r.Time; Day = $r.Day; Operator = $r.Operator; Computer = $r.Computer
             Action = $r.Action; Target = $r.Target; Result = $r.Result; Details = $r.Details; Source = $r.Source
-            RowLevel = switch ($r.Result) { 'OK' { 'Ok' } 'FAILED' { 'Error' } default { '' } }
+            RowLevel = switch ($r.Result) { 'OK' { 'Ok' } 'FAILED' { 'Error' } { $_ -in 'INCOMPLETE', 'STOPPED' } { 'Warning' } default { '' } }
         }
     })
 }

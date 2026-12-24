@@ -1,9 +1,8 @@
 <#
 .SYNOPSIS
-    ExchangeReSearch v2.0.0-alpha2 - find a message in the mailboxes of an Exchange
-    organization and remove it. This version has the window, the connection, the
-    settings with a check of EWS and of the rights, and the operator log. The search is
-    there for the next version, no page starts it. It does not copy, delete or change mail.
+    ExchangeReSearch v2.0.0-alpha3 - find a message in the mailboxes of an Exchange
+    organization and remove it. This version finds it, in all mailboxes (Incident) or in one
+    (Mailbox), and shows to whom it was delivered. It does not copy, delete or change mail.
 .DESCRIPTION
     Starts from any folder, with -File, and by a right click, Run with PowerShell. Takes no
     parameters; the environment variable EXCHANGE_SERVER fills in the server name. Works
@@ -13,7 +12,7 @@
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1
 .NOTES
-    Version: 2.0.0-alpha2
+    Version: 2.0.0-alpha3
     Start checks copied from ExchangeRetry 0.11.2
 #>
 
@@ -61,9 +60,9 @@ if ("$([System.Threading.Thread]::CurrentThread.GetApartmentState())" -ne 'STA')
 
 $part = ''
 try {
-    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Ews.ps1', 'lib/MailboxSearch.ps1', 'lib/Rights.ps1', 'lib/Views.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
+    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Ews.ps1', 'lib/MailboxSearch.ps1', 'lib/Rights.ps1', 'lib/Views.ps1', 'lib/Incident.ps1', 'lib/Workers.ps1', 'lib/Tracking.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
         'lib/Requests.ps1', 'lib/Connection.ps1', 'gui/XamlLoader.ps1', 'gui/Dialogs.ps1', 'gui/Tables.ps1', 'gui/Problems.ps1',
-        'gui/Shell.ps1', 'gui/tabs/Planned.ps1', 'gui/tabs/Audit.ps1', 'gui/tabs/Settings.ps1') {
+        'gui/Shell.ps1', 'gui/Search.ps1', 'gui/tabs/Incident.ps1', 'gui/tabs/Mailbox.ps1', 'gui/tabs/Planned.ps1', 'gui/tabs/Audit.ps1', 'gui/tabs/Settings.ps1') {
         . (Join-Path $scriptRoot $part)
     }
 } catch {
@@ -75,7 +74,9 @@ function Show-ExchangeReSearchWindow {
     Initialize-Shell -Settings (Get-AppSettings)
     $xamlRoot = Join-Path $scriptRoot 'gui/xaml'
     New-ShellWindow -XamlRoot $xamlRoot
-    foreach ($title in 'Incident', 'Mailbox', 'Export', 'Cleanup', 'eDiscovery') { Initialize-PlannedTab -XamlRoot $xamlRoot -Title $title }
+    Initialize-IncidentTab -XamlRoot $xamlRoot
+    Initialize-MailboxTab -XamlRoot $xamlRoot
+    foreach ($title in 'Export', 'Cleanup', 'eDiscovery') { Initialize-PlannedTab -XamlRoot $xamlRoot -Title $title }
     Initialize-AuditTab -XamlRoot $xamlRoot
     Initialize-SettingsTab -XamlRoot $xamlRoot
     Show-ShellWindow

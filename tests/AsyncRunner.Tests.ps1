@@ -117,4 +117,27 @@ Describe 'Order of events' {
         $script:Events[-1] | Should -Be $Want
     }
 
+    It 'a stop does not wait for a command that is slow to end' {
+        # Like a command of a remote session: it is told to stop and tells the server first
+        if (-not ('SlowStop' -as [type])) {
+            Add-Type @"
+using System.Management.Automation; using System.Threading;
+[Cmdlet("Wait", "SlowStop")] public class SlowStop : PSCmdlet {
+    public static ManualResetEvent Runs = new ManualResetEvent(false), Told = new ManualResetEvent(false);
+    ManualResetEvent end = new ManualResetEvent(false);
+    protected override void ProcessRecord() { Runs.Set(); end.WaitOne(20000); }
+    protected override void StopProcessing() { Thread.Sleep(2000); Told.Set(); end.Set(); }
+}
+"@
+        }
+        $job = Start-AsyncJob -Name 'A' -ScriptBlock { Import-Module ([SlowStop].Assembly); Wait-SlowStop }
+        [SlowStop]::Runs.WaitOne(20000) | Should -BeTrue
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Stop-AsyncJob -Job $job | Should -BeTrue
+        $sw.ElapsedMilliseconds | Should -BeLessThan 1000
+        # It is told all the same, and cleaned up
+        [SlowStop]::Told.WaitOne(20000) | Should -BeTrue
+        for ($t = 0; $t -lt 200 -and (Get-AsyncCleanupCount) -gt 0; $t++) { Start-Sleep -Milliseconds 50 }
+        Get-AsyncCleanupCount | Should -Be 0
+    }
 }
