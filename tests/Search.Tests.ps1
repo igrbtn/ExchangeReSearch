@@ -454,6 +454,20 @@ Describe 'Delivered to' {
         "$($script:Tab.GridDelivered.Items.Count) $($script:Tab.LblDeliveredInfo.Text)" | Should -BeLike '1 *INCOMPLETE: EX2 not asked to the end'
     }
 
+    It 'a server that had not answered and has left the list is still a gap' {
+        & $script:Ready 1
+        & $script:Go
+        & $script:Has 'm1@x.test'
+        & $script:Track 'EX1' @(); & $script:Track 'EX2' @() 'no answer'
+        & $script:Bring 'Tracking' $null
+        & $script:Bring 'Search' $null
+        $script:AppState.Servers = @('EX1')
+        & $script:Click 'BtnAskAgain'
+        & $script:Track 'EX1' @()
+        & $script:Bring 'Tracking' $null
+        $script:Tab.LblDeliveredInfo.Text | Should -Be 'INCOMPLETE: EX2 not asked to the end'
+    }
+
     It 'Ask again without an entry in the log, or without a connection, does nothing: <How>' -TestCases @(@{ How = 'log' }, @{ How = 'connection' }) {
         & $script:Ready 1
         & $script:Go

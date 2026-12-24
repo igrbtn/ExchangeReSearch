@@ -576,11 +576,13 @@ function Stop-SearchControl {
     Invoke-SearchLocked $Control {
         $Control.Stop = $true
         if (-not $Progress -or $Control.Told) { return }
-        $Control.Told = $true
         $open = @(Get-InvitationKey -Result @($Progress.Values) | Where-Object { $Control.Known -cnotcontains $_ })
-        if ($open.Count -eq 0) { return }
-        $null = Reset-CalendarCheck -Control $Control -Progress $Progress -Key $open
-        $Control.Known = @($Control.Known) + $open
+        if ($open.Count -gt 0) {
+            $null = Reset-CalendarCheck -Control $Control -Progress $Progress -Key $open
+            $Control.Known = @($Control.Known) + $open
+        }
+        # Last: the window may stop the job in the middle of this, and then does it itself
+        $Control.Told = $true
     }
 }
 
@@ -728,7 +730,6 @@ function Reset-CalendarCheck {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][string[]]$Key)
     $note = 'not all of the mailbox was read'
-    $n = 0
     foreach ($address in @($Progress.Keys)) {
         $r = $Progress[$address]
         if ($r.State -ne 'Checked') { continue }
@@ -744,16 +745,17 @@ function Reset-CalendarCheck {
             foreach ($k in $Key) { if (-not $own.Contains($k)) { $open = $true; break } }
             if (-not $open) { continue }
         }
-        $r.NextKind = $r.Kind
-        $r.NextReason = $r.Reason
+        if ($r.Kind -ne 'Waiting') { $r.NextKind = $r.Kind; $r.NextReason = $r.Reason }
         $r.Kind = 'Waiting'
         $r.Reason = 'the calendar was not checked yet for the entry of an invitation that was found'
         $r.State = 'NotChecked'
         foreach ($list in $r.Rows, $r.SimilarRows) { foreach ($row in $list) { $row.State = if ($row.State) { "$($row.State); $note" } else { $note }; $row.RowLevel = 'Warning' } }
-        $n++
         $address
     }
-    $Control.Checked -= $n
+    # Counted anew: a job that was stopped in the middle of this has not counted its part
+    $n = 0
+    foreach ($r in $Progress.Values) { if ($r.State -eq 'Checked') { $n++ } }
+    $Control.Checked = $n
     $Control.Changes++
 }
 

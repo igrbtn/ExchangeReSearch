@@ -56,7 +56,8 @@ function New-TrackingControl {
     }
     if ($Former) {
         foreach ($f in Get-TrackingServer -Control $Former) {
-            if (@($f.Rows).Count -eq 0) { continue }
+            # One that has told nothing, but has answered, can be forgotten. A gap cannot
+            if (@($f.Rows).Count -eq 0 -and $f.State -eq 'Read' -and -not $f.Limit) { continue }
             if ($control.Servers.Contains($f.Server)) { $control.Servers[$f.Server].Rows = $f.Rows }
             else { $control.Servers[$f.Server] = [PSCustomObject]@{ Server = $f.Server; State = 'Waiting'; Error = 'The server is not in the list of servers now and was not asked again'; Limit = $false; Rows = $f.Rows } }
         }

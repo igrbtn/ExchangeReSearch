@@ -507,6 +507,17 @@ Describe 'Many mailboxes' {
             $c.Known -join ',' | Should -Be 'SK=='
         }
 
+        It 'the job is stopped while it puts the mailboxes back: the window does it to the end' {
+            $c = $script:C
+            $c.Condition = New-SearchCondition -Subject 's'
+            Step-MailboxSearch -Connection $script:Connection -Control $c -Progress $script:P
+            $script:Break = $true
+            Mock Reset-CalendarCheck { $script:Break = $false; $script:P['m1@x.test'].State = 'NotChecked'; $script:P['m1@x.test'].Kind = 'Waiting'; throw 'pipeline stopped' } -ParameterFilter { $script:Break }
+            { Stop-SearchControl -Control $c -Progress $script:P } | Should -Throw 'pipeline stopped'
+            Stop-SearchControl -Control $c -Progress $script:P
+            & $script:Told | Should -Be '1 1 Waiting'
+        }
+
         It 'stopped between the two rounds: the numbers that were told stay' {
             Mock New-SearchCondition { Stop-SearchControl -Control $script:C -Progress $script:P; $script:AtStop = & $script:Told; @{ MeetingKey = $MeetingKey } } -ParameterFilter { $MeetingKey }
             & $script:Whole
