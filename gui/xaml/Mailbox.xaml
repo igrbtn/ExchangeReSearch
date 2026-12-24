@@ -1,0 +1,114 @@
+<!-- Search in chosen mailboxes. Nothing of it works yet: the page is switched off as a whole. -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <!-- Columns take no DynamicResource, so their styles are here -->
+    <Style x:Key="CellText" TargetType="TextBlock">
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="60000"/>
+    </Style>
+    <Style x:Key="CellNumber" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+  </UserControl.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{DynamicResource NotReadyBar}">
+      <TextBlock Style="{DynamicResource NotReadyText}"
+                 Text="Not available in this version: searching in chosen mailboxes, copying, moving and recovering messages. Nothing on this page reads or changes mail."/>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ContentControl Style="{DynamicResource NotReadyArea}">
+        <DockPanel Margin="12,8">
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Mailboxes:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="420" Style="{DynamicResource TextField}" AutomationProperties.Name="Mailboxes"/>
+              </StackPanel>
+              <Button Content="Add..." Style="{DynamicResource Btn}"/>
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="From:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="220" Style="{DynamicResource TextField}" AutomationProperties.Name="From"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Subject contains:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="260" Style="{DynamicResource TextField}" AutomationProperties.Name="Subject contains"/>
+              </StackPanel>
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Received from:" Style="{DynamicResource LabelText}"/>
+                <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received from"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="to:" Style="{DynamicResource LabelText}"/>
+                <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received to"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Folder:" Style="{DynamicResource LabelText}"/>
+                <ComboBox Width="170" SelectedIndex="0" Style="{DynamicResource Field}" AutomationProperties.Name="Folder"><ComboBoxItem Content="(All folders)"/></ComboBox>
+              </StackPanel>
+              <CheckBox Content="Has attachment" VerticalContentAlignment="Center" Margin="0,0,16,0"/>
+              <Button Content="Search" Style="{DynamicResource BtnPrimary}"/>
+              <Button Content="Clear" Style="{DynamicResource Btn}"/>
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <WrapPanel>
+              <Button Content="Copy to mailbox..." Style="{DynamicResource Btn}"/>
+              <Button Content="Move to Recoverable Items..." Style="{DynamicResource BtnDanger}"/>
+              <Button Content="Export list" Style="{DynamicResource Btn}"/>
+              <Button Content="Recover deleted items..." Style="{DynamicResource Btn}"/>
+            </WrapPanel>
+          </StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
+            <Border Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Messages" Style="{DynamicResource TitleText}"/></Border>
+                <DataGrid MinHeight="220" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Mailbox" Width="190" MinWidth="190" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Folder" Width="110" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Received" Width="140" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="From" Width="160" MinWidth="160" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Subject" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Size" Width="70" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
+                    <DataGridTextColumn Header="Attachments" Width="100" MinWidth="100" ElementStyle="{StaticResource CellNumber}"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </DockPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Selected message" Style="{DynamicResource TitleText}"/></Border>
+                <Grid Margin="10,6">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Text="From:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Text="To:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Text="Received:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Text="Subject:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Text="Message-ID:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                </Grid>
+              </DockPanel>
+            </Border>
+          </Grid>
+        </DockPanel>
+      </ContentControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

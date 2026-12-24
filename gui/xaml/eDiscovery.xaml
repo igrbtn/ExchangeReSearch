@@ -1,0 +1,86 @@
+<!-- In-Place eDiscovery searches and holds of the organization. Nothing of it works yet: the page is switched off as a whole. -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <!-- Columns take no DynamicResource, so their styles are here -->
+    <Style x:Key="CellText" TargetType="TextBlock">
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="60000"/>
+    </Style>
+    <Style x:Key="CellNumber" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+  </UserControl.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{DynamicResource NotReadyBar}">
+      <TextBlock Style="{DynamicResource NotReadyText}"
+                 Text="Not available in this version: eDiscovery searches and the list of mailboxes on hold. Nothing on this page reads or changes mail."/>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ContentControl Style="{DynamicResource NotReadyArea}">
+        <Grid Margin="12,8">
+          <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="320"/></Grid.ColumnDefinitions>
+            <Border Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="eDiscovery searches" Style="{DynamicResource TitleText}"/></Border>
+                <DataGrid MinHeight="150" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="eDiscovery searches">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Name" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="State" Width="110" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Mailboxes" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                    <DataGridTextColumn Header="Items" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                    <DataGridTextColumn Header="Size" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                    <DataGridTextColumn Header="Hold" Width="70" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Created by" Width="160" MinWidth="160" ElementStyle="{StaticResource CellText}"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </DockPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Search details" Style="{DynamicResource TitleText}"/></Border>
+                <Grid Margin="10,6">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Text="Query:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Text="Sources:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Text="Date range:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Text="Hold:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Text="Errors:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                </Grid>
+              </DockPanel>
+            </Border>
+          </Grid>
+          <WrapPanel Grid.Row="1" Margin="0,5">
+            <Button Content="New search..." Style="{DynamicResource BtnPrimary}"/>
+            <Button Content="Refresh" Style="{DynamicResource Btn}"/>
+            <Button Content="Stop" Style="{DynamicResource Btn}"/>
+            <Button Content="Copy results to a discovery mailbox..." Style="{DynamicResource Btn}"/>
+          </WrapPanel>
+          <Border Grid.Row="2" Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Mailboxes on hold" Style="{DynamicResource TitleText}"/></Border>
+              <DataGrid MinHeight="150" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes on hold">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Mailbox" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Type of hold" Width="220" MinWidth="220" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Since" Width="150" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Search name" Width="260" MinWidth="260" ElementStyle="{StaticResource CellText}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </ContentControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

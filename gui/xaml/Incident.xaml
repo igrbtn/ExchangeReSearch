@@ -1,0 +1,129 @@
+<!-- The incident: find one message in all mailboxes and remove it. Texts and states: docs/design.md, section 3. Nothing of it works yet: the page is switched off as a whole. -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <!-- Columns take no DynamicResource, so their styles are here -->
+    <Style x:Key="CellText" TargetType="TextBlock">
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="60000"/>
+    </Style>
+    <Style x:Key="CellNumber" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+  </UserControl.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{DynamicResource NotReadyBar}">
+      <TextBlock Style="{DynamicResource NotReadyText}"
+                 Text="Not available in this version: searching for a message, copying it to quarantine and deleting it. Nothing on this page reads or changes mail."/>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ContentControl Style="{DynamicResource NotReadyArea}">
+        <DockPanel Margin="12,8">
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <UniformGrid Rows="1" Columns="6">
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="1" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Message" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="2" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Delivered to" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="3" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Plan" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="4" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Quarantine copy" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="5" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Delete" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <Border Style="{DynamicResource StepMark}"><TextBlock Text="6" Style="{DynamicResource StepText}"/></Border>
+                <TextBlock Text="Verify" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+            </UniformGrid>
+            <Border Background="{DynamicResource BrushPanel}" Padding="12,8" Margin="0,8,0,0"><TextBlock Text="Not searched yet" Style="{DynamicResource TitleText}"/></Border>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Message-ID:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="360" Style="{DynamicResource TextField}" AutomationProperties.Name="Message-ID"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="From:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="220" Style="{DynamicResource TextField}" AutomationProperties.Name="From"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Subject contains:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="240" Style="{DynamicResource TextField}" AutomationProperties.Name="Subject contains"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Received from:" Style="{DynamicResource LabelText}"/>
+                <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received from"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="to:" Style="{DynamicResource LabelText}"/>
+                <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received to"/>
+              </StackPanel>
+              <Button Content="Search" Style="{DynamicResource BtnPrimary}"/>
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <WrapPanel>
+              <Button Content="Copy to quarantine and delete..." Style="{DynamicResource BtnPrimary}"/>
+              <Button Content="Export list" Style="{DynamicResource Btn}"/>
+            </WrapPanel>
+          </StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="320"/></Grid.ColumnDefinitions>
+            <Border Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Mailboxes with the message" Style="{DynamicResource TitleText}"/></Border>
+                <DataGrid MinHeight="220" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes with the message">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Mailbox" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Type" Width="90" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Folder" Width="150" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Messages" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                    <DataGridTextColumn Header="Received" Width="150" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="State" Width="130" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridTextColumn Header="Hold" Width="70" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+                    <DataGridCheckBoxColumn Header="Include" Width="70"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </DockPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{DynamicResource Panel}">
+              <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Plan" Style="{DynamicResource TitleText}"/></Border>
+                <Grid Margin="10,6">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Text="Mailboxes:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Text="Messages:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Text="Made at:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Text="Valid until:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="3" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Text="Quarantine:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="4" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="5" Text="Not checked:" Style="{DynamicResource PlainText}"/>
+                  <TextBlock Grid.Row="5" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                </Grid>
+              </DockPanel>
+            </Border>
+          </Grid>
+        </DockPanel>
+      </ContentControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>
