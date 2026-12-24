@@ -263,6 +263,15 @@ Describe 'While it copies and after it' {
         @($set | ForEach-Object { $_.Value }) -join ' ' | Should -Be "{DynamicResource BrushBack$Level} {DynamicResource BrushText$Level}"
     }
 
+    It 'the columns of the copies fit into the narrowest window without a scroll bar' {
+        $grid = @(([xml](Get-Content "$script:GuiRoot/xaml/Incident.xaml" -Raw)).GetElementsByTagName('DataGrid') | Where-Object { $_.Name -ceq 'GridCopies' })[0]
+        $col = @($grid.'DataGrid.Columns'.DataGridTextColumn)
+        $fixed = ($col | Where-Object { $_.Width -notlike '*`*' } | ForEach-Object { [double]$_.Width } | Measure-Object -Sum).Sum
+        $stars = ($col | Where-Object { $_.Width -like '*`*' } | ForEach-Object { [double]$_.Width.TrimEnd('*') } | Measure-Object -Sum).Sum
+        # 1920 pixels at 150% leave 852 for the table. WPF gives back nothing for a column held at its least width
+        foreach ($c in $col | Where-Object { $_.Width -like '*`*' }) { [double]$c.Width.TrimEnd('*') * (852 - $fixed) / $stars | Should -BeGreaterOrEqual ([double]$c.MinWidth) -Because $c.Header }
+    }
+
     It 'a folder that was not counted has a button to count it again' {
         & $script:Ready
         $script:Hook.FindFolder = { if ($script:Quar.Items.Count -eq 3) { 'silent' } }
