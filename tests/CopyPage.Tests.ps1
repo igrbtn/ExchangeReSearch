@@ -257,6 +257,12 @@ Describe 'While it copies and after it' {
         (@(& $script:Journal | Where-Object type -EQ 'CONFIRMED' | ForEach-Object run) -join ',') | Should -Be '1,2'
     }
 
+    It 'the bar of the state has a colour of its own for <Level>, and none is green' -TestCases @(@{ Level = 'Working' }, @{ Level = 'Warning' }, @{ Level = 'Error' }) {
+        $style = @(([xml](Get-Content "$script:GuiRoot/xaml/Theme.xaml" -Raw)).GetElementsByTagName('Style') | Where-Object { $_.Key -ceq 'StateBar' })[0]
+        $set = @($style.'Style.Triggers'.Trigger | Where-Object { $_.Property -ceq 'Tag' -and $_.Value -ceq $Level }).Setter
+        @($set | ForEach-Object { $_.Value }) -join ' ' | Should -Be "{DynamicResource BrushBack$Level} {DynamicResource BrushText$Level}"
+    }
+
     It 'a folder that was not counted has a button to count it again' {
         & $script:Ready
         $script:Hook.FindFolder = { if ($script:Quar.Items.Count -eq 3) { 'silent' } }

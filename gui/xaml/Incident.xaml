@@ -163,7 +163,7 @@
               <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2*" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="State" Binding="{Binding Outcome}" Width="150" MinWidth="140" ElementStyle="{StaticResource CellState}"/>
-              <DataGridTextColumn Header="Bytes" Binding="{Binding Bytes}" Width="90" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Bytes" Binding="{Binding Bytes}" Width="80" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="SHA-256" Binding="{Binding Sha256}" Width="1*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="SHA-256 of the copy" Binding="{Binding CopySha256}" Width="1*" MinWidth="142" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.4*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
