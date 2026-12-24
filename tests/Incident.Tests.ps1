@@ -42,6 +42,13 @@ Describe 'The state of a search' {
         $text | Should -Be "Searched for: MessageId a@x.test. 5 mailboxes.`nWhy: why so`nFound so far: 2 messages in 1 mailbox; in Recoverable Items: 1 message; 1 message not proven: the server shows only the beginning of the MessageId; 3 messages with a similar MessageId, listed apart"
     }
 
+    It 'a cut MessageId is only named when no MessageId was searched for: there is nothing to prove' {
+        $c = @{ Checked = 1; Messages = 1; With = 1; Similar = 0; Cut = 1 }
+        Get-SearchDetail -View ([PSCustomObject]@{ State = 'Found' }) -Condition (New-SearchCondition -Subject 's') -Count $c -Where 'w' | Should -BeLike "*`n1 message with a MessageId of which the server shows only the beginning"
+        (ConvertTo-MessageRow -Item @(& $script:Item @{ Cut = $true }) -Condition @{}).Match | Should -Be 'MessageId cut'
+        (ConvertTo-MessageRow -Item @(& $script:Item) -Condition @{}).Match | Should -Be ''
+    }
+
     It 'conditions in words, the times with their zone' {
         $from = [datetime]::new(2026, 12, 1, 0, 0, 0, [DateTimeKind]::Local)
         Format-SearchCondition (New-SearchCondition -Sender 'boss' -Subject 'pay' -ReceivedFrom $from) | Should -Be "sender contains 'boss'; subject contains 'pay'; received from $($from.ToString('yyyy-MM-dd HH:mm:ss zzz'))"

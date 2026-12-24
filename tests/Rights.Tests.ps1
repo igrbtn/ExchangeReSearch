@@ -35,7 +35,7 @@ Describe 'Check rights' {
     It 'without <Command>: missing, with what does not work and the role' -TestCases @(
         @{ Command = 'Get-Mailbox'; At = 0; Text = 'nothing can be searched in the whole organization. The role View-Only Recipients' }
         @{ Command = 'Get-MessageTrackingLog'; At = 1; Text = 'Delivered to does not work. The role View-Only Recipients' }
-        @{ Command = 'Get-ExchangeServer'; At = 2; Text = 'can ask only the connected one. The role View-Only Configuration' }
+        @{ Command = 'Get-ExchangeServer'; At = 2; Text = 'can ask only the connected one. The role ExchangeReSearch Server List' }
     ) {
         Remove-Item "function:$Command"
         $r = (& $script:Ask)[$At]
@@ -78,7 +78,7 @@ Describe 'Check rights' {
 Describe 'The script that creates the role group' {
     BeforeEach {
         # An Exchange organization with nothing in it. Every call that changes something is noted
-        $global:Org = @{ Wider = $false; Groups = @(); Scopes = @(); Given = @(); Members = @(); Did = @() }
+        $global:Org = @{ Wider = $false; Groups = @(); Scopes = @(); Roles = @(); Entries = @(); Given = @(); Members = @(); Did = @() }
         function global:Get-RoleGroup { [CmdletBinding()] param() $global:Org.Groups }
         function global:Get-ManagementScope { [CmdletBinding()] param() $global:Org.Scopes }
         function global:Get-ManagementRoleAssignment { [CmdletBinding()] param($RoleAssignee) $global:Org.Given }
@@ -94,22 +94,38 @@ Describe 'The script that creates the role group' {
             [CmdletBinding()] param($Name, $Roles, $CustomRecipientWriteScope, $Members, $Description)
             $global:Org.Did += "group $Name $($Roles -join '+') '$CustomRecipientWriteScope' $($Members -join '+')"
             $global:Org.Groups += [PSCustomObject]@{ Name = $Name }
-            foreach ($r in $Roles) { $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $Name; Role = $r; CustomRecipientWriteScope = $(if ($r -notlike 'View-Only*') { $CustomRecipientWriteScope }); RecipientOrganizationalUnitScope = ''; Enabled = $true } }
+            foreach ($r in $Roles) { $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $Name; Role = $r; CustomRecipientWriteScope = $(if ($r -eq 'ApplicationImpersonation') { $CustomRecipientWriteScope }); RecipientOrganizationalUnitScope = ''; Enabled = $true } }
             foreach ($m in $Members) { $global:Org.Members += [PSCustomObject]@{ SamAccountName = ($m -split '\\')[-1]; Name = 'n' } }
         }
         function global:New-ManagementRoleAssignment { [CmdletBinding()] param($Role, $SecurityGroup)
             if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
-            if ($global:Org.RoleFails) { Write-Error 'no right to do that'; return }
-            $global:Org.Did += "role $Role to $SecurityGroup"; $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $SecurityGroup; Role = $Role; CustomRecipientWriteScope = ''; RecipientOrganizationalUnitScope = ''; Enabled = $true } }
-        # The group as the first version of the script made it
-        $script:Former = { $null = & $script:Go @{ Apply = $true }; $global:Org.Given = @($global:Org.Given | Where-Object { $_.Role -ne 'View-Only Configuration' }); $global:Org.Did = @() }
+            if ($global:Org.Fails -eq 'Assign') { Write-Error 'no right to do that'; return }
+            $global:Org.Did += "assign $Role to $SecurityGroup"; $global:Org.Given += [PSCustomObject]@{ RoleAssigneeName = $SecurityGroup; Role = $Role; CustomRecipientWriteScope = ''; RecipientOrganizationalUnitScope = ''; Enabled = $true } }
+        function global:Get-ManagementRole { [CmdletBinding()] param() $global:Org.Roles }
+        function global:Get-ManagementRoleEntry { [CmdletBinding()] param($Identity)
+            if ($Identity -like 'View-Only Configuration\*') { return [PSCustomObject]@{ Name = 'Get-ExchangeServer'; Parameters = @('Domain', 'Identity', 'Status') } }
+            $global:Org.Entries | ForEach-Object { [PSCustomObject]$_ } }
+        function global:New-ManagementRole { [CmdletBinding()] param($Name, $Parent, $EnabledCmdlets, $Description)
+            if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
+            if ($global:Org.Fails -eq 'Create') { Write-Error 'no right to do that'; return }
+            $global:Org.Did += "role $Name from $Parent with $($EnabledCmdlets -join '+')"; $global:Org.Roles += [PSCustomObject]@{ Name = $Name; Parent = $Parent }
+            $global:Org.Entries = @(foreach ($c in $EnabledCmdlets) { @{ Name = $c; Parameters = @('Domain', 'Identity', 'Status') } }) }
+        function global:Remove-ManagementRoleAssignment { [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')] param($Identity)
+            if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
+            if ("$($PSBoundParameters.Confirm)" -ne 'False') { throw 'it would ask' }
+            if ($global:Org.Fails -eq 'Take') { Write-Error 'no right to do that'; return }
+            $global:Org.Did += "take $Identity"; $global:Org.Given = @($global:Org.Given | Where-Object { "$($_.Name)" -ne $Identity }) }
+        $script:Small = 'role ExchangeReSearch Server List from View-Only Configuration with Get-ExchangeServer'
+        $script:WholeRole = { [PSCustomObject]@{ Name = 'View-Only Configuration-ExchangeReSearch Operators'; RoleAssigneeName = 'ExchangeReSearch Operators'; Role = 'View-Only Configuration'; CustomRecipientWriteScope = ''; RecipientOrganizationalUnitScope = ''; Enabled = $true } }
+        # The group as an earlier version of the script made it: two roles, later with the whole third one
+        $script:Former = { param([switch]$Whole) $null = & $script:Go @{ Apply = $true }; $global:Org.Roles = @(); $global:Org.Entries = @(); $global:Org.Given = @($global:Org.Given | Where-Object { $_.Role -ne 'ExchangeReSearch Server List' }) + @(if ($Whole) { & $script:WholeRole }); $global:Org.Did = @() }
         $script:Use = @{ OrganizationalUnit = 'Staff'; QuarantineMailbox = 'q@x.test'; Member = 'X\anna' }
         $script:Go = { param([hashtable]$More = @{}) $w = $script:Use.Clone(); foreach ($k in $More.Keys) { $w[$k] = $More[$k] }; (& $script:GroupScript @w) -join "`n" }
         # What it writes before it throws is needed too
         $script:Refused = { param([hashtable]$More = @{}) $w = $script:Use.Clone(); foreach ($k in $More.Keys) { $w[$k] = $More[$k] }; $o = New-Object System.Collections.ArrayList; try { & $script:GroupScript @w | ForEach-Object { $null = $o.Add("$_") } } catch { $null = $o.Add("THROWN $_") }; $o -join "`n" }
     }
     AfterAll {
-        foreach ($n in 'Get-RoleGroup', 'Get-ManagementScope', 'Get-ManagementRoleAssignment', 'Get-RoleGroupMember', 'Get-OrganizationalUnit', 'Get-Mailbox', 'New-ManagementScope', 'New-RoleGroup', 'New-ManagementRoleAssignment') { Remove-Item "function:$n" -ErrorAction SilentlyContinue }
+        foreach ($n in 'Get-RoleGroup', 'Get-ManagementScope', 'Get-ManagementRoleAssignment', 'Get-RoleGroupMember', 'Get-OrganizationalUnit', 'Get-Mailbox', 'New-ManagementScope', 'New-RoleGroup', 'New-ManagementRoleAssignment', 'Remove-ManagementRoleAssignment', 'Get-ManagementRole', 'Get-ManagementRoleEntry', 'New-ManagementRole') { Remove-Item "function:$n" -ErrorAction SilentlyContinue }
         Remove-Variable Org -Scope Global -ErrorAction SilentlyContinue
     }
 
@@ -117,16 +133,17 @@ Describe 'The script that creates the role group' {
         $t = & $script:Go
         $t | Should -Match 'ApplicationImpersonation opens the FULL CONTENT of EVERY mailbox in the scope'
         $t | Should -Match 'also with other programs'
-        $t | Should -Match 'View-Only Configuration the settings of Exchange, both in the whole\s+organization: the scope does not limit them\. The second one also contains Retry-Queue, Resume-Queue and Set-ServerMonitor'
+        $t | Should -Match 'ExchangeReSearch Server List the list of Exchange servers, both in the whole\s+organization: the scope does not limit them\.'
+        $t | Should -Match "- create the role 'ExchangeReSearch Server List' from 'View-Only Configuration', with Get-ExchangeServer only"
         $t | Should -Match 'Nothing was changed\. Run it again with -Apply'
         $global:Org.Did.Count | Should -Be 0
     }
 
     It 'with -Apply: the scope and the group with exactly three roles; the second run changes nothing and says so' {
         $null = & $script:Go @{ Apply = $true }
-        $global:Org.Did | Should -Be @("scope ExchangeReSearch Operators Scope x.test/Staff RecipientType -eq 'UserMailbox'", "group ExchangeReSearch Operators ApplicationImpersonation+View-Only Recipients+View-Only Configuration 'ExchangeReSearch Operators Scope' X\anna")
+        $global:Org.Did | Should -Be @($script:Small, "scope ExchangeReSearch Operators Scope x.test/Staff RecipientType -eq 'UserMailbox'", "group ExchangeReSearch Operators ApplicationImpersonation+View-Only Recipients+ExchangeReSearch Server List 'ExchangeReSearch Operators Scope' X\anna")
         & $script:Go @{ Apply = $true } | Should -Match 'The group exists with these roles and this scope\. Nothing was changed\.'
-        $global:Org.Did.Count | Should -Be 2
+        $global:Org.Did.Count | Should -Be 3
     }
 
     It 'the whole organization only when it is said, and no scope at all is refused' {
@@ -134,7 +151,7 @@ Describe 'The script that creates the role group' {
         { & $script:GroupScript -WholeOrganization -OrganizationalUnit 'x' -Apply } | Should -Throw 'Use either*'
         $t = (& $script:GroupScript -WholeOrganization -Apply) -join "`n"
         $t | Should -Match 'THE WHOLE ORGANIZATION'
-        $global:Org.Did | Should -Be "group ExchangeReSearch Operators ApplicationImpersonation+View-Only Recipients+View-Only Configuration '' "
+        $global:Org.Did | Should -Be @($script:Small, "group ExchangeReSearch Operators ApplicationImpersonation+View-Only Recipients+ExchangeReSearch Server List '' ")
     }
 
     It 'what exists and is different is reported and left alone: <Name>' -TestCases @(
@@ -159,39 +176,97 @@ Describe 'The script that creates the role group' {
         $t = & $script:Refused $more
         $t | Should -Match ([regex]::Escape($Say))
         $t | Should -Match 'THROWN Nothing was changed'
-        $global:Org.Did.Count | Should -Be 2
+        $global:Org.Did.Count | Should -Be 3
     }
 
-    It 'a group with the two former roles: the missing one is named, and only -Apply adds it, and only it' {
-        & $script:Former
-        $before = $global:Org.Given | ConvertTo-Json
+    It 'a group of an earlier version, <Name>: named, and only -Apply changes it, the small role first' -TestCases @(
+        @{ Name = 'two roles'; Whole = $false }
+        @{ Name = 'with the whole role'; Whole = $true }
+    ) {
+        & $script:Former -Whole:$Whole
+        $kept = $global:Org.Given[0, 1] | ConvertTo-Json
         $t = & $script:Go
-        $t | Should -Match "does not have the role 'View-Only Configuration'"
+        $t | Should -Match "does not have the role 'ExchangeReSearch Server List'"
+        $t | Should -Match "- create the role 'ExchangeReSearch Server List' from 'View-Only Configuration', with Get-ExchangeServer only"
+        if ($Whole) { $t | Should -Match "THE GROUP HAS THE WHOLE ROLE 'View-Only Configuration'"; $t | Should -Match '- then take the role' }
+        else { $t | Should -Not -Match 'WHOLE ROLE|then take' }
         $t | Should -Match 'Nothing was changed\. Run it again with -Apply'
         $global:Org.Did.Count | Should -Be 0
-        & $script:Go @{ Apply = $true } | Should -Match "Added: role 'View-Only Configuration'"
-        $global:Org.Did | Should -Be 'role View-Only Configuration to ExchangeReSearch Operators'
-        $global:Org.Given[0, 1] | ConvertTo-Json | Should -Be $before
+        $t = & $script:Go @{ Apply = $true }
+        $t | Should -Match "Added: role 'ExchangeReSearch Server List'"
+        $global:Org.Did | Should -Be @(@($script:Small, 'assign ExchangeReSearch Server List to ExchangeReSearch Operators') + @(if ($Whole) { 'take View-Only Configuration-ExchangeReSearch Operators' }))
+        $global:Org.Given[0, 1] | ConvertTo-Json | Should -Be $kept
+        @($global:Org.Given | ForEach-Object { $_.Role }) | Should -Be @('ApplicationImpersonation', 'View-Only Recipients', 'ExchangeReSearch Server List')
+        $n = $global:Org.Did.Count
         & $script:Go @{ Apply = $true } | Should -Match 'The group exists with these roles and this scope\. Nothing was changed\.'
-        $global:Org.Did.Count | Should -Be 1
+        $global:Org.Did.Count | Should -Be $n
     }
 
-    It 'a group with the two former roles and another difference: both are named, nothing is added' {
-        & $script:Former
+    It 'a group that has both roles, because a step failed: only the whole one is taken away' {
+        $null = & $script:Go @{ Apply = $true }
+        $global:Org.Given += & $script:WholeRole
+        $global:Org.Did = @()
+        & $script:Go | Should -Not -Match 'does not have the role|- add the role|- create the role'
+        & $script:Go @{ Apply = $true } | Should -Match "Taken from the group: role 'View-Only Configuration'"
+        $global:Org.Did | Should -Be 'take View-Only Configuration-ExchangeReSearch Operators'
+    }
+
+    It 'a group of an earlier version and another difference: all are named, nothing is changed' {
+        & $script:Former -Whole
         $global:Org.Given[0].CustomRecipientWriteScope = ''
         $t = & $script:Refused @{ Apply = $true }
         $t | Should -Match 'is for the whole organization, not for scope'
-        $t | Should -Match "does not have the role 'View-Only Configuration'"
+        $t | Should -Match "does not have the role 'ExchangeReSearch Server List'"
+        $t | Should -Match "has the whole role 'View-Only Configuration'"
         $t | Should -Match 'THROWN Nothing was changed'
         $global:Org.Did.Count | Should -Be 0
     }
 
-    It 'a role that was not added is not called added' {
-        & $script:Former
-        $global:Org.RoleFails = $true
+    It 'a role of this name that is different is reported and not rewritten: <Name>' -TestCases @(
+        @{ Name = 'more commands'; Do = { $global:Org.Entries += @{ Name = 'Retry-Queue'; Parameters = @('Identity') } }; Say = "role 'ExchangeReSearch Server List' also has Retry-Queue" }
+        @{ Name = 'without the command'; Do = { $global:Org.Entries = @() }; Say = "role 'ExchangeReSearch Server List' does not have Get-ExchangeServer" }
+        @{ Name = 'fewer parameters'; Do = { $global:Org.Entries[0].Parameters = @('Identity') }; Say = "lacks the parameters Domain, Status" }
+        @{ Name = 'made from another role'; Do = { $global:Org.Roles[0].Parent = 'Organization Configuration' }; Say = "is made from 'Organization Configuration', not from 'View-Only Configuration'" }
+    ) {
+        & $script:Former -Whole
+        $null = New-ManagementRole -Name 'ExchangeReSearch Server List' -Parent 'View-Only Configuration' -EnabledCmdlets 'Get-ExchangeServer' -ErrorAction Stop
+        $global:Org.Did = @()
+        & $Do
+        $t = & $script:Refused @{ Apply = $true }
+        $t | Should -Match ([regex]::Escape($Say))
+        $t | Should -Match 'THROWN Nothing was changed'
+        $global:Org.Did.Count | Should -Be 0
+        # No group yet: it would get the wrong role
+        $global:Org.Groups = @(); $global:Org.Given = @()
+        & $script:Refused @{ Apply = $true } | Should -Match 'THROWN Nothing was changed'
+        $global:Org.Did.Count | Should -Be 0
+    }
+
+    It 'the right role that is there is used and not created again' {
+        $null = New-ManagementRole -Name 'ExchangeReSearch Server List' -Parent 'View-Only Configuration' -EnabledCmdlets 'Get-ExchangeServer' -ErrorAction Stop
+        $global:Org.Did = @()
+        & $script:Go | Should -Not -Match 'create the role ''ExchangeReSearch'
+        $null = & $script:Go @{ Apply = $true }
+        $global:Org.Did -join '|' | Should -Not -Match 'role ExchangeReSearch Server List from'
+        $global:Org.Did.Count | Should -Be 2
+    }
+
+    It 'a step that fails is not called done, and the whole role stays: <Step>' -TestCases @(@{ Step = 'Create' }, @{ Step = 'Assign' }) {
+        & $script:Former -Whole
+        $global:Org.Fails = $Step
         $t = & $script:Refused @{ Apply = $true } 2>&1
         "$t" | Should -Match 'THROWN .*no right to do that'
-        "$t" | Should -Not -Match 'Added'
+        "$t" | Should -Not -Match 'Added|Taken'
+        "$($global:Org.Did)" | Should -Not -Match 'take'
+        @($global:Org.Given | ForEach-Object { $_.Role }) | Should -Contain 'View-Only Configuration'
+    }
+
+    It 'a whole role that could not be taken away is not called taken' {
+        & $script:Former -Whole
+        $global:Org.Fails = 'Take'
+        $t = & $script:Refused @{ Apply = $true } 2>&1
+        "$t" | Should -Match 'THROWN .*no right to do that'
+        "$t" | Should -Not -Match 'Taken'
     }
 
     It 'a filter that Exchange has written in its own way is the same one: <In>' -TestCases @(
@@ -205,7 +280,7 @@ Describe 'The script that creates the role group' {
         $null = & $script:Go $w
         $global:Org.Scopes[0].RecipientFilter = $Out
         & $script:Go $w | Should -Match 'Nothing was changed\.'
-        $global:Org.Did.Count | Should -Be 2
+        $global:Org.Did.Count | Should -Be 3
     }
 
     It 'spaces alone are no scope' {
@@ -222,20 +297,20 @@ Describe 'The script that creates the role group' {
         $t | Should -Match 'Members of the group now: n, Mallory'
         $t | Should -Match 'NOT NAMED WITH -Member, but in the group: Mallory\. They can open every mailbox of the scope'
         $t | Should -Match 'The group exists with these roles and this scope, but with other members\. Nothing was changed'
-        $global:Org.Did.Count | Should -Be 2
+        $global:Org.Did.Count | Should -Be 3
     }
 
     It 'members of an existing group are named, not added' {
         $null = & $script:Go @{ Apply = $true }
         & $script:Go @{ Apply = $true; Member = 'X\anna,X\boris' } | Should -Match 'Not in the group: X\\boris\. This script does not change the members'
-        $global:Org.Did.Count | Should -Be 2
+        $global:Org.Did.Count | Should -Be 3
     }
 
     It 'a scope that was not created is no scope: no group without it' {
         $global:Org.ScopeFails = $true
         $t = & $script:Refused @{ Apply = $true } 2>&1
         "$t" | Should -Match 'THROWN .*no right to do that'
-        "$t" | Should -Not -Match 'Created'
+        "$t" | Should -Not -Match 'Created: (management scope|role group)'
         $global:Org.Groups.Count | Should -Be 0
     }
 

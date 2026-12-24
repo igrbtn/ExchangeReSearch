@@ -111,13 +111,13 @@
           <Grid>
             <DataGrid x:Name="GridMailboxes" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="*" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="75" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="110" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="120" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2.2*" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="70" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="125" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1.2*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Messages" Binding="{Binding Messages}" Width="75" MinWidth="75" ElementStyle="{StaticResource CellNumber}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="185" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="140" MinWidth="90" ElementStyle="{StaticResource CellState}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="1.6*" MinWidth="90" ElementStyle="{StaticResource CellState}"/>
               </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="LblNoMailboxes" IsHitTestVisible="False" Style="{DynamicResource NoteText}"/>
@@ -137,10 +137,10 @@
           <Grid>
             <DataGrid x:Name="GridDelivered" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Delivered to">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="Recipient" Binding="{Binding Recipient}" Width="*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellState}"/>
-                <DataGridTextColumn Header="Delivered" Binding="{Binding Delivered}" Width="185" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="95" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Recipient" Binding="{Binding Recipient}" Width="3*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="State" Binding="{Binding State}" Width="3.4*" MinWidth="100" ElementStyle="{StaticResource CellState}"/>
+                <DataGridTextColumn Header="Delivered" Binding="{Binding Delivered}" Width="2.8*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="1.4*" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
               </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="LblNoDelivered" IsHitTestVisible="False" Style="{DynamicResource NoteText}"/>

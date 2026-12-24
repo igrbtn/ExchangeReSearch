@@ -63,7 +63,7 @@ function Show-SearchHint {
 function Get-TabSearchView {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Search)
-    Get-SearchState -Phase $Search.Phase -Total @($Search.Mailbox).Count -Count $Search.Control -Interrupted:$Search.Interrupted -Doubt:([bool]$Search.Doubt)
+    Get-SearchState -Phase $Search.Phase -Total @($Search.Mailbox).Count -Count $Search.Control -Interrupted:$Search.Interrupted -Doubt:([bool]$Search.Doubt) -Unproven:([bool]($Search.Control -and $Search.Condition.MessageId -and $Search.Control.Cut))
 }
 
 function Show-TabSearch {
@@ -200,6 +200,8 @@ function Complete-TabSearch {
     # Who was asked: the address of EWS stands for all servers behind it
     $told = @(Get-UncheckedProblem -Progress $s.Progress -Server $s.Connection.Uri.Host -Reason $(if ($left -gt 0) { $Reason } else { $Failure }))
     Set-ShellProblem -Tab $Tab -Table 'Mailboxes' -State @{ Problems = $told }
+    # One mailbox: its reason belongs beside the result
+    if ($s.Identity -and $left -gt 0 -and -not $Reason) { $s.Reason = "$($s.Progress[$s.Identity].Reason)" }
     $s.Drawn = -1
     $s.NextDraw = [datetime]::MinValue
     Show-TabSearch -Tab $Tab

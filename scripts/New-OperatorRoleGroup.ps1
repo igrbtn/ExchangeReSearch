@@ -5,21 +5,23 @@
     what it would do.
 .DESCRIPTION
     The group gets three roles, ApplicationImpersonation, View-Only Recipients and
-    View-Only Configuration, and a management scope: the mailboxes the operators may open.
+    ExchangeReSearch Server List, and a management scope: the mailboxes the operators may
+    open. The third role is created by this script. It is made from View-Only Configuration
+    and has one command, Get-ExchangeServer.
 
     READ THIS FIRST. ApplicationImpersonation lets every member open the full content of
     every mailbox in the scope and change it, not only with ExchangeReSearch but with any
     program that speaks EWS, and the owner of the mailbox does not notice. Keep the scope
     and the list of members as small as the work allows. View-Only Recipients reads the
-    properties of all mailboxes of the organization, View-Only Configuration the settings of
-    Exchange in the whole organization, with the list of servers; the scope limits neither.
-    Its name says more than is true: Exchange also puts Retry-Queue, Resume-Queue and
-    Set-ServerMonitor into it.
+    properties of all mailboxes of the organization, ExchangeReSearch Server List the list
+    of Exchange servers; the scope limits neither.
 
-    A group of an earlier version has no View-Only Configuration. The script names it, and
-    with -Apply adds this one role. Nothing else that exists is changed: a group or a scope
-    of this name that is different is reported and the script stops. A second run with the
-    same values changes nothing.
+    A group of an earlier version has the whole role View-Only Configuration, which also
+    contains Retry-Queue, Resume-Queue and Set-ServerMonitor, or no such role at all. The
+    script names it, and with -Apply gives the group the small role and then takes the whole
+    one away. Nothing else that exists is changed: a role, a group or a scope of this name
+    that is different is reported and the script stops. A second run with the same values
+    changes nothing.
 
     Run it with an account that may manage roles (Organization Management), in the Exchange
     Management Shell or with -Server from any computer of the domain.
@@ -59,10 +61,12 @@ param(
 $ErrorActionPreference = 'Stop'
 # The commands of a remote session do not see the preference above: each is told
 $stop = @{ ErrorAction = 'Stop' }
-$roles = @('ApplicationImpersonation', 'View-Only Recipients', 'View-Only Configuration')
-# The only one that is added to a group that exists: the first version did not have it
-$laterRole = 'View-Only Configuration'
-$commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'New-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
+# The only role that is added to a group that exists: earlier versions gave it the whole one or none
+$laterRole = 'ExchangeReSearch Server List'
+$wholeRole = 'View-Only Configuration'
+$laterCommand = 'Get-ExchangeServer'
+$roles = @('ApplicationImpersonation', 'View-Only Recipients', $laterRole)
+$commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'New-ManagementRoleAssignment', 'Remove-ManagementRoleAssignment', 'Get-ManagementRole', 'New-ManagementRole', 'Get-ManagementRoleEntry', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
 $Member = @($Member | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 # Exchange gives a filter back with brackets around every part. To compare two of them they are
@@ -109,6 +113,12 @@ function Get-FilterText {
     $all.Text
 }
 
+function New-ServerListRole {
+    # In one call: taking commands out of a whole copy afterwards could stop half way
+    $null = New-ManagementRole -Name $laterRole -Parent $wholeRole -EnabledCmdlets $laterCommand -Description 'Operators of ExchangeReSearch: the list of Exchange servers and nothing else.' @stop
+    "Created: role '$laterRole' with $laterCommand"
+}
+
 $OrganizationalUnit = "$OrganizationalUnit".Trim()
 $RecipientFilter = "$RecipientFilter".Trim()
 if ($WholeOrganization -and ($OrganizationalUnit -or $RecipientFilter)) { throw 'Use either -WholeOrganization or -OrganizationalUnit and -RecipientFilter.' }
@@ -127,8 +137,8 @@ try {
 
     'WARNING. The role ApplicationImpersonation opens the FULL CONTENT of EVERY mailbox in the scope to every member of this group,'
     'for reading and for changing, also with other programs than ExchangeReSearch, and the owner of the mailbox does not notice.'
-    'View-Only Recipients reads the properties of all mailboxes and View-Only Configuration the settings of Exchange, both in the whole'
-    'organization: the scope does not limit them. The second one also contains Retry-Queue, Resume-Queue and Set-ServerMonitor.'
+    "View-Only Recipients reads the properties of all mailboxes and $laterRole the list of Exchange servers, both in the whole"
+    'organization: the scope does not limit them.'
     ''
 
     # --- What is wanted ---
@@ -172,17 +182,34 @@ try {
         if ($more -or $less) { $different += "scope '$ScopeName' opens $($open.Count) mailboxes, not $($inside.Count): $($more.Count) more$(if ($more) { " ($(@($more | Select-Object -First 5) -join ', ')$(if ($more.Count -gt 5) { ', ...' }))" }), $($less.Count) missing" }
     }
     $group = @(Get-RoleGroup @stop | Where-Object { "$($_.Name)" -eq $GroupName })[0]
+    # The small role: exactly one command, with all its parameters, or it is not this role
+    $role = @(Get-ManagementRole @stop | Where-Object { "$($_.Name)" -eq $laterRole })[0]
+    if ($role) {
+        if ((("$($role.Parent)" -split '[\\/]')[-1]) -ne $wholeRole) { $different += "role '$laterRole' is made from '$($role.Parent)', not from '$wholeRole'" }
+        $entries = @(Get-ManagementRoleEntry -Identity "$laterRole\*" @stop)
+        $others = @($entries | Where-Object { "$($_.Name)" -ne $laterCommand } | ForEach-Object { "$($_.Name)" })
+        if ($others) { $different += "role '$laterRole' also has $(@($others | Select-Object -First 5) -join ', ')$(if ($others.Count -gt 5) { " and $($others.Count - 5) more" })" }
+        $entry = @($entries | Where-Object { "$($_.Name)" -eq $laterCommand })[0]
+        if (-not $entry) { $different += "role '$laterRole' does not have $laterCommand" }
+        else {
+            $whole = @(Get-ManagementRoleEntry -Identity "$wholeRole\$laterCommand" @stop)[0]
+            $lost = @($whole.Parameters | Where-Object { $_ -notin @($entry.Parameters) })
+            if ($lost) { $different += "$laterCommand of the role '$laterRole' lacks the parameters $($lost -join ', ')" }
+        }
+    }
     $newMember = @()
     $now = @()
     $extra = @()
     $add = $false
+    $wide = @()
     if ($group) {
         $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName @stop | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
         # A delegating assignment lets the members give the role to others, not use it
         foreach ($a in $given) { if ("$($a.RoleAssignmentDelegationType)" -notin '', 'Regular') { $different += "group '$GroupName' may give the role '$($a.Role)' to others ($($a.RoleAssignmentDelegationType))" } }
         $given = @($given | Where-Object { "$($_.RoleAssignmentDelegationType)" -in '', 'Regular' })
         $names = @($given | ForEach-Object { "$($_.Role)" } | Select-Object -Unique)
-        foreach ($r in $names) { if ($r -notin $roles) { $different += "group '$GroupName' also has the role '$r'" } }
+        $wide = @($given | Where-Object { "$($_.Role)" -eq $wholeRole })
+        foreach ($r in $names) { if ($r -notin $roles -and $r -ne $wholeRole) { $different += "group '$GroupName' also has the role '$r'" } }
         $add = $laterRole -notin $names
         foreach ($r in $roles) { if ($r -notin $names -and $r -ne $laterRole) { $different += "group '$GroupName' does not have the role '$r'" } }
         foreach ($a in $given) {
@@ -212,27 +239,46 @@ try {
         'What exists is different:'
         foreach ($d in $different) { "- $d" }
         if ($add) { "- group '$GroupName' does not have the role '$laterRole'" }
+        if ($wide) { "- group '$GroupName' has the whole role '$wholeRole'" }
         throw 'Nothing was changed. Correct it by hand, or use another -GroupName and -ScopeName.'
     }
 
     # --- Do it ---
     if ($group) {
         if ($newMember) { "Not in the group: $($newMember -join ', '). This script does not change the members of an existing group. Use: Add-RoleGroupMember '$GroupName' -Member <account>" }
-        if (-not $add) { "The group exists with these roles and this scope$(if ($extra) { ', but with other members' }). Nothing was changed."; return }
-        "The group exists with this scope, but does not have the role '$laterRole'."
-        if (-not $Apply) { "Nothing was changed. Run it again with -Apply to add this role; the other roles and the scope stay as they are."; return }
-        $null = New-ManagementRoleAssignment -Role $laterRole -SecurityGroup $GroupName @stop
-        "Added: role '$laterRole'. The other roles, the scope and the members stay as they were."
-        'The role works in new sessions; Exchange can take some minutes to notice it.'
+        if (-not $add -and -not $wide) { "The group exists with these roles and this scope$(if ($extra) { ', but with other members' }). Nothing was changed."; return }
+        if ($add) { "The group exists with this scope, but does not have the role '$laterRole'." }
+        if ($wide) { "THE GROUP HAS THE WHOLE ROLE '$wholeRole', which also contains Retry-Queue, Resume-Queue and Set-ServerMonitor." }
+        if (-not $Apply) {
+            'With -Apply it would:'
+            if (-not $role) { "- create the role '$laterRole' from '$wholeRole', with $laterCommand only" }
+            if ($add) { "- add the role '$laterRole' to the group" }
+            if ($wide) { "- then take the role '$wholeRole' from the group" }
+            'Nothing was changed. Run it again with -Apply to do it; the other roles, the scope and the members stay as they are.'
+            return
+        }
+        if (-not $role) { New-ServerListRole }
+        # First the new one: when a step fails, the operators have too much for a while and not too little
+        if ($add) {
+            $null = New-ManagementRoleAssignment -Role $laterRole -SecurityGroup $GroupName @stop
+            "Added: role '$laterRole'"
+        }
+        foreach ($a in $wide) {
+            $null = Remove-ManagementRoleAssignment -Identity "$($a.Name)" -Confirm:$false @stop
+            "Taken from the group: role '$wholeRole'"
+        }
+        'The other roles, the scope and the members stay as they were.'
+        'This works in new sessions; Exchange can take some minutes to notice it.'
         return
     }
-    $steps = @(if (-not $WholeOrganization -and -not $scope) { "create the management scope '$ScopeName'" }; "create the role group '$GroupName' with the three roles$(if ($Member) { " and $($Member.Count) member(s)" })")
+    $steps = @(if (-not $role) { "create the role '$laterRole' from '$wholeRole', with $laterCommand only" }; if (-not $WholeOrganization -and -not $scope) { "create the management scope '$ScopeName'" }; "create the role group '$GroupName' with the three roles$(if ($Member) { " and $($Member.Count) member(s)" })")
     if (-not $Apply) {
         'It would:'
         foreach ($s in $steps) { "- $s" }
         'Nothing was changed. Run it again with -Apply to do it.'
         return
     }
+    if (-not $role) { New-ServerListRole }
     if (-not $WholeOrganization -and -not $scope) {
         $new = @{ Name = $ScopeName; RecipientRestrictionFilter = $filter }
         if ($root) { $new.RecipientRoot = $root }

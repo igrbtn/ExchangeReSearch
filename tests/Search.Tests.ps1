@@ -73,6 +73,7 @@ Describe 'Which mailboxes are searched' {
         $script:OpLog.Count | Should -Be 0
         "$($script:Tab.LblHint.Visibility)|$($script:Tab.LblHint.Text)" | Should -BeLike 'Visible|?*'
         if ($Name -eq 'failed') { & $script:Told 'Incident' 'List of mailboxes' | Should -BeLike '*connection cut*' }
+        if ($Name -eq 'empty') { $script:Tab.LblHint.Text | Should -BeLike '0 mailboxes of the whole organization*' }
         if ($Name -eq 'old') { & $script:JobCount 'MailboxList' | Should -Be 2 }
     }
 
@@ -133,6 +134,7 @@ Describe 'A search over all mailboxes' {
         @{ Name = 'dates alone'; Do = { $script:Tab.DateFrom.SelectedDate = [datetime]'2026-12-01' } }, @{ Name = 'nothing' ; Do = {} }
         @{ Name = 'pasted text'; Do = { $script:Tab.TxtMessageId.Text = 'In-Reply-To: a@x.test' } }
         @{ Name = 'no EWS'; Do = { $script:Tab.TxtMessageId.Text = 'a@x.test'; $script:App.Ews.Answer = $null } }
+        @{ Name = 'EWS that does not work'; Do = { $script:Tab.TxtMessageId.Text = 'a@x.test'; $script:App.Ews.Answer = [PSCustomObject]@{ Ok = $false; Address = 'https://mail.x.test/EWS/Exchange.asmx'; Text = 'refused' } } }
         @{ Name = 'not connected'; Do = { $script:Tab.TxtMessageId.Text = 'a@x.test'; $script:AppState.Connected = $false } }
     ) {
         & $script:Ready
@@ -222,14 +224,18 @@ Describe 'A search over all mailboxes' {
     It 'the result stays after Disconnect and for the same server, not for another one' {
         & $script:Ready
         & $script:Go
+        & $script:Track 'EX1' 'm1@x.test'
+        & $script:Bring 'Tracking' $null
         foreach ($i in 1..3) { & $script:Has "m$i@x.test" }
         & $script:Bring 'Search' $null
         Set-AppDisconnected; Reset-IncidentServer
         & $script:State | Should -Be 'Not found in 3 mailboxes||New search'
         & $script:Online; Reset-IncidentServer
         & $script:State | Should -Be 'Not found in 3 mailboxes||New search'
+        $script:Tab.GridDelivered.Items.Count | Should -Be 1
         & $script:Online 'EX9'; Reset-IncidentServer
         & $script:State | Should -Be 'Not searched yet||'
+        $script:Tab.GridDelivered.Items.Count | Should -Be 0
     }
 
     It 'closing the window writes the end of a running search' {
@@ -331,7 +337,32 @@ Describe 'Delivered to' {
         & $script:Go
         & $script:Click 'BtnStop'
         $script:Stopped | Should -Contain 'Message tracking on 2 server(s)'
-        $script:Tab.LblDeliveredInfo.Text | Should -BeLike 'INCOMPLETE: stopped by the operator*'
+        $script:Tab.LblDeliveredInfo.Text | Should -Be 'INCOMPLETE: stopped by the operator; EX1, EX2 not asked to the end'
+        $script:Tab.LblNoDelivered.Text | Should -BeLike 'No delivery is known, and the list is not complete*'
+    }
+
+    It 'a server that did not answer is asked again by Continue, though the tracking had ended by itself' {
+        & $script:Ready
+        & $script:Go
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @() 'no answer'
+        & $script:Bring 'Tracking' $null
+        & $script:Click 'BtnStop'
+        & $script:Click 'BtnContinue'
+        & $script:JobCount 'Tracking' | Should -Be 2
+    }
+
+    It 'Continue asks the servers again when the list was not complete, and only then' {
+        & $script:Ready
+        & $script:Go
+        & $script:Click 'BtnStop'
+        & $script:Click 'BtnContinue'
+        & $script:JobCount 'Tracking' | Should -Be 2
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @()
+        & $script:Bring 'Tracking' $null
+        & $script:Click 'BtnStop'
+        & $script:Click 'BtnContinue'
+        & $script:JobCount 'Tracking' | Should -Be 2
+        $script:Tab.GridDelivered.Items.Count | Should -Be 1
     }
 }
 
@@ -423,9 +454,21 @@ Describe 'The tab Mailbox' {
         & $script:Has 'who' @(& $script:Item) 'refused' @() 'Mailbox'
         & $script:Bring 'OneMailbox' $null
         & $script:State | Should -Be '1 message in 1 mailbox, 1 could not be checked|Warning|Retry unchecked,New search'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Why: refused*'
+        & $script:Told 'Mailbox' 'Mailboxes' | Should -Be 'Incomplete mail.x.test: refused (1 mailbox: who)'
         & $script:Click 'BtnContinue'
         $script:Tab.GridMessages.Items.Count | Should -Be 1
         (& $script:LastJob 'OneMailbox').Request.Parameters.Identity | Should -Be 'who'
+    }
+
+    It 'a message whose MessageId is cut is yellow when a MessageId was searched for: <Id>' -TestCases @(@{ Id = $true }, @{ Id = $false }) {
+        & $script:Open
+        if (-not $Id) { $script:Tab.TxtMessageId.Text = ''; $script:Tab.TxtSubject.Text = 'pay' }
+        & $script:Click 'BtnSearch'
+        $i = & $script:Item; $i.Cut = $true
+        & $script:Has 'who' @($i) '' @() 'Mailbox'
+        & $script:Bring 'OneMailbox' $null
+        $script:Tab.StateBar.Tag | Should -Be $(if ($Id) { 'Warning' } else { 'Working' })
     }
 
     It 'nothing found names the id; Stop is no empty mailbox' {

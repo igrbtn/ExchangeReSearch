@@ -82,13 +82,13 @@
             <Grid>
             <DataGrid x:Name="GridMessages" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages">
               <DataGrid.Columns>
-                <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="115" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="125" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="130" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="185" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="From" Binding="{Binding From}" Width="190" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Size, KB" Binding="{Binding SizeKB}" Width="70" MinWidth="62" ElementStyle="{StaticResource CellNumber}"/>
-                <DataGridTextColumn Header="Attachments" Binding="{Binding Attachments}" Width="95" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Attachments" Binding="{Binding Attachments}" Width="110" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Match" Binding="{Binding Match}" Width="150" MinWidth="80" ElementStyle="{StaticResource CellState}"/>
               </DataGrid.Columns>
             </DataGrid>
@@ -102,7 +102,7 @@
             <DataGrid x:Name="GridSimilar" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages with another MessageId">
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="130" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="185" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="From" Binding="{Binding From}" Width="190" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="MessageId" Binding="{Binding MessageId}" Width="*" MinWidth="150" ElementStyle="{StaticResource CellState}"/>

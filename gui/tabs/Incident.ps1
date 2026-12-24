@@ -37,7 +37,7 @@ function Initialize-IncidentTab {
     $ui.BtnList.Add_Click({ Update-MailboxList })
     $ui.TxtUnit.Add_TextChanged({ Show-IncidentScope })
     $ui.BtnStop.Add_Click({ Stop-Incident })
-    $ui.BtnContinue.Add_Click({ if (Resume-TabSearch -Tab 'Incident') { Show-IncidentTables } })
+    $ui.BtnContinue.Add_Click({ Resume-Incident })
     $ui.BtnShowSimilar.Add_Click({ $script:App.Ui.Incident.CmbShow.SelectedItem = 'Similar messages'; Show-IncidentMailbox })
     $ui.BtnNew.Add_Click({ Clear-Incident })
     $ui.BtnExport.Add_Click({ Export-IncidentMailbox })
@@ -241,6 +241,16 @@ function Stop-Incident {
     Show-IncidentTables
 }
 
+function Resume-Incident {
+    # Continue and Retry unchecked. Servers that have not answered for the deliveries are asked again too
+    [CmdletBinding()]
+    param()
+    if (-not (Resume-TabSearch -Tab 'Incident')) { return }
+    $t = $script:App.Incident.Tracking
+    if (-not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @($t.Control.Servers.Values | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition }
+    Show-IncidentTables
+}
+
 function Clear-Incident {
     # New search
     [CmdletBinding()]
@@ -362,7 +372,7 @@ function Show-IncidentDelivery {
     $ui.LblDeliveredInfo.Text = "$($view.Text)$(if ($answer.Rows.Count -gt $most.Count) { ". Only the first $($most.Count) rows are shown" })"
     $ui.LblDeliveredInfo.Tag = $view.Level
     # An empty list proves nothing
-    $ui.LblNoDelivered.Text = if ($answer.Rows.Count) { '' } elseif ($t.Phase -eq 'Draft') { 'Not asked yet' } elseif ($t.Phase -eq 'Running') { 'Nothing so far' } else { 'No delivery was found in the tracking logs. They are kept for a limited time, and a MessageId is compared there with upper and lower case. The search does not depend on this list.' }
+    $ui.LblNoDelivered.Text = if ($answer.Rows.Count) { '' } elseif ($t.Phase -eq 'Draft') { 'Not asked yet' } elseif ($t.Phase -eq 'Running') { 'Nothing so far' } elseif ($view.Incomplete) { 'No delivery is known, and the list is not complete. The search does not depend on it.' } else { 'No delivery was found in the tracking logs. They are kept for a limited time, and a MessageId is compared there with upper and lower case. The search does not depend on this list.' }
 }
 
 function Set-IncidentSimilar {

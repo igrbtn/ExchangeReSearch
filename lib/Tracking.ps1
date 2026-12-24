@@ -49,7 +49,7 @@ function New-TrackingControl {
     $control = [hashtable]::Synchronized(@{ Queue = (New-Object System.Collections.Queue); Servers = [ordered]@{}; Done = 0; Stop = $false; Lost = ''; Asked = $null })
     foreach ($s in $Server) {
         if ($control.Servers.Contains($s)) { continue }
-        $control.Servers[$s] = [PSCustomObject]@{ Server = $s; State = 'Waiting'; Error = 'not asked yet'; Limit = $false; Rows = @() }
+        $control.Servers[$s] = [PSCustomObject]@{ Server = $s; State = 'Waiting'; Error = 'The server was not asked to the end'; Limit = $false; Rows = @() }
         $control.Queue.Enqueue($s)
     }
     $control

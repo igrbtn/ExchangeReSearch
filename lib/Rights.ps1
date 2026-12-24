@@ -47,7 +47,7 @@ function Get-OperatorRight {
         if (& $has 'Get-MessageTrackingLog') { New-RightRow 'Message tracking' Ok 'Get-MessageTrackingLog is there' }
         else { New-RightRow 'Message tracking' Missing 'no Get-MessageTrackingLog. Without it the step Delivered to does not work. The role View-Only Recipients gives it.' }
         if (& $has 'Get-ExchangeServer') { New-RightRow 'List of Exchange servers' Ok 'Get-ExchangeServer is there' }
-        else { New-RightRow 'List of Exchange servers' Missing 'no Get-ExchangeServer. Without it the program does not know the other servers, so the step Delivered to can ask only the connected one. The role View-Only Configuration gives it; searching mailboxes does not need it.' }
+        else { New-RightRow 'List of Exchange servers' Missing 'no Get-ExchangeServer. Without it the program does not know the other servers, so the step Delivered to can ask only the connected one. The role ExchangeReSearch Server List gives it, scripts/New-OperatorRoleGroup.ps1 creates it; searching mailboxes does not need it.' }
     }
 
     $name = 'Reading mailboxes'

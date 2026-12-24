@@ -53,9 +53,11 @@ function Get-SearchState {
         Stopped by the operator, or the connection was lost.
     .PARAMETER Doubt
         The list of mailboxes may not be complete: then nothing found is no good news.
+    .PARAMETER Unproven
+        Of a message among those that were found the server shows only the beginning of the MessageId.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('Draft', 'Running', 'Ended')][string]$Phase, [int]$Total, [hashtable]$Count, [switch]$Interrupted, [switch]$Doubt)
+    param([Parameter(Mandatory)][ValidateSet('Draft', 'Running', 'Ended')][string]$Phase, [int]$Total, [hashtable]$Count, [switch]$Interrupted, [switch]$Doubt, [switch]$Unproven)
     $view = [PSCustomObject]@{ State = 'Draft'; Text = 'Not searched yet'; Level = ''; CanStop = $false; CanContinue = $false; ContinueText = 'Continue'; CanShowSimilar = $false }
     if ($Phase -eq 'Draft') { return $view }
     $left = $Total - $Count.Checked
@@ -91,7 +93,7 @@ function Get-SearchState {
         $view.State = 'Nothing found'
         $view.Text = "Not found in $(Format-Count $Total mailbox)"
     }
-    if ($Doubt) { $view.Level = 'Warning' }
+    if ($Doubt -or $Unproven) { $view.Level = 'Warning' }
     $view
 }
 
@@ -109,7 +111,7 @@ function Get-SearchDetail {
     $more = @(
         if ($View.State -eq 'Search stopped' -and $Count.Messages) { "found so far: $(Format-Count $Count.Messages message) in $(Format-Count $Count.With mailbox)" }
         if ($Count.Recoverable) { "in Recoverable Items: $(Format-Count $Count.Recoverable message)" }
-        if ($Count.Cut) { "$(Format-Count $Count.Cut message) not proven: the server shows only the beginning of the MessageId" }
+        if ($Count.Cut) { "$(Format-Count $Count.Cut message) $(if ($Condition.MessageId) { 'not proven: the server shows only the beginning of the MessageId' } else { 'with a MessageId of which the server shows only the beginning' })" }
         if ($Count.Similar -and $View.State -ne 'Nothing found, similar only') { "$(Format-Count $Count.Similar message) with a similar MessageId, listed apart" }
         if ($Count.Again -and $View.State -eq 'Searching') { 'an invitation was found: the other calendars are checked for its entry' }
         if ($Count.KeysLeft) { "$($Count.KeysLeft) invitations were not looked for in the calendars of the other mailboxes" }
@@ -135,7 +137,7 @@ function Get-ItemMatch {
     param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][hashtable]$Condition)
     if ($Item.Type -eq 'Meeting') { 'calendar entry of the invitation' }
     elseif (-not $Item.Exact) { 'another MessageId' }
-    elseif (-not $Condition.MessageId) { '' }
+    elseif (-not $Condition.MessageId) { if ($Item.Cut) { 'MessageId cut' } else { '' } }
     elseif ($Item.Cut) { 'not proven: MessageId cut' }
     else { 'exact' }
 }
@@ -274,11 +276,13 @@ function Get-TrackingView {
     if ($Ask.Why) { return [PSCustomObject]@{ Text = "Not asked. $($Ask.Why)"; Level = 'Warning'; Incomplete = $true } }
     $servers = @($Control.Servers.Values)
     if ($Phase -eq 'Running') { return [PSCustomObject]@{ Text = "Asked $($Control.Done) of $($servers.Count) servers"; Level = 'Working'; Incomplete = $true } }
-    $bad = @($servers | Where-Object { $_.State -ne 'Read' } | ForEach-Object { $_.Server })
+    $bad = @($servers | Where-Object { $_.State -eq 'Failed' } | ForEach-Object { $_.Server })
+    $open = @($servers | Where-Object { $_.State -eq 'Waiting' } | ForEach-Object { $_.Server })
     $limited = @($servers | Where-Object { $_.Limit } | ForEach-Object { $_.Server })
     $why = @(
         if ($Failed) { $Failed }
         if ($bad) { "no answer from $($bad -join ', ')" }
+        if ($open) { "$($open -join ', ') not asked to the end" }
         if ($limited) { "only a part from $($limited -join ', ')" }
         if ($ServersError) { 'the other servers are not known' }
     )
