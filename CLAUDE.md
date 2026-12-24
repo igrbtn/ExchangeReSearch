@@ -2,55 +2,45 @@
 
 Класс: A
 
-Прежнее имя - EXRESearcher; настройки и журнал остались в `%APPDATA%\EXRESearcher`. Идёт переработка: `docs/decisions.md`.
+Прежнее имя - EXRESearcher; настройки и журнал остались в `%APPDATA%\EXRESearcher`. Версия 2 пишется заново: решения - `docs/decisions.md`, проект - `docs/design.md` (обязателен), факты со стенда - `docs/lab-facts.md`. Старая программа есть только под тегом `v1.4.0`.
 
 ## Overview
-GUI для поиска содержимого почтовых ящиков Exchange и массового удаления сообщений (фишинг/малвара). Search-Mailbox, In-Place eDiscovery, org-wide delete. Все асинхронно через runspaces.
+Окно на WPF для разбора фишинга: найти письмо во всех ящиках Exchange 2019 и SE, скопировать в карантин, удалить и доказать, что его нет. Сейчас готов каркас (задача 1 раздела 12 проекта): подключение, настройки, журнал оператора, Problems и Jobs. **Поиска, копирования и удаления ещё нет.**
 
 ## Quick Start
 ```powershell
-# GUI
-.\ExchangeReSearch.ps1
-
-# Тесты
+powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1
 Invoke-Pester -Path ./tests/
 ```
 
 ## Architecture
 
-### Модульная структура (lib/):
-- `Core.ps1` — Exchange-функции: подключение, Search-Mailbox, eDiscovery, org-wide, статистика, folder cleanup, dumpster purge, дубликаты
-- `Settings.ps1` — настройки, кэш, аудит-лог оператора
-- `AsyncRunner.ps1` — async framework: runspaces, job tracker, progress bar, job console
+- `ExchangeReSearch.ps1` - проверки запуска (WPF, STA), загрузка файлов, список вкладок.
+- `lib/` - без элементов окна:
+  - `Remote.ps1` - удалённая сессия и модуль для заданий; `$script:ExchangeCommands` - какие команды берутся из сессии
+  - `Connection.ps1`, `AppState.ps1`, `Requests.ps1`, `AsyncRunner.ps1` - подключение, состояние, запросы, задания в runspace
+  - `Settings.ps1` - `settings.json` и журнал оператора; `Csv.ps1` - защита от формул; `Views.ps1` - тексты и таблицы
+- `gui/` - `Shell.ps1` (шапка, Problems, Jobs, клавиши), `Tables.ps1`, `Dialogs.ps1`, `Problems.ps1`, `XamlLoader.ps1`, `tabs/`, `xaml/`. Цвета, шрифты и высоты - только в `Theme.xaml`.
+- Вкладки по порядку: Incident, Mailbox, Export, Cleanup, eDiscovery, Audit, Settings. Первые пять - `tabs/Planned.ps1`: только XAML, целиком выключенный.
 
-### GUI (ExchangeReSearch.ps1) — 6 вкладок:
-1. **Mailbox Search** — Search-Mailbox с KQL-фильтрами: subject, from, to, keywords, attachment, messageid, даты. Действия: Estimate / Log / Copy / Delete
-2. **Org-Wide Delete** — поиск и удаление по ВСЕМ ящикам организации (батчами). Двойное подтверждение, safety check
-3. **eDiscovery** — In-Place eDiscovery (New-MailboxSearch): создание, мониторинг, управление compliance-поисками
-4. **Mailboxes** — браузер ящиков: фильтрация, статистика, folder stats, быстрая передача в Search
-5. **Folder Cleanup** - поиск/удаление из папок с фильтрами (возраст, отправитель, тема, размер, вложения), purge dumpster, обнаружение дубликатов (EWS, группировка Subject+From+дата), backup/backup+delete через EWS CopyItem/MoveItem в бэкап-папку ТОГО ЖЕ ящика (Search-Mailbox не умеет folder-scope, EWS не умеет кросс-ящичное копирование)
-6. **Audit Log** — лог поисков и лог операций оператора
+## Правила
 
-### Async:
-- Все Exchange-операции в runspaces (Start-AsyncJob), init (snap-in/remote session) внутри BeginInvoke
-- Remote-режим: каждый job создаёт свою PSSession + Import-PSSession (прокси-командлеты живут per-runspace), сессия закрывается после job
-- `$script:Session` - только маркер `@{ IsEMS; Server }`, живая сессия в GUI-runspace не хранится
-- Callbacks (OnComplete/OnError) не видят локальные переменные завершившегося click-хендлера - контекст передаётся через `$script:JobCtx`
-- Job console + progress bar внизу
-- Comprehensive try/catch - ядро не падает
-
-### EWS:
-- FindItem не поддерживает Deep traversal - поиск по всему ящику идёт через FindFolder Deep + явный список папок в ParentFolderIds
-- Порядок попыток Invoke-EwsRequest: явный Mailbox (Full Access) -> impersonation. Вариант "свой ящик" - только когда Mailbox не задан
-- TLS: колбэк скомпилирован (Add-Type), self-signed доверяется по умолчанию; `EXRE_STRICT_TLS=1` включает строгую проверку
+- Только удалённая сессия. Snap-in не загружается никогда: он обходит роли.
+- Чего ещё нет, то выключено и говорит об этом словами. Результат не изображается.
+- Действие оператора: запись `STARTED` в журнал, действие, запись `OK` или `FAILED`. Нет записи - нет действия (`Write-ShellLog`).
+- `Save-AppSettings` получает только изменённые значения; остальное в файле, в том числе значения 1.4.0, остаётся.
+- Обработчики и callbacks не видят локальных переменных функции, которая их добавила: контекст - через `$script:App` или `-State`.
+- Скопированный из ExchangeRetry файл имеет в шапке `Copied from ExchangeRetry 0.11.2` и строку `Changed`. Правки, нужные обоим проектам, вносятся сначала там.
+- `.ps1` и `.xaml` - только ASCII, код для Windows PowerShell 5.1.
 
 ## Configuration
-- `EXCHANGE_SERVER` — env variable для авто-заполнения
-- Settings в `%APPDATA%\EXRESearcher\settings.json`
+- `EXCHANGE_SERVER` - имя сервера в поле при запуске
+- `%APPDATA%\EXRESearcher`: `settings.json`, `operator-log-2.csv`; `operator-log.csv` и `search-audit.csv` версии 1.4.0 только читаются
 
 ## Testing
-- Framework: Pester v5
-- `tests/ExchangeReSearch.Tests.ps1`
+- Pester 5, на Mac (pwsh) и на Windows PowerShell 5.1. Файлы независимы, их можно запускать одновременно.
+- Тест не трогает настоящие настройки: после загрузки `lib/Settings.ps1` следующая строка задаёт `$script:AppDataPath` (`Isolation.Tests.ps1`).
+- `tests/WpfStandIns.ps1` - замены элементов окна; настоящее окно открывают только тесты на Windows.
 
 ## Versioning
-- Текущая версия: 1.4.0
+- Текущая версия: 2.0.0-alpha1 (`ExchangeReSearch.ps1`, заголовок в `gui/xaml/MainWindow.xaml`, `README.md`, этот файл)

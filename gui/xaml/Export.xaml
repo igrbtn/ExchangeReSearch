@@ -1,0 +1,118 @@
+<!-- Export of messages to a mailbox or a PST file. Nothing of it works yet: the page is switched off as a whole. -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <!-- Columns take no DynamicResource, so their styles are here -->
+    <Style x:Key="CellText" TargetType="TextBlock">
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="60000"/>
+    </Style>
+    <Style x:Key="CellNumber" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+  </UserControl.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{DynamicResource NotReadyBar}">
+      <TextBlock Style="{DynamicResource NotReadyText}"
+                 Text="Not available in this version: export to a mailbox or to a PST file. Nothing on this page reads or changes mail."/>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ContentControl Style="{DynamicResource NotReadyArea}">
+        <DockPanel Margin="12,8">
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border Style="{DynamicResource Panel}">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="What to export" Style="{DynamicResource TitleText}"/></Border>
+                  <StackPanel Margin="10,6">
+                    <WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Source mailboxes:" Style="{DynamicResource LabelText}"/>
+                        <TextBox Width="260" Style="{DynamicResource TextField}" AutomationProperties.Name="Source mailboxes"/>
+                      </StackPanel>
+                      <Button Content="Add..." Style="{DynamicResource Btn}"/>
+                    </WrapPanel>
+                    <WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Received from:" Style="{DynamicResource LabelText}"/>
+                        <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received from"/>
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="to:" Style="{DynamicResource LabelText}"/>
+                        <DatePicker Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received to"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Folder:" Style="{DynamicResource LabelText}"/>
+                        <ComboBox Width="200" SelectedIndex="0" Style="{DynamicResource Field}" AutomationProperties.Name="Folder"><ComboBoxItem Content="(All folders)"/></ComboBox>
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Subject contains:" Style="{DynamicResource LabelText}"/>
+                        <TextBox Width="200" Style="{DynamicResource TextField}" AutomationProperties.Name="Subject contains"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <StackPanel Orientation="Horizontal">
+                      <Button Content="Estimate" Style="{DynamicResource BtnPrimary}"/>
+                      <TextBlock Text="Not estimated yet" Style="{DynamicResource LabelText}"/>
+                    </StackPanel>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+              <Border Grid.Column="2" Style="{DynamicResource Panel}">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Export target" Style="{DynamicResource TitleText}"/></Border>
+                  <StackPanel Margin="10,6">
+                    <RadioButton Content="Copy to a mailbox" IsChecked="True" Margin="0,6"/>
+                    <WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Target mailbox:" Style="{DynamicResource LabelText}"/>
+                        <TextBox Width="220" Style="{DynamicResource TextField}" AutomationProperties.Name="Target mailbox"/>
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="Target folder:" Style="{DynamicResource LabelText}"/>
+                        <TextBox Width="180" Style="{DynamicResource TextField}" AutomationProperties.Name="Target folder"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <RadioButton Content="PST file on a server share" Margin="0,6"/>
+                    <WrapPanel>
+                      <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="UNC path:" Style="{DynamicResource LabelText}"/>
+                        <TextBox Width="320" Style="{DynamicResource TextField}" AutomationProperties.Name="UNC path"/>
+                      </StackPanel>
+                    </WrapPanel>
+                    <TextBlock Text="The Exchange servers need write access to the share." Style="{DynamicResource LaterText}"/>
+                    <WrapPanel>
+                      <CheckBox Content="Write a list of messages with SHA-256 of each" VerticalContentAlignment="Center" Margin="0,0,16,0"/>
+                      <Button Content="Start export" Style="{DynamicResource BtnPrimary}"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+            </Grid>
+          </StackPanel>
+          <Border Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Exports" Style="{DynamicResource TitleText}"/></Border>
+              <DataGrid MinHeight="160" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Exports">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Started" Width="130" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Source" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Target" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Messages" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                  <DataGridTextColumn Header="Size" Width="80" MinWidth="80" ElementStyle="{StaticResource CellNumber}"/>
+                  <DataGridTextColumn Header="Progress" Width="90" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="State" Width="110" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+                  <DataGridTextColumn Header="Hash list" Width="100" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+            </DockPanel>
+          </Border>
+        </DockPanel>
+      </ContentControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

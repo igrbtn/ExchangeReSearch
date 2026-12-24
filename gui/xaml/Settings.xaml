@@ -1,0 +1,111 @@
+<!-- Settings tab. What is not used yet says so under its field -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DockPanel Margin="12,8">
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="BtnSave" Content="Save" MinWidth="110" Style="{DynamicResource BtnPrimary}"/>
+        <Button x:Name="BtnDiscard" Content="Discard changes" Style="{DynamicResource Btn}"/>
+      </StackPanel>
+      <TextBlock x:Name="LblResult" TextWrapping="Wrap" Style="{DynamicResource HeadLevelText}" Margin="0,0,12,0"/>
+    </DockPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Border Margin="0,0,0,8" Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Quarantine" Style="{DynamicResource TitleText}"/></Border>
+              <StackPanel Margin="10,6">
+                <DockPanel>
+                  <TextBlock Text="Quarantine mailbox:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <Button DockPanel.Dock="Right" Content="Check" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                  <TextBox x:Name="TxtQuarantine" Style="{DynamicResource TextField}" AutomationProperties.Name="Quarantine mailbox"/>
+                </DockPanel>
+                <TextBlock Text="Saved, but not used yet: this version copies nothing to quarantine. The address is not checked." Style="{DynamicResource LaterText}"/>
+                <CheckBox Content="Warn when less than 5 GB is free" Margin="0,4" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                <TextBlock Text="Not available in this version." Style="{DynamicResource LaterText}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Border Grid.Column="2" Margin="0,0,0,8" Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Connection" Style="{DynamicResource TitleText}"/></Border>
+              <StackPanel Margin="10,6">
+                <DockPanel>
+                  <TextBlock Text="Last server:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtLastServer" IsReadOnly="True" Background="{DynamicResource BrushPanel}" Style="{DynamicResource TextField}" AutomationProperties.Name="Last server"/>
+                </DockPanel>
+                <DockPanel>
+                  <TextBlock Text="EWS address:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <Button DockPanel.Dock="Right" Content="Test" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                  <TextBox Text="Found automatically" Style="{DynamicResource TextField}" AutomationProperties.Name="EWS address" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                </DockPanel>
+                <TextBlock Text="Not available in this version: it makes no EWS call." Style="{DynamicResource LaterText}"/>
+                <DockPanel>
+                  <TextBlock Text="Mailboxes checked at once:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtAtOnce" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Mailboxes checked at once"/>
+                </DockPanel>
+                <TextBlock Text="1 to 8. Saved, but not used yet: this version does not search." Style="{DynamicResource LaterText}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Border Grid.Row="1" Margin="0,0,0,8" Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Deletion" Style="{DynamicResource TitleText}"/></Border>
+              <StackPanel Margin="10,6">
+                <DockPanel>
+                  <TextBlock Text="Plan is valid for, minutes:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtPlanValid" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Plan is valid for, minutes"/>
+                </DockPanel>
+                <TextBlock Text="1 to 240. Saved, but not used yet: this version makes no plan." Style="{DynamicResource LaterText}"/>
+                <DockPanel>
+                  <TextBlock Text="Always leave out these mailboxes:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <StackPanel DockPanel.Dock="Right">
+                    <Button Content="Add..." Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                    <Button Content="Remove" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                  </StackPanel>
+                  <ListBox Height="64" Margin="0,3,8,3" AutomationProperties.Name="Always leave out these mailboxes" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                </DockPanel>
+                <TextBlock Text="Not available in this version." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="Every deletion asks for confirmation. This cannot be switched off." Style="{DynamicResource PlainText}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Border Grid.Row="1" Grid.Column="2" Margin="0,0,0,8" Style="{DynamicResource Panel}">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Log and files" Style="{DynamicResource TitleText}"/></Border>
+              <StackPanel Margin="10,6">
+                <DockPanel>
+                  <TextBlock Text="Operator log:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <Button x:Name="BtnOpenFolder" DockPanel.Dock="Right" Content="Open folder" Margin="0,3,0,3" Style="{DynamicResource Btn}"/>
+                  <TextBox x:Name="TxtLogPath" IsReadOnly="True" Background="{DynamicResource BrushPanel}" Style="{DynamicResource TextField}" AutomationProperties.Name="Operator log"/>
+                </DockPanel>
+                <CheckBox Content="Also write to Windows Event Log" Margin="0,4" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                <TextBlock Text="Windows Event Log: not written in this version." Style="{DynamicResource LaterText}"/>
+                <DockPanel>
+                  <TextBlock Text="Shared log folder:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtSharedLog" Style="{DynamicResource TextField}" AutomationProperties.Name="Shared log folder"/>
+                </DockPanel>
+                <TextBlock Text="Saved, but not used yet: the log is written only to the file above." Style="{DynamicResource LaterText}"/>
+                <DockPanel>
+                  <TextBlock Text="Folder for exports:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox Style="{DynamicResource TextField}" AutomationProperties.Name="Folder for exports" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                </DockPanel>
+                <TextBlock Text="Not available in this version." Style="{DynamicResource LaterText}"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+        </Grid>
+        <Border Style="{DynamicResource Panel}" Padding="10,2">
+          <DockPanel>
+            <Button DockPanel.Dock="Right" Content="Check rights" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+            <TextBlock Text="Rights are not checked in this version." Style="{DynamicResource LabelText}"/>
+          </DockPanel>
+        </Border>
+        <TextBlock x:Name="LblOldValues" Style="{DynamicResource PlainText}" Margin="0,8,0,0"/>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

@@ -1,0 +1,95 @@
+<!-- Old messages, Recoverable Items and duplicates of one mailbox. Nothing of it works yet: the page is switched off as a whole. -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <!-- Columns take no DynamicResource, so their styles are here -->
+    <Style x:Key="CellText" TargetType="TextBlock">
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="60000"/>
+    </Style>
+    <Style x:Key="CellNumber" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+    <Style TargetType="ListBoxItem"><Setter Property="Padding" Value="10,8"/></Style>
+  </UserControl.Resources>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{DynamicResource NotReadyBar}">
+      <TextBlock Style="{DynamicResource NotReadyText}"
+                 Text="Not available in this version: finding and deleting old messages, Recoverable Items and duplicates, and the backup before it. Nothing on this page reads or changes mail."/>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <ContentControl Style="{DynamicResource NotReadyArea}">
+        <Grid Margin="12,8">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Border Style="{DynamicResource Panel}">
+            <ListBox SelectedIndex="0" BorderThickness="0" AutomationProperties.Name="Kind of cleanup">
+              <ListBoxItem Content="Old messages in a folder"/>
+              <ListBoxItem Content="Recoverable Items"/>
+              <ListBoxItem Content="Duplicates"/>
+              <ListBoxItem Content="Backup and delete"/>
+            </ListBox>
+          </Border>
+          <DockPanel Grid.Column="2">
+            <TextBlock DockPanel.Dock="Top" Text="Old messages in a folder" Style="{DynamicResource TitleText}" FontSize="13pt" Margin="0,0,0,8"/>
+            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Mailbox:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="240" Style="{DynamicResource TextField}" AutomationProperties.Name="Mailbox"/>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Folder:" Style="{DynamicResource LabelText}"/>
+                <ComboBox Width="150" SelectedIndex="0" Style="{DynamicResource Field}" AutomationProperties.Name="Folder"><ComboBoxItem Content="Inbox"/></ComboBox>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                <TextBlock Text="Older than:" Style="{DynamicResource LabelText}"/>
+                <TextBox Width="60" Text="365" Style="{DynamicResource TextField}" AutomationProperties.Name="Older than, days"/><TextBlock Text="days" Style="{DynamicResource LabelText}"/>
+              </StackPanel>
+              <Button Content="Make a plan" Style="{DynamicResource BtnPrimary}"/>
+            </WrapPanel>
+            <TextBlock DockPanel.Dock="Bottom" Text="Nothing is deleted until you confirm the plan." Style="{DynamicResource PlainText}" Margin="0,8,0,0"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+              <Border Style="{DynamicResource Panel}">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Folders" Style="{DynamicResource TitleText}"/></Border>
+                  <DataGrid MinHeight="220" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Folders">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="Folder" Width="*" MinWidth="140" ElementStyle="{StaticResource CellText}"/>
+                      <DataGridTextColumn Header="Messages" Width="100" MinWidth="100" ElementStyle="{StaticResource CellNumber}"/>
+                      <DataGridTextColumn Header="Size" Width="90" MinWidth="90" ElementStyle="{StaticResource CellNumber}"/>
+                      <DataGridTextColumn Header="Oldest" Width="110" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+                      <DataGridTextColumn Header="Newest" Width="110" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+                      <DataGridCheckBoxColumn Header="Include" Width="70"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                </DockPanel>
+              </Border>
+              <Border Grid.Column="2" Style="{DynamicResource Panel}">
+                <DockPanel>
+                  <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock Text="Plan" Style="{DynamicResource TitleText}"/></Border>
+                  <StackPanel>
+                    <Grid Margin="10,6">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                      <TextBlock Grid.Row="0" Text="Messages:" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="0" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="1" Text="Size:" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="1" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="2" Text="Made at:" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="2" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="3" Text="Valid until:" Style="{DynamicResource PlainText}"/>
+                      <TextBlock Grid.Row="3" Grid.Column="1" Text="-" Style="{DynamicResource PlainText}"/>
+                    </Grid>
+                    <Button Content="Delete..." Style="{DynamicResource BtnDanger}" Margin="10,6" HorizontalAlignment="Left"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+            </Grid>
+          </DockPanel>
+        </Grid>
+      </ContentControl>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>
