@@ -25,7 +25,7 @@ Invoke-Pester -Path ./tests/
 - `gui/` - `Shell.ps1` (шапка, Problems, Jobs, клавиши), `Tables.ps1`, `Dialogs.ps1`, `Problems.ps1`, `XamlLoader.ps1`, `Search.ps1` (один поиск для Incident и Mailbox: запуск, остановка, журнал, состояние), `tabs/`, `xaml/`. Цвета, шрифты и высоты - только в `Theme.xaml`.
 - Вкладки по порядку: Incident, Mailbox, Export, Cleanup, eDiscovery, Audit, Settings. Export, Cleanup и eDiscovery - `tabs/Planned.ps1`: только XAML, целиком выключенный.
 
-- `scripts/New-OperatorRoleGroup.ps1` - группа ролей операторов, запускает администратор Exchange, окну не нужен.
+- `scripts/New-OperatorRoleGroup.ps1` - группа ролей операторов и урезанная роль `ExchangeReSearch Server List`, запускает администратор Exchange, окну не нужен.
 
 ## Правила
 
