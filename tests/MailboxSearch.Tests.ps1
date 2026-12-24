@@ -483,6 +483,106 @@ Describe 'Many mailboxes' {
         "$($p['m6@x.test'].State) $((Get-SearchSummary -Progress $p).Checked)" | Should -Be 'NotChecked 5'
     }
 
+    Context 'an invitation is found, and the search ends before the calendars were read for its entry' {
+        BeforeAll {
+            $script:Invite = { param([string]$Key) [PSCustomObject]@{ ItemId = "inv$Key"; ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = $Key; Exact = $true } }
+            $script:Fresh = { $script:P = New-SearchProgress -Mailbox $script:List; $script:C = New-SearchControl -Mailbox $script:List -Progress $script:P }
+            $script:Whole = { Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -Subject 's') -Progress $script:P -Control $script:C }
+            $script:Told = { "$($script:C.Checked) $((Get-SearchSummary -Progress $script:P).Checked) $($script:P['m1@x.test'].Kind)" }
+        }
+        BeforeEach {
+            & $script:Fresh
+            Mock Search-EwsMailbox { $r = New-MailboxResult -Address $Address; $r.State = 'Checked'; $r.Kind = $r.Reason = ''; if ($Address -eq 'm6@x.test' -and -not $Condition.MeetingKey) { $r.Found = @(& $script:Invite 'SK==') }; $r }
+        }
+
+        It 'Stop after the last mailbox: only the one with the invitation is checked, and asking twice changes nothing' {
+            $c = $script:C
+            $c.Condition = New-SearchCondition -Subject 's'
+            Step-MailboxSearch -Connection $script:Connection -Control $c -Progress $script:P
+            $c.Checked | Should -Be 6
+            Stop-SearchControl -Control $c -Progress $script:P
+            & $script:Told | Should -Be '1 1 Waiting'
+            Stop-SearchControl -Control $c -Progress $script:P
+            & $script:Told | Should -Be '1 1 Waiting'
+            $c.Known -join ',' | Should -Be 'SK=='
+        }
+
+        It 'stopped between the two rounds: the numbers that were told stay' {
+            Mock New-SearchCondition { Stop-SearchControl -Control $script:C -Progress $script:P; $script:AtStop = & $script:Told; @{ MeetingKey = $MeetingKey } } -ParameterFilter { $MeetingKey }
+            & $script:Whole
+            "$script:AtStop, $(& $script:Told), $($script:C.Again) $($script:C.Queue.Count)" | Should -Be '1 1 Waiting, 1 1 Waiting, False 0'
+        }
+
+        It 'lost: <How>' -TestCases @(@{ How = 'too many messages' }, @{ How = 'a thread fails' }) {
+            if ($How -eq 'too many messages') {
+                $most = $script:SearchMostMessages
+                $script:SearchMostMessages = 0
+                try { & $script:Whole } finally { $script:SearchMostMessages = $most }
+                $script:C.Lost | Should -BeLike 'more than 0 messages were found*'
+                $script:C.Queue.Count | Should -Be 0
+            } else {
+                Mock Invoke-Worker { foreach ($k in @($script:P.Keys)) { $r = Search-EwsMailbox -Connection $script:Connection -Address $k -HasArchive $false -Condition $script:C.Condition; Save-MailboxResult -Control $script:C -Progress $script:P -Key $k -Result $r }; throw 'broken' }
+                { Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -Subject 's') -Progress $script:P -Control $script:C -AtOnce 2 -Init @{} } | Should -Throw 'broken'
+            }
+            & $script:Told | Should -Be '1 1 Waiting'
+        }
+
+        It 'all of many invitations are looked for, none twice' {
+            $script:Asked = @()
+            Mock Search-EwsMailbox { if ($Address -eq 'm1@x.test') { $script:Asked += @($Condition.MeetingKey) }; $r = New-MailboxResult -Address $Address; $r.State = 'Checked'; $r.Kind = ''; if ($Address -eq 'm6@x.test' -and -not $Condition.MeetingKey) { $r.Found = @(foreach ($i in 101..250) { & $script:Invite "K$i" }) }; $r }
+            & $script:Whole
+            "$($script:Asked.Count) $(@($script:Asked | Select-Object -Unique).Count) $(& $script:Told)" | Should -Be '150 150 6 6 '
+        }
+
+        It 'a row that was whole says that its mailbox is not read to the end any more' {
+            $r = New-MailboxResult -Address 'm1@x.test'; $r.State = 'Checked'; $r.Kind = ''; $r.Found = @([PSCustomObject]@{ ItemId = 'x'; ItemClass = 'IPM.Note' }); $r.Rows = @([PSCustomObject]@{ State = 'exact'; RowLevel = '' }, [PSCustomObject]@{ State = ''; RowLevel = '' })
+            $script:P['m1@x.test'] = $r
+            $script:P['m6@x.test'].Found = @(& $script:Invite 'SK==')
+            Stop-SearchControl -Control $script:C -Progress $script:P
+            @($r.Rows | ForEach-Object { "$($_.State)|$($_.RowLevel)" }) -join ',' | Should -Be 'exact; not all of the mailbox was read|Warning,not all of the mailbox was read|Warning'
+        }
+    }
+
+    It 'three mailboxes that never answer do not keep Continue from the others, also when tracking names them' {
+        $many = @(foreach ($i in 1..12) { [PSCustomObject]@{ Address = "b$i@x.test"; HasArchive = $false } })
+        Mock Search-EwsMailbox { $r = New-MailboxResult -Address $Address; if ($Address -in 'b3@x.test', 'b4@x.test', 'b5@x.test') { $r.Kind = 'TimedOut' } else { $r.State = 'Checked'; $r.Kind = '' }; $r }
+        $p = New-SearchProgress -Mailbox $many
+        $rest = $many
+        $told = foreach ($try in 1, 2) {
+            if ($try -eq 2) { $rest = @(Reset-UncheckedMailbox -Mailbox $many -Progress $p) }
+            $c = New-SearchControl -Mailbox $rest -Progress $p
+            Set-SearchFirst -Control $c -Address 'b3@x.test', 'b4@x.test', 'b5@x.test', 'b12@x.test'
+            Search-EwsMailboxList -Connection $script:Connection -Mailbox $many -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+            "$($c.Checked)$($c.Lost -replace ' the server.*')"
+        }
+        $told -join ',' | Should -Be '0the server did not answer for three mailboxes in a row,9the server did not answer for three mailboxes in a row'
+    }
+
+    It 'one thread at a time' {
+        $c = New-SearchControl -Mailbox $script:List -Progress (New-SearchProgress -Mailbox $script:List)
+        $other = { $ps = [powershell]::Create(); try { $ps.AddScript('param($c) $in = [System.Threading.Monitor]::TryEnter($c.SyncRoot); if ($in) { [System.Threading.Monitor]::Exit($c.SyncRoot) }; $in').AddArgument($c).Invoke()[0] } finally { $ps.Dispose() } }
+        "$(Invoke-SearchLocked $c { & $other }) $(& $other)" | Should -Be 'False True'
+        { Invoke-SearchLocked $c { throw 'x' } } | Should -Throw 'x'
+        & $other | Should -BeTrue -Because 'an error opens it too'
+    }
+
+    It 'one mailbox that the server does not answer for is a lost connection' {
+        $box = @([PSCustomObject]@{ Address = 'a'; HasArchive = $true })
+        $p = New-SearchProgress -Mailbox $box
+        $c = New-SearchControl -Mailbox $box -Progress $p
+        Mock Get-MailboxFact { [PSCustomObject]@{ Address = 'a@x.test'; HasArchive = $false } }
+        Mock Search-EwsMailbox { New-MailboxResult -Address $Address -Kind TimedOut -Reason 'late' }
+        Search-OneMailbox -Connection $script:Connection -Identity 'a' -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        $c.Lost | Should -Be 'the server did not answer'
+    }
+
+    It 'characters that a comparison by culture leaves out make another MessageId: U+<Code>' -TestCases @(@{ Code = '00AD' }, @{ Code = '200D' }, @{ Code = '0000' }, @{ Code = '212A' }) {
+        $c = [char][Convert]::ToInt32($Code, 16)
+        $id = 'ka@x.test'
+        if ($Code -eq '212A') { $bad = "${c}a@x.test" } else { $bad = "ka$c@x.test" }
+        "$(Test-MessageId -Text "<$bad>" -Id $id) $(Test-MessageId -Text $bad -Id $id) $(Test-MessageId -Text "x <$bad>" -Id $id) $(Test-MessageId -Text "x < KA@x.test >" -Id $id)" | Should -Be 'False False False True'
+    }
+
     It 'too few mailboxes for three in a row: all silent is a lost connection too' {
         Mock Search-EwsMailbox { New-MailboxResult -Address $Address -Kind NoAnswer -Reason 'x' }
         $few = @($script:List | Select-Object -First 2)

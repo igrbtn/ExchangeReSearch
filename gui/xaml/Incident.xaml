@@ -83,6 +83,7 @@
       </StackPanel>
       <Button x:Name="BtnSearch" Content="Search" Style="{DynamicResource BtnPrimary}"/>
       <Button x:Name="BtnSimilar" Content="Find similar" ToolTip="Enter sender and subject of the chosen message instead of its Message-ID" Style="{DynamicResource Btn}"/>
+      <TextBlock x:Name="LblZone" Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <DockPanel DockPanel.Dock="Top">
       <TextBlock Text="Only this unit (OU):" Style="{DynamicResource LabelText}"/>
@@ -116,7 +117,7 @@
                 <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="125" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1.2*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Messages" Binding="{Binding Messages}" Width="75" MinWidth="75" ElementStyle="{StaticResource CellNumber}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="State" Binding="{Binding State}" Width="1.6*" MinWidth="90" ElementStyle="{StaticResource CellState}"/>
               </DataGrid.Columns>
             </DataGrid>
@@ -129,6 +130,7 @@
           <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}">
             <DockPanel>
               <Button x:Name="BtnExportDelivered" Content="Export CSV..." DockPanel.Dock="Right" Margin="8,3,0,3" Style="{DynamicResource Btn}"/>
+              <Button x:Name="BtnAskAgain" Content="Ask again" DockPanel.Dock="Right" Margin="8,3,0,3" Visibility="Collapsed" ToolTip="Ask all servers for the deliveries again. The mailboxes are not read again" Style="{DynamicResource Btn}"/>
               <TextBlock x:Name="LblDelivered" Text="Delivered to" Style="{DynamicResource BarTitle}"/>
               <Button x:Name="MarkDelivered" HorizontalAlignment="Left" Style="{DynamicResource ProblemMark}"/>
             </DockPanel>

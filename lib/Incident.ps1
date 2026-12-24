@@ -16,11 +16,18 @@ function Format-Count {
 }
 
 function Format-LocalTime {
-    # In the time of the operator, with its zone
+    # In the time of the operator. The window names the zone once, a file in every row
     [CmdletBinding()]
-    param($Time)
+    param($Time, [switch]$Zone)
     if ($null -eq $Time) { return '' }
-    ([datetime]$Time).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    ([datetime]$Time).ToLocalTime().ToString($(if ($Zone) { 'yyyy-MM-dd HH:mm:ss zzz' } else { 'yyyy-MM-dd HH:mm:ss' }), [cultureinfo]::InvariantCulture)
+}
+
+function Get-ZoneText {
+    # Once on a page and not in every row
+    [CmdletBinding()]
+    param()
+    "Times: $([System.TimeZoneInfo]::Local.DisplayName)"
 }
 
 function Format-SearchCondition {
@@ -32,8 +39,8 @@ function Format-SearchCondition {
         if ($c.MessageId) { "MessageId $($c.MessageId)" }
         if ($c.Sender) { "sender contains '$($c.Sender)'" }
         if ($c.Subject) { "subject contains '$($c.Subject)'" }
-        if ($c.From) { "received from $(Format-LocalTime $c.From)" }
-        if ($c.Before) { "received before $(Format-LocalTime $c.Before)" }
+        if ($c.From) { "received from $(Format-LocalTime $c.From -Zone)" }
+        if ($c.Before) { "received before $(Format-LocalTime $c.Before -Zone)" }
         if ($null -ne $c.HasAttachment) { if ($c.HasAttachment) { 'with attachment' } else { 'without attachment' } }
     ) -join '; '
 }
@@ -114,7 +121,6 @@ function Get-SearchDetail {
         if ($Count.Cut) { "$(Format-Count $Count.Cut message) $(if ($Condition.MessageId) { 'not proven: the server shows only the beginning of the MessageId' } else { 'with a MessageId of which the server shows only the beginning' })" }
         if ($Count.Similar -and $View.State -ne 'Nothing found, similar only') { "$(Format-Count $Count.Similar message) with a similar MessageId, listed apart" }
         if ($Count.Again -and $View.State -eq 'Searching') { 'an invitation was found: the other calendars are checked for its entry' }
-        if ($Count.KeysLeft) { "$($Count.KeysLeft) invitations were not looked for in the calendars of the other mailboxes" }
     )
     if ($more) {
         $text = $more -join '; '
@@ -145,13 +151,13 @@ function Get-ItemMatch {
 function ConvertTo-MessageRow {
     # One row per message, for the tab Mailbox and for files. Bytes of the size and the ids stay out of the table
     [CmdletBinding()]
-    param([Parameter(Mandatory)][AllowEmptyCollection()][AllowNull()][array]$Item, [Parameter(Mandatory)][hashtable]$Condition)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][AllowNull()][array]$Item, [Parameter(Mandatory)][hashtable]$Condition, [switch]$Zone)
     foreach ($i in $Item) {
         if (-not $i) { continue }
         $match = Get-ItemMatch -Item $i -Condition $Condition
         [PSCustomObject]@{
             RowKey = $i.ItemId; Mailbox = $i.Mailbox; Place = (Get-ItemPlace -Item $i); Folder = $i.FolderPath
-            Received = (Format-LocalTime $i.Received); From = $(if ($i.SenderName -and $i.SenderName -ne $i.SenderAddress) { "$($i.SenderName) <$($i.SenderAddress)>" } else { $i.SenderAddress })
+            Received = (Format-LocalTime $i.Received -Zone:$Zone); From = $(if ($i.SenderName -and $i.SenderName -ne $i.SenderAddress) { "$($i.SenderName) <$($i.SenderAddress)>" } else { $i.SenderAddress })
             Subject = $i.Subject; SizeKB = [int][math]::Ceiling($i.Size / 1024); Attachments = $(if ($i.HasAttachment) { 'yes' } else { 'no' })
             MessageId = $i.MessageId; Match = $match; Class = $i.ItemClass; SenderAddress = $i.SenderAddress
             RowLevel = $(if ($match -like 'not proven*' -or -not $i.Exact) { 'Warning' } else { '' })
@@ -204,15 +210,14 @@ function Get-MailboxRow {
     $of = @{ Progress = $Progress }
     if ($PSBoundParameters.ContainsKey('Address')) { $of.Address = $Address }
     foreach ($r in Get-ProgressResult @of) {
-        $some = @(
-            if ($Show -in 'Found', 'All') { $r.Rows }
-            if ($Show -in 'Similar', 'All') { $r.SimilarRows }
-            if (($Show -in 'NotChecked', 'All' -and $r.State -ne 'Checked') -or ($Show -eq 'All' -and @($r.Found).Count + @($r.NotExact).Count -eq 0)) {
-                [PSCustomObject]@{ RowKey = "$($r.Address)|"; Mailbox = $r.Address; Type = ''; Place = ''; Folder = ''; Messages = 0; Received = ''; State = $(if ($r.State -eq 'Checked') { 'checked, not found' } else { "not checked: $($r.Reason)" }); From = ''; Subject = ''; RowLevel = $(if ($r.State -eq 'Checked') { '' } else { 'Warning' }) }
+        if ($Show -in 'Found', 'All') { foreach ($row in $r.Rows) { $total++; if ($rows.Count -lt $Most) { $null = $rows.Add($row) } } }
+        if ($Show -in 'Similar', 'All') { foreach ($row in $r.SimilarRows) { $total++; if ($rows.Count -lt $Most) { $null = $rows.Add($row) } } }
+        if (($Show -in 'NotChecked', 'All' -and $r.State -ne 'Checked') -or ($Show -eq 'All' -and $r.Found.Count + $r.NotExact.Count -eq 0)) {
+            $total++
+            if ($rows.Count -lt $Most) {
+                $null = $rows.Add([PSCustomObject]@{ RowKey = "$($r.Address)|"; Mailbox = $r.Address; Type = ''; Place = ''; Folder = ''; Messages = 0; Received = ''; State = $(if ($r.State -eq 'Checked') { 'checked, not found' } else { "not checked: $($r.Reason)" }); From = ''; Subject = ''; RowLevel = $(if ($r.State -eq 'Checked') { '' } else { 'Warning' }) })
             }
-        )
-        $total += $some.Count
-        foreach ($s in $some) { if ($rows.Count -lt $Most) { $null = $rows.Add($s) } }
+        }
     }
     [PSCustomObject]@{ Rows = @($rows); Total = $total }
 }
@@ -236,10 +241,13 @@ function Get-UncheckedProblem {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][string]$Server, [string]$Reason)
     $byReason = [ordered]@{}
-    foreach ($r in Get-ProgressResult -Progress $Progress) {
+    [System.Threading.Monitor]::Enter($Progress.SyncRoot)
+    try { $all = @($Progress.Values) } finally { [System.Threading.Monitor]::Exit($Progress.SyncRoot) }
+    foreach ($r in $all) {
         if ($r.State -eq 'Checked') { continue }
+        $why = "$($r.Reason)"
         # The same answer names another mailbox each time
-        $why = "$($r.Reason)" -replace [regex]::Escape($r.Address), 'the mailbox'
+        if ($why.IndexOf($r.Address, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $why = $why -replace [regex]::Escape($r.Address), 'the mailbox' }
         if (-not $byReason.Contains($why)) { $byReason[$why] = New-Object System.Collections.ArrayList }
         $null = $byReason[$why].Add($r.Address)
     }
@@ -247,7 +255,8 @@ function Get-UncheckedProblem {
     $shown = 0
     foreach ($why in $byReason.Keys) {
         if (++$shown -gt 20) { New-Problem -Kind Incomplete -Server $Server -Text "$($byReason.Count - 20) more reasons: see the list of mailboxes that could not be checked"; break }
-        $who = $byReason[$why]
+        $who = [string[]]$byReason[$why].ToArray()
+        [array]::Sort($who)
         New-Problem -Kind Incomplete -Server $Server -Text $why -Detail "$(Format-Count $who.Count mailbox): $(@($who | Select-Object -First 5) -join ', ')$(if ($who.Count -gt 5) { " and $($who.Count - 5) more" })"
     }
 }
@@ -257,7 +266,7 @@ function Get-TrackingProblem {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control, [string]$ServersError, [int]$Limit = $script:TrackingLimit)
     if ($ServersError) { New-Problem -Kind Incomplete -Text "The other Exchange servers are not known and were not asked: $ServersError" }
-    foreach ($s in @($Control.Servers.Values)) {
+    foreach ($s in Get-TrackingServer -Control $Control) {
         if ($s.State -ne 'Read') { New-Problem -Kind Incomplete -Server $s.Server -Text $s.Error; continue }
         if ($s.Limit) { New-Problem -Kind Limit -Server $s.Server -Text "More than $Limit deliveries match, only $Limit were read" }
         if ($s.Error) { New-Problem -Kind Warning -Server $s.Server -Text $s.Error }
@@ -271,10 +280,10 @@ function Get-TrackingView {
         says INCOMPLETE and names the servers.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('Draft', 'Running', 'Ended')][string]$Phase, [hashtable]$Control, $Ask, [string]$ServersError, [int]$Missing, [string]$Failed)
+    param([Parameter(Mandatory)][ValidateSet('Draft', 'Running', 'Ended')][string]$Phase, [hashtable]$Control, $Ask, [string]$ServersError, [int]$Missing, [string]$MissingText = 'delivered, but not found in the mailbox', [string]$Failed)
     if ($Phase -eq 'Draft') { return [PSCustomObject]@{ Text = 'Not asked yet'; Level = ''; Incomplete = $false } }
     if ($Ask.Why) { return [PSCustomObject]@{ Text = "Not asked. $($Ask.Why)"; Level = 'Warning'; Incomplete = $true } }
-    $servers = @($Control.Servers.Values)
+    $servers = @(Get-TrackingServer -Control $Control)
     if ($Phase -eq 'Running') { return [PSCustomObject]@{ Text = "Asked $($Control.Done) of $($servers.Count) servers"; Level = 'Working'; Incomplete = $true } }
     $bad = @($servers | Where-Object { $_.State -eq 'Failed' } | ForEach-Object { $_.Server })
     $open = @($servers | Where-Object { $_.State -eq 'Waiting' } | ForEach-Object { $_.Server })
@@ -286,7 +295,7 @@ function Get-TrackingView {
         if ($limited) { "only a part from $($limited -join ', ')" }
         if ($ServersError) { 'the other servers are not known' }
     )
-    $lost = if ($Missing) { "$Missing delivered, but not found in the mailbox. " } else { '' }
+    $lost = if ($Missing) { "$Missing $MissingText. " } else { '' }
     if ($why) { [PSCustomObject]@{ Text = "${lost}INCOMPLETE: $($why -join '; ')"; Level = 'Warning'; Incomplete = $true } }
     else { [PSCustomObject]@{ Text = "${lost}All $($servers.Count) servers have answered, $($Ask.Text)"; Level = $(if ($Missing) { 'Warning' } else { '' }); Incomplete = $false } }
 }
@@ -314,7 +323,8 @@ function Set-ResultRow {
 }
 
 function ConvertTo-SearchExport {
-    # Rows of a file: every message, and the mailboxes without one that belong to the choice
+    # Rows of a file: every message, and the mailboxes without one that belong to the choice. Those
+    # that were not read are always in it: a file goes on without the window that names them
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][ValidateSet('Found', 'NotChecked', 'Similar', 'All')][string]$Show)
     $row = {
@@ -327,7 +337,7 @@ function ConvertTo-SearchExport {
     }
     foreach ($r in Get-ProgressResult -Progress $Progress) {
         $items = @(if ($Show -in 'Found', 'All') { $r.Found }; if ($Show -in 'Similar', 'All') { $r.NotExact }) | Where-Object { $_ }
-        foreach ($m in ConvertTo-MessageRow -Item @($items) -Condition $Condition) { & $row $r $m }
-        if (-not $items -and ($Show -eq 'All' -or ($Show -eq 'NotChecked' -and $r.State -ne 'Checked'))) { & $row $r $null }
+        foreach ($m in ConvertTo-MessageRow -Item @($items) -Condition $Condition -Zone) { & $row $r $m }
+        if (-not $items -and ($Show -eq 'All' -or $r.State -ne 'Checked')) { & $row $r $null }
     }
 }

@@ -41,9 +41,11 @@ function Initialize-IncidentTab {
     $ui.BtnShowSimilar.Add_Click({ $script:App.Ui.Incident.CmbShow.SelectedItem = 'Similar messages'; Show-IncidentMailbox })
     $ui.BtnNew.Add_Click({ Clear-Incident })
     $ui.BtnExport.Add_Click({ Export-IncidentMailbox })
+    $ui.BtnAskAgain.Add_Click({ Restart-IncidentTracking })
     $ui.BtnExportDelivered.Add_Click({ Export-IncidentDelivery })
     Add-ProblemMark -Button $ui.MarkMailboxes -Tab 'Incident' -Table 'Mailboxes'
     Add-ProblemMark -Button $ui.MarkDelivered -Tab 'Incident' -Table 'Delivered to'
+    $ui.LblZone.Text = Get-ZoneText
     Show-IncidentScope
     Show-Incident
     Show-IncidentTables
@@ -60,10 +62,11 @@ function Initialize-IncidentTab {
 }
 
 function New-IncidentTracking {
-    # Phase, Control and Ask of the list of deliveries; Rows for its table
+    # Phase, Control and Ask of the list of deliveries; Rows for its table. Target: it was asked for
+    # apart from a search and has its own outcome in the operator log
     [CmdletBinding()]
     param()
-    @{ Phase = 'Draft'; Job = $null; Control = $null; Ask = $null; Done = 0; Rows = @(); Failed = ''; ServersError = ''; Drawn = '' }
+    @{ Phase = 'Draft'; Job = $null; Control = $null; Ask = $null; Done = 0; Rows = @(); Failed = ''; ServersError = ''; Target = '' }
 }
 
 # --- Which mailboxes ---------------------------------------------------------
@@ -163,7 +166,7 @@ function Start-Incident {
         }
     } catch { Show-SearchHint -Tab 'Incident' -Text "$_"; return }
     $target = "$(if ($list.Unit) { $list.Unit } else { 'Whole organization' }), $(Format-Count $scope.Rows.Count mailbox)"
-    try { $runs = Start-TabSearch -Tab 'Incident' -Condition $condition -Connection $connection -Mailbox $scope.Rows -Target $target -Where "$(Format-Count $scope.Rows.Count mailbox) $(if ($list.Unit) { "of the unit $($list.Unit)" } else { 'of the whole organization' })." -Doubt $scope.Doubt }
+    try { $runs = Start-TabSearch -Tab 'Incident' -Condition $condition -Connection $connection -Mailbox $scope.Rows -Target $target -Where "$(Format-Count $scope.Rows.Count mailbox) $(if ($list.Unit) { "of the unit $($list.Unit)" } else { 'of the whole organization' })." -Doubt $scope.Doubt -Map $list.Answer.Map }
     catch { Show-SearchHint -Tab 'Incident' -Text "Not searched. $_"; return }
     if (-not $runs) { return }
     $script:App.Incident.Filling = $true
@@ -176,8 +179,11 @@ function Start-Incident {
 function Start-IncidentTracking {
     # Ask every server at the same time as the search. What goes wrong here does not stop it
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Condition)
+    param([Parameter(Mandatory)][hashtable]$Condition, [string]$Target)
+    # Each of its threads has a session, and an account has 18
+    Stop-IncidentTracking -Reason 'asked again'
     $t = $script:App.Incident.Tracking = New-IncidentTracking
+    $t.Target = $Target
     $t.Ask = Get-TrackingAsk -Condition $Condition
     # Without the list only the connected server is known
     $t.ServersError = "$($script:AppState.ServersError)"
@@ -198,7 +204,7 @@ function Start-IncidentTracking {
 
 function Complete-IncidentTracking {
     [CmdletBinding()]
-    param([string]$Failure)
+    param([string]$Failure, [switch]$Stopped)
     $t = $script:App.Incident.Tracking
     if ($t.Phase -ne 'Running') { return }
     $t.Phase = 'Ended'
@@ -209,6 +215,34 @@ function Complete-IncidentTracking {
         if ($Failure) { New-Problem -Kind Incomplete -Text $Failure }
         Get-TrackingProblem -Control $t.Control -ServersError $t.ServersError
     ) }
+    if ($t.Target) {
+        $view = Get-TrackingView -Phase Ended -Control $t.Control -Ask $t.Ask -ServersError $t.ServersError -Failed $Failure
+        try { Write-ShellLog -Action 'Message tracking' -Target $t.Target -Result $(if ($Stopped) { 'STOPPED' } elseif ($Failure) { 'FAILED' } elseif ($view.Incomplete) { 'INCOMPLETE' } else { 'OK' }) -Details "$($view.Text); $($t.Rows.Count) deliveries" }
+        catch { Show-SearchHint -Tab 'Incident' -Text "The outcome of the message tracking is not in the operator log. $_" }
+    }
+    Show-IncidentDelivery
+}
+
+function Stop-IncidentTracking {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Reason)
+    $t = $script:App.Incident.Tracking
+    if ($t.Phase -ne 'Running') { return }
+    Stop-SearchControl -Control $t.Control
+    if ($t.Job) { $null = Stop-AsyncJob -Job $t.Job }
+    Complete-IncidentTracking -Failure $Reason -Stopped
+}
+
+function Restart-IncidentTracking {
+    # Only the servers again: all mailboxes may have been read already
+    [CmdletBinding()]
+    param()
+    $s = $script:App.Search.Incident
+    if ($s.Phase -eq 'Draft' -or $script:App.Incident.Tracking.Phase -ne 'Ended') { return }
+    if (-not $script:AppState.Connected) { Show-SearchHint -Tab 'Incident' -Text 'Connect to a server first'; return }
+    try { Write-ShellLog -Action 'Message tracking' -Target $s.Target -Result STARTED -Details "$(Format-SearchCondition $s.Condition); all servers again" }
+    catch { Show-SearchHint -Tab 'Incident' -Text "Not asked. $_"; return }
+    Start-IncidentTracking -Condition $s.Condition -Target $s.Target
     Show-IncidentDelivery
 }
 
@@ -220,25 +254,24 @@ function Update-IncidentTracking {
     if (-not $t.Control -or $t.Done -eq $t.Control.Done) { return }
     $t.Done = $t.Control.Done
     $t.Rows = @(Merge-TrackingRow -Control $t.Control)
+    Set-IncidentFirst
+}
+
+function Set-IncidentFirst {
+    [CmdletBinding()]
+    param()
     $s = $script:App.Search.Incident
-    $map = $script:App.Incident.List.Answer.Map
-    if ($s.Phase -eq 'Running' -and $map) {
-        Set-SearchFirst -Control $s.Control -Address @(foreach ($r in $t.Rows) { $map[$r.Recipient] })
-    }
+    if ($s.Phase -eq 'Running') { Set-SearchFirst -Control $s.Control -Address @(foreach ($r in $script:App.Incident.Tracking.Rows) { $s.Map[$r.Recipient] }) }
 }
 
 function Stop-Incident {
     [CmdletBinding()]
     param([string]$Reason = 'stopped by the operator')
-    $t = $script:App.Incident.Tracking
-    if ($t.Phase -eq 'Running') {
-        Stop-SearchControl -Control $t.Control
-        if ($t.Job) { $null = Stop-AsyncJob -Job $t.Job }
-        Complete-IncidentTracking -Failure $Reason
-    }
-    if ($script:App.Search.Incident.Phase -ne 'Running') { return }
+    # The search first: its outcome goes into the operator log, whatever happens to the rest
+    $runs = $script:App.Search.Incident.Phase -eq 'Running'
     Stop-TabSearch -Tab 'Incident' -Reason $Reason
-    Show-IncidentTables
+    Stop-IncidentTracking -Reason $Reason
+    if ($runs) { Show-IncidentTables }
 }
 
 function Resume-Incident {
@@ -247,7 +280,9 @@ function Resume-Incident {
     param()
     if (-not (Resume-TabSearch -Tab 'Incident')) { return }
     $t = $script:App.Incident.Tracking
-    if (-not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @($t.Control.Servers.Values | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition }
+    # What still runs goes on for the same message
+    if ($t.Phase -ne 'Running' -and -not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @(Get-TrackingServer -Control $t.Control | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition }
+    Set-IncidentFirst
     Show-IncidentTables
 }
 
@@ -274,9 +309,6 @@ function Reset-IncidentServer {
     $s = $script:App.Search.Incident
     $why = if ($server) { "the window has connected to $server" } else { 'disconnected' }
     Stop-Incident -Reason $why
-    # The rows of the deliveries are compared by it
-    $map = if ($list.Answer) { $list.Answer.Map }
-    if ($map) { $script:App.Incident.Tracking.Map = $map }
     $script:App.Incident.List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
     if ($server -and $s.Server -ne $server) { Clear-Incident } else { Set-TabSearchServer -Tab 'Incident'; Show-IncidentTables }
     Show-IncidentScope
@@ -352,9 +384,8 @@ function Get-IncidentDelivery {
     param()
     $t = $script:App.Incident.Tracking
     $s = $script:App.Search.Incident
-    $map = if ($t.Map) { $t.Map } elseif ($script:App.Incident.List.Answer) { $script:App.Incident.List.Answer.Map } else { @{} }
     # First what the operator has to look at
-    Set-DeliveryState -Row @($t.Rows) -Map $map -Progress $s.Progress -ById:([bool]$s.Condition.MessageId) -Running:($s.Phase -eq 'Running')
+    Set-DeliveryState -Row @($t.Rows) -Map $s.Map -Progress $s.Progress -ById:([bool]$s.Condition.MessageId) -MissingText (Get-MissingText $s.Condition) -Running:($s.Phase -eq 'Running')
 }
 
 function Show-IncidentDelivery {
@@ -363,12 +394,14 @@ function Show-IncidentDelivery {
     $ui = $script:App.Ui.Incident
     $t = $script:App.Incident.Tracking
     $answer = Get-IncidentDelivery
-    $view = Get-TrackingView -Phase $t.Phase -Control $t.Control -Ask $t.Ask -ServersError $t.ServersError -Missing $answer.Missing -Failed $t.Failed
+    $view = Get-TrackingView -Phase $t.Phase -Control $t.Control -Ask $t.Ask -ServersError $t.ServersError -Missing $answer.Missing -MissingText (Get-MissingText $script:App.Search.Incident.Condition) -Failed $t.Failed
     $most = @($answer.Rows | Select-Object -First $script:IncidentMostRows)
     Set-GridTable -Grid $ui.GridDelivered -Table (ConvertTo-DataTable $most)
     $ui.LblDelivered.Text = "Delivered to$(if ($t.Phase -ne 'Draft') { " ($($answer.Rows.Count))" })"
     $ui.LblDeliveredInfo.Text = "$($view.Text)$(if ($answer.Rows.Count -gt $most.Count) { ". Only the first $($most.Count) rows are shown" })"
     $ui.LblDeliveredInfo.Tag = $view.Level
+    # A list that is not known or was cut would come out the same
+    $ui.BtnAskAgain.Visibility = if ($t.Phase -eq 'Ended' -and -not $t.Ask.Why -and ($t.Failed -or @(Get-TrackingServer -Control $t.Control | Where-Object { $_.State -ne 'Read' }).Count)) { 'Visible' } else { 'Collapsed' }
     # An empty list proves nothing
     $ui.LblNoDelivered.Text = if ($answer.Rows.Count) { '' } elseif ($t.Phase -eq 'Draft') { 'Not asked yet' } elseif ($t.Phase -eq 'Running') { 'Nothing so far' } elseif ($view.Incomplete) { 'No delivery is known, and the list is not complete. The search does not depend on it.' } else { 'No delivery was found in the tracking logs. They are kept for a limited time, and a MessageId is compared there with upper and lower case. The search does not depend on this list.' }
 }
@@ -403,7 +436,11 @@ function Export-IncidentMailbox {
 }
 
 function Export-IncidentDelivery {
+    # With the zone in every row, and the servers that are missing: the file goes on without the window
     [CmdletBinding()]
     param()
-    Export-ShownData -Data @((Get-IncidentDelivery).Rows) -DefaultName 'incident-delivered' -Columns 'Recipient', 'Delivered', 'State', 'Server', 'Sender', 'Subject', 'MessageId'
+    $t = $script:App.Incident.Tracking
+    $rows = @(foreach ($d in (Get-IncidentDelivery).Rows) { [PSCustomObject]@{ Recipient = $d.Recipient; Delivered = (Format-LocalTime $d.Time -Zone); State = $d.State; Server = $d.Server; Sender = $d.Sender; Subject = $d.Subject; MessageId = $d.MessageId } })
+    $lost = @(if ($t.Phase -ne 'Draft' -and -not $t.Ask.Why) { foreach ($p in Get-TrackingProblem -Control $t.Control -ServersError $t.ServersError) { if ($p.Kind -ne 'Warning') { [PSCustomObject]@{ Recipient = ''; Delivered = ''; State = "INCOMPLETE: $($p.Text)"; Server = $p.Server; Sender = ''; Subject = ''; MessageId = '' } } } })
+    Export-ShownData -Data ($rows + $lost) -DefaultName 'incident-delivered' -Columns 'Recipient', 'Delivered', 'State', 'Server', 'Sender', 'Subject', 'MessageId'
 }

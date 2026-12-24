@@ -55,6 +55,13 @@ function New-TrackingControl {
     $control
 }
 
+function Get-TrackingServer {
+    # What the servers have answered so far. The threads write into the same table
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Control)
+    Invoke-SearchLocked $Control { @($Control.Servers.Values) }
+}
+
 function Read-TrackingLog {
     <#
     .SYNOPSIS
@@ -116,13 +123,21 @@ function Merge-TrackingRow {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control)
     $all = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($s in @($Control.Servers.Values)) {
+    foreach ($s in Get-TrackingServer -Control $Control) {
         foreach ($r in $s.Rows) {
             $had = $all[$r.RowKey]
             if (-not $had -or $had.Time -lt $r.Time) { $all[$r.RowKey] = $r }
         }
     }
     @($all.Values | Sort-Object -Property Recipient)
+}
+
+function Get-MissingText {
+    # What is known of a delivery whose message was not found. Tracking compares a sender, a subject
+    # and a time in its own way, so with one of them the message can be there and not fit
+    [CmdletBinding()]
+    param([hashtable]$Condition)
+    if ($Condition -and ($Condition.Sender -or $Condition.Subject -or $Condition.From -or $Condition.Before)) { 'delivered, but not found with all conditions' } else { 'delivered, but not found in the mailbox' }
 }
 
 function New-DeliveryRow {
@@ -132,7 +147,7 @@ function New-DeliveryRow {
     param([string]$Recipient, [datetime]$Time, [string]$Server, [string]$MessageId, [string]$Sender, [string]$Subject)
     [PSCustomObject]@{
         RowKey = "$Recipient|$MessageId"; Recipient = $Recipient; State = ''; Server = $Server; Sender = $Sender; Subject = $Subject; MessageId = $MessageId; RowLevel = ''
-        Delivered = $Time.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture); Time = $Time
+        Delivered = $Time.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture); Time = $Time
     }
 }
 
@@ -149,32 +164,42 @@ function Set-DeliveryState {
         Addresses of the mailboxes by each of their addresses (Read-MailboxList).
     .PARAMETER ById
         The search was for this very MessageId. Otherwise the message is compared.
+    .PARAMETER MissingText
+        Of Get-MissingText.
     #>
     [CmdletBinding()]
-    param([AllowEmptyCollection()][array]$Row = @(), [Parameter(Mandatory)][hashtable]$Map, [hashtable]$Progress, [switch]$ById, [switch]$Running)
+    param([AllowEmptyCollection()][array]$Row = @(), [Parameter(Mandatory)][hashtable]$Map, [hashtable]$Progress, [switch]$ById, [string]$MissingText = 'delivered, but not found in the mailbox', [switch]$Running)
     $gone = New-Object System.Collections.ArrayList
     $rest = New-Object System.Collections.ArrayList
+    $same = [System.StringComparison]::OrdinalIgnoreCase
     foreach ($d in $Row) {
         $address = $Map[$d.Recipient]
         $r = if ($address -and $Progress) { $Progress[$address] }
-        $there = $false
+        $hits = @()
         if ($r -and $r.Found.Count -gt 0) {
-            if ($ById) { $there = $true }
+            if ($ById) { $hits = $r.Found }
             else {
                 # The same header first: it saves the call
-                foreach ($f in $r.Found) { if ($d.MessageId -and $f.MessageId -eq $d.MessageId) { $there = $true; break } }
+                $hits = @(foreach ($f in $r.Found) { if ($d.MessageId -and [string]::Equals($f.MessageId, $d.MessageId, $same)) { $f } })
                 $id = $d.MessageId.Trim('<', '>', ' ')
-                if (-not $there -and $id) { foreach ($f in $r.Found) { if (Test-MessageId -Text $f.MessageId -Id $id) { $there = $true; break } } }
+                if ($hits.Count -eq 0 -and $id) { $hits = @(foreach ($f in $r.Found) { if (Test-MessageId -Text $f.MessageId -Id $id) { $f } }) }
             }
         }
         $level = 'Warning'
         $missing = $false
-        if ($there) { $text = 'found'; $level = '' }
+        if ($hits.Count -gt 0) {
+            # Best first: a copy the user sees, one that is not proven, one only the server still has
+            $whole = $live = $false
+            foreach ($f in $hits) { if (-not $f.InRecoverable) { $live = $true; if (-not $f.Cut) { $whole = $true; break } } }
+            if ($whole) { $text = 'found'; $level = '' }
+            elseif ($live) { $text = 'found, not proven: MessageId cut' }
+            else { $text = 'found only in Recoverable Items' }
+        }
         elseif (-not $address -or ($Progress -and -not $r)) { $text = 'not among the searched mailboxes' }
         elseif (-not $r -or ($Running -and $r.Kind -eq 'Waiting')) { $text = 'not searched yet'; $level = '' }
         elseif ($r.Kind -eq 'Waiting') { $text = 'the mailbox was not searched' }
         elseif ($r.State -ne 'Checked') { $text = 'the mailbox could not be checked' }
-        else { $text = 'delivered, but not found in the mailbox'; $missing = $true }
+        else { $text = $MissingText; $missing = $true }
         $d.State = $text
         $d.RowLevel = $level
         if ($missing) { $null = $gone.Add($d) } else { $null = $rest.Add($d) }

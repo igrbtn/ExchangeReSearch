@@ -45,6 +45,7 @@
         <DatePicker x:Name="DateTo" Width="140" Style="{DynamicResource DateField}" AutomationProperties.Name="Received to"/>
       </StackPanel>
       <Button x:Name="BtnSearch" Content="Search" Style="{DynamicResource BtnPrimary}"/>
+      <TextBlock x:Name="LblZone" Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <TextBlock x:Name="LblHint" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,2" Visibility="Collapsed" Style="{DynamicResource LevelText}"/>
     <Border x:Name="StateBar" DockPanel.Dock="Top" Style="{DynamicResource StateBar}">
@@ -84,7 +85,7 @@
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Place" Binding="{Binding Place}" Width="125" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="130" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="From" Binding="{Binding From}" Width="190" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Size, KB" Binding="{Binding SizeKB}" Width="70" MinWidth="62" ElementStyle="{StaticResource CellNumber}"/>
@@ -102,7 +103,7 @@
             <DataGrid x:Name="GridSimilar" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages with another MessageId">
               <DataGrid.Columns>
                 <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="130" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="200" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="From" Binding="{Binding From}" Width="190" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
                 <DataGridTextColumn Header="MessageId" Binding="{Binding MessageId}" Width="*" MinWidth="150" ElementStyle="{StaticResource CellState}"/>

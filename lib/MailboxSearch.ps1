@@ -83,13 +83,15 @@ function Test-MessageId {
     [CmdletBinding()]
     param([string]$Text, [Parameter(Mandatory)][string]$Id)
     $bare = $Text.Trim('<', '>', ' ', "`t")
-    if ($bare -eq $Id) { return $true }
+    # Character by character: -eq leaves out some of them, such as U+00AD, U+200D and U+0000
+    $same = [System.StringComparison]::OrdinalIgnoreCase
+    if ([string]::Equals($bare, $Id, $same)) { return $true }
     # Which of several is the id of the message nobody can say: the header is a damaged or a made up one
     $one = [regex]::Matches($Text, '<[^<>]*>').Count -le 1 -and [regex]::Matches($Text, '<[^<>]+').Count -le 1
-    if ($one -and [regex]::IsMatch($Text, "<\s*$([regex]::Escape($Id))\s*>", 'IgnoreCase, CultureInvariant')) { return $true }
+    if ($one) { foreach ($m in [regex]::Matches($Text, '<([^<>]*)>')) { if ([string]::Equals($m.Groups[1].Value.Trim(), $Id, $same)) { return $true } } }
     # All that can be seen of a cut header has to be the start of the id. That proves nothing about
     # the rest: Test-MessageIdCut marks the item
-    (Test-MessageIdCut -Text $Text) -and $Id.Length -gt $bare.Length -and $Id.StartsWith($bare, [System.StringComparison]::OrdinalIgnoreCase)
+    (Test-MessageIdCut -Text $Text) -and $Id.Length -gt $bare.Length -and $Id.StartsWith($bare, $same)
 }
 
 function Test-MessageIdCut {
@@ -282,7 +284,7 @@ function New-MailboxResult {
     # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @() }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = $false }
 }
 
 function ConvertFrom-EwsItem {
@@ -482,9 +484,13 @@ function New-SearchProgress {
     [CmdletBinding()]
     param([Parameter(Mandatory)][array]$Mailbox)
     $progress = [hashtable]::Synchronized(@{})
+    # A copy for each: calling the function 5000 times takes a second in the thread of the window
+    $new = New-MailboxResult -Address 'x'
     foreach ($m in $Mailbox) {
         if ($progress.ContainsKey("$($m.Address)")) { throw "The mailbox $($m.Address) is in the list twice" }
-        $progress["$($m.Address)"] = New-MailboxResult -Address $m.Address
+        $r = $new.PSObject.Copy()
+        $r.Address = "$($m.Address)"
+        $progress[$r.Address] = $r
     }
     $progress
 }
@@ -493,8 +499,6 @@ function New-SearchProgress {
 $script:SilentKinds = 'NoAnswer', 'Cut', 'TimedOut', 'Certificate'
 # More are not collected: nobody reads such a list, and it fills the memory
 $script:SearchMostMessages = 50000
-# Keys of invitations that are looked for in the other mailboxes
-$script:SearchMostKeys = 100
 
 function New-SearchControl {
     <#
@@ -514,29 +518,41 @@ function New-SearchControl {
         Rows = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Queue = (New-Object System.Collections.Queue); First = (New-Object System.Collections.Queue)
         # Condition is what is asked now, Asked what the operator has asked for
         Condition = $null; Asked = $null; Hits = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Failed = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase))
-        Known = @($MeetingKey | Where-Object { $_ }); KeysLeft = 0; Again = $false
+        Known = @($MeetingKey | Where-Object { $_ }); Again = $false
+        # Could not be read before: tracking does not put them first again
+        Late = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase))
         Silent = 0; Lost = ''; Stop = $false; Changes = 0
         Checked = 0; Messages = 0; With = 0; Similar = 0; SimilarWith = 0; Cut = 0; Recoverable = 0
     })
-    foreach ($m in $Mailbox) { $control.Rows["$($m.Address)"] = $m; $control.Queue.Enqueue("$($m.Address)") }
-    foreach ($r in $Progress.Values) { Add-SearchCount -Control $control -Result $r -Sign 1 }
+    foreach ($m in $Mailbox) {
+        $address = "$($m.Address)"
+        $control.Rows[$address] = $m
+        $control.Queue.Enqueue($address)
+        if ($Progress[$address].Late) { $control.Late[$address] = $true }
+    }
+    Add-SearchCount -Control $control -Result @($Progress.Values) -Sign 1
     $control
 }
 
 function Add-SearchCount {
-    # Counted as they come: going through 5000 results several times a second is too slow
+    # Counted as they come: going through 5000 results several times a second is too slow. One
+    # call for many of them: a call for each would hold the window
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)]$Result, [Parameter(Mandatory)][int]$Sign)
-    $found = @($Result.Found)
-    $similar = @($Result.NotExact)
-    if ($Result.State -eq 'Checked') { $Control.Checked += $Sign }
-    # Addresses of the mailboxes that have rows to show
-    foreach ($set in @(if ($found.Count + $similar.Count -gt 0) { 'Hits' }; if ($Result.State -ne 'Checked' -and $Result.Kind -ne 'Waiting') { 'Failed' })) {
-        if ($Sign -gt 0) { $Control[$set][$Result.Address] = $true } else { $Control[$set].Remove($Result.Address) }
+    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][AllowEmptyCollection()][array]$Result, [Parameter(Mandatory)][int]$Sign)
+    $sum = @{ Checked = 0; Messages = 0; With = 0; Similar = 0; SimilarWith = 0; Cut = 0; Recoverable = 0 }
+    foreach ($r in $Result) {
+        $found = @($r.Found).Count
+        $similar = @($r.NotExact).Count
+        if ($r.State -eq 'Checked') { $sum.Checked++ }
+        # Addresses of the mailboxes that have rows to show
+        elseif ($r.Kind -ne 'Waiting') { if ($Sign -gt 0) { $Control.Failed[$r.Address] = $true } else { $Control.Failed.Remove($r.Address) } }
+        if ($found + $similar -eq 0) { continue }
+        if ($Sign -gt 0) { $Control.Hits[$r.Address] = $true } else { $Control.Hits.Remove($r.Address) }
+        if ($found) { $sum.With++; $sum.Messages += $found }
+        if ($similar) { $sum.SimilarWith++; $sum.Similar += $similar }
+        foreach ($i in $r.Found) { if ($i.Cut) { $sum.Cut++ }; if ($i.InRecoverable) { $sum.Recoverable++ } }
     }
-    if ($found.Count -gt 0) { $Control.With += $Sign; $Control.Messages += $Sign * $found.Count }
-    if ($similar.Count -gt 0) { $Control.SimilarWith += $Sign; $Control.Similar += $Sign * $similar.Count }
-    foreach ($i in $found) { if ($i.Cut) { $Control.Cut += $Sign }; if ($i.InRecoverable) { $Control.Recoverable += $Sign } }
+    foreach ($name in @($sum.Keys)) { $Control[$name] += $Sign * $sum[$name] }
 }
 
 function Invoke-SearchLocked {
@@ -547,10 +563,23 @@ function Invoke-SearchLocked {
 }
 
 function Stop-SearchControl {
-    # No thread writes a result any more after this, so the numbers are the last ones
+    <#
+    .SYNOPSIS
+        No thread writes a result any more after this, so the numbers are the last ones.
+    .PARAMETER Progress
+        Of a search that has ended, in whatever way: a mailbox that was not read for the calendar
+        entry of an invitation that was found is not checked. Can be called again.
+    #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Control)
-    Invoke-SearchLocked $Control { $Control.Stop = $true }
+    param([Parameter(Mandatory)][hashtable]$Control, [hashtable]$Progress)
+    Invoke-SearchLocked $Control {
+        $Control.Stop = $true
+        if (-not $Progress) { return }
+        $open = @(Get-InvitationKey -Result @($Progress.Values) | Where-Object { $Control.Known -cnotcontains $_ })
+        if ($open.Count -eq 0) { return }
+        $null = Reset-CalendarCheck -Control $Control -Progress $Progress -Key $open
+        $Control.Known = @($Control.Known) + $open
+    }
 }
 
 function Get-ControlAddress {
@@ -582,7 +611,7 @@ function Set-SearchFirst {
     # Read these mailboxes before the others
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control, [string[]]$Address = @())
-    Invoke-SearchLocked $Control { foreach ($a in $Address) { $Control.First.Enqueue($a) } }
+    Invoke-SearchLocked $Control { foreach ($a in $Address) { if ($a -and -not $Control.Late[$a]) { $Control.First.Enqueue($a) } } }
 }
 
 function Save-MailboxResult {
@@ -656,65 +685,87 @@ function Search-EwsMailboxList {
     if (-not $Control) { $Control = New-SearchControl -Mailbox $Mailbox -Progress $Progress -MeetingKey $Condition.MeetingKey }
     $Control.Condition = $Control.Asked = $Condition
     $with = @{ Connection = $Connection; Control = $Control; Progress = $Progress }
-    while ($true) {
-        if ($AtOnce -gt 1 -and $Control.Queue.Count -gt 1) { Invoke-Worker -Count ([math]::Min($AtOnce, $Control.Queue.Count)) -Command 'Step-MailboxSearch' -Parameters $with -Init $Init }
-        else { Step-MailboxSearch @with }
-        if ($Control.Stop -or $Control.Lost) { break }
-        $keys = @(Get-InvitationKey -Result @($Progress.Values) | Where-Object { $Control.Known -cnotcontains $_ })
-        if ($keys.Count -eq 0) { break }
-        $Control.KeysLeft += [math]::Max(0, $keys.Count - $script:SearchMostKeys)
-        # All of them are known now, also those that are too many
-        $Control.Known = @($Control.Known) + $keys
-        $keys = @($keys | Select-Object -First $script:SearchMostKeys)
-        $Control.Condition = New-SearchCondition -MeetingKey $keys
-        Invoke-SearchLocked $Control {
-            $Control.Again = $true
-            foreach ($m in $Mailbox) { Add-CalendarCheck -Control $Control -Progress $Progress -Mailbox $m -Key $keys }
+    try {
+        while ($true) {
+            if ($AtOnce -gt 1 -and $Control.Queue.Count -gt 1) { Invoke-Worker -Count ([math]::Min($AtOnce, $Control.Queue.Count)) -Command 'Step-MailboxSearch' -Parameters $with -Init $Init }
+            else { Step-MailboxSearch @with }
+            if ($Control.Stop -or $Control.Lost) { break }
+            $keys = @(Get-InvitationKey -Result @($Progress.Values) | Where-Object { $Control.Known -cnotcontains $_ })
+            if ($keys.Count -eq 0) { break }
+            $Control.Condition = New-SearchCondition -MeetingKey $keys
+            Invoke-SearchLocked $Control {
+                # Whoever has stopped it has told the numbers already
+                if ($Control.Stop) { return }
+                $Control.Again = $true
+                $again = @{}
+                foreach ($address in Reset-CalendarCheck -Control $Control -Progress $Progress -Key $keys) { $again[$address] = $true }
+                foreach ($m in $Mailbox) { if ($again["$($m.Address)"]) { $Control.Rows["$($m.Address)"] = $m; $Control.Queue.Enqueue("$($m.Address)") } }
+                # Known only now: broken off before, they are still open
+                $Control.Known = @($Control.Known) + $keys
+            }
         }
-        if ($Control.Queue.Count -eq 0) { break }
+    } catch {
+        Stop-SearchControl -Control $Control -Progress $Progress
+        throw
     }
     $all = @($Progress.Values)
     # Too few for three in a row
     if (-not $Control.Lost -and @($all | Where-Object { $_.State -eq 'Checked' -or $_.Kind -notin $script:SilentKinds }).Count -eq 0) { $Control.Lost = 'the server did not answer' }
     if ($Control.Lost) {
         foreach ($r in $all) { if ($r.Kind -eq 'Waiting') { $r.Reason = "not read: $($Control.Lost)" } }
+        Stop-SearchControl -Control $Control -Progress $Progress
     }
 }
 
-function Add-CalendarCheck {
-    # A mailbox that was read, but not for the entries of these invitations: once more into the queue
+function Reset-CalendarCheck {
+    # Mailboxes that were read, but not for the entries of these invitations, are not checked yet.
+    # Returns their addresses. The caller holds the lock, and the window may wait for it: no call
+    # for each of thousands
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)]$Mailbox, [Parameter(Mandatory)][string[]]$Key)
-    $r = $Progress["$($Mailbox.Address)"]
-    if ($r.State -ne 'Checked') { return }
-    $own = @(Get-InvitationKey -Result @($r))
-    if (@($Key | Where-Object { $own -cnotcontains $_ }).Count -eq 0) { return }
-    $again = New-MailboxResult -Address $r.Address -Reason 'the calendar was not checked yet for the entry of an invitation that was found'
-    foreach ($list in 'Found', 'NotExact', 'Rows', 'SimilarRows') { $again.$list = $r.$list }
-    $again | Add-Member -NotePropertyMembers @{ NextKind = $r.Kind; NextReason = $r.Reason }
-    Add-SearchCount -Control $Control -Result $r -Sign -1
-    Add-SearchCount -Control $Control -Result $again -Sign 1
-    $Progress["$($Mailbox.Address)"] = $again
-    $Control.Rows["$($Mailbox.Address)"] = $Mailbox
-    $Control.Queue.Enqueue("$($Mailbox.Address)")
+    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][string[]]$Key)
+    $note = 'not all of the mailbox was read'
+    $n = 0
+    foreach ($address in @($Progress.Keys)) {
+        $r = $Progress[$address]
+        if ($r.State -ne 'Checked') { continue }
+        $has = $false
+        foreach ($i in $r.Found) { if ($i.MeetingKey) { $has = $true; break } }
+        if ($has) {
+            $own = @(Get-InvitationKey -Result @($r))
+            if (@($Key | Where-Object { $own -cnotcontains $_ }).Count -eq 0) { continue }
+        }
+        $r.NextKind = $r.Kind
+        $r.NextReason = $r.Reason
+        $r.Kind = 'Waiting'
+        $r.Reason = 'the calendar was not checked yet for the entry of an invitation that was found'
+        $r.State = 'NotChecked'
+        foreach ($list in $r.Rows, $r.SimilarRows) { foreach ($row in $list) { $row.State = if ($row.State) { "$($row.State); $note" } else { $note }; $row.RowLevel = 'Warning' } }
+        $n++
+        $address
+    }
+    $Control.Checked -= $n
+    $Control.Changes++
 }
 
 function Reset-UncheckedMailbox {
     <#
     .SYNOPSIS
         Continue and Retry unchecked: put the mailboxes that are not checked back to waiting, with
-        what was found in them. Returns their rows.
+        what was found in them. Returns their rows: first those that were not tried, or the same
+        three without an answer would end the search each time.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress)
+    $late = New-Object System.Collections.ArrayList
     foreach ($m in $Mailbox) {
         $old = $Progress["$($m.Address)"]
         if ($old.State -eq 'Checked') { continue }
-        $new = New-MailboxResult -Address $old.Address
-        foreach ($list in 'Found', 'NotExact', 'Rows', 'SimilarRows') { $new.$list = $old.$list }
-        $Progress["$($m.Address)"] = $new
-        $m
+        $old.Late = $old.Kind -ne 'Waiting'
+        $old.Kind = 'Waiting'
+        $old.Reason = 'not read yet'
+        if ($old.Late) { $null = $late.Add($m) } else { $m }
     }
+    $late
 }
 
 function Search-OneMailbox {

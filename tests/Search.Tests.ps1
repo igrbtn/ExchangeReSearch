@@ -18,7 +18,7 @@ BeforeAll {
         Mock Add-CellTip {}
         Mock Set-GridTable $script:FillGrid
         Mock Add-ShellTab $script:AddTab
-        Mock Stop-AsyncJob { $script:Stopped += "$($Job.Name)"; $true }
+        Mock Stop-AsyncJob { $script:Stopped += "$($Job.Name)"; if ($Job.Name -like 'Search*') { $script:Closed = @($script:App.Search.Values | Where-Object { $_.Control.Stop }).Count }; $true }
         $script:Stopped = @()
         & "Initialize-${Name}Tab" -XamlRoot 'x'
         $script:Tab = $script:App.Ui[$Name]
@@ -191,6 +191,7 @@ Describe 'A search over all mailboxes' {
         & $script:Has 'm1@x.test'
         & $script:Click 'BtnStop'
         $script:Stopped | Should -Contain 'Search 3 of 3 mailboxes'
+        $script:Closed | Should -Be 1 -Because 'no thread may write while the job is being stopped'
         & $script:State | Should -Be 'Search not finished: 2 mailboxes not checked|Warning|Continue,New search'
         $script:OpLog[-1] | Should -BeLike 'Search|*|STOPPED|*stopped by the operator'
         & $script:Has 'm2@x.test' @(& $script:Item)
@@ -243,6 +244,38 @@ Describe 'A search over all mailboxes' {
         & $script:Go
         & $script:App.Tabs[0].Closing
         $script:OpLog[-1] | Should -BeLike 'Search|*|STOPPED|*the window was closed'
+    }
+
+    It 'an invitation was found and Stop came before the other calendars were read: they are not checked, and Continue reads them for its entry' {
+        & $script:Ready
+        & $script:Go
+        $i = & $script:Item; $i.ItemClass = 'IPM.Schedule.Meeting.Request'; $i.MeetingKey = 'SK=='
+        & $script:Has 'm1@x.test'; & $script:Has 'm2@x.test'; & $script:Has 'm3@x.test' @($i)
+        & $script:Click 'BtnStop'
+        & $script:State | Should -Be 'Search not finished: 2 mailboxes not checked|Warning|Continue,New search'
+        $script:OpLog[-1] | Should -BeLike 'Search|*|STOPPED|*checked 1 of 3, not checked 2*'
+        & $script:Click 'BtnContinue'
+        $p = (& $script:LastJob 'Search').Request.Parameters
+        "$($p.Condition.MeetingKey) $($p.Condition.MessageId) $($p.Control.Known) $($p.Control.Queue.Count)" | Should -Be 'SK== a@x.test SK== 2'
+    }
+
+    It 'the same when the job fails or ends as lost: <How>' -TestCases @(@{ How = 'failed' }, @{ How = 'lost' }) {
+        & $script:Ready
+        & $script:Go
+        $i = & $script:Item; $i.ItemClass = 'IPM.Schedule.Meeting.Request'; $i.MeetingKey = 'SK=='
+        & $script:Has 'm1@x.test'; & $script:Has 'm2@x.test'; & $script:Has 'm3@x.test' @($i)
+        if ($How -eq 'failed') { & $script:Fail 'Search' 'broken' } else { $script:App.Search.Incident.Control.Lost = 'too many'; & $script:Bring 'Search' $null }
+        & $script:State | Should -Be 'Search not finished: 2 mailboxes not checked|Warning|Continue,New search'
+    }
+
+    It 'the log says OK only where the page is not yellow: <Name>' -TestCases @(@{ Name = 'cut'; Want = 'INCOMPLETE' }, @{ Name = 'similar only'; Want = 'INCOMPLETE' }, @{ Name = 'found'; Want = 'OK' }, @{ Name = 'nothing'; Want = 'OK' }) {
+        & $script:Ready 1
+        & $script:Go
+        $i = & $script:Item; $i.Cut = $Name -eq 'cut'
+        & $script:Has 'm1@x.test' @(if ($Name -in 'cut', 'found') { $i }) '' @(if ($Name -eq 'similar only') { & $script:Item 'n' $false })
+        & $script:Bring 'Search' $null
+        $script:OpLog[-1] | Should -BeLike "Search|*|$Want|*$(if ($Name -eq 'cut') { 'MessageId cut 1' })*"
+        ($script:Tab.StateBar.Tag -eq 'Warning') | Should -Be ($Want -ne 'OK')
     }
 
     It 'New search clears the result and leaves what was typed' {
@@ -341,6 +374,109 @@ Describe 'Delivered to' {
         $script:Tab.LblNoDelivered.Text | Should -BeLike 'No delivery is known, and the list is not complete*'
     }
 
+    It 'the deliveries are compared with the mailboxes that were searched, whatever happens to the list: <How>' -TestCases @(@{ How = 'read again' }, @{ How = 'another unit' }, @{ How = 'reconnect' }) {
+        & $script:Ready
+        & $script:Go
+        foreach ($i in 1..3) { & $script:Has "m$i@x.test" }
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @()
+        & $script:Bring 'Tracking' $null
+        & $script:Bring 'Search' $null
+        switch ($How) {
+            'read again' { Update-MailboxList }
+            'another unit' { $script:Tab.TxtUnit.Text = 'x.test/Other'; Update-MailboxList; & $script:Bring 'MailboxList' ([PSCustomObject]@{ Rows = @(); Map = @{}; Warnings = @() }) }
+            'reconnect' { Set-AppDisconnected; Reset-IncidentServer; & $script:Online; Reset-IncidentServer }
+        }
+        Show-IncidentTables
+        "$($script:Tab.GridDelivered.Items[0]['State'])|$($script:Tab.LblDeliveredInfo.Text)" | Should -BeLike 'delivered, but not found in the mailbox|1 delivered, but not found in the mailbox. All 2*'
+        $script:Tab.LblDeliveredInfo.Tag | Should -Be 'Warning'
+    }
+
+    It 'with a subject beside the MessageId, not found may be only that' {
+        & $script:Ready 1
+        $script:Tab.TxtSubject.Text = 'pay'
+        & $script:Go
+        & $script:Has 'm1@x.test'
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @()
+        & $script:Bring 'Tracking' $null
+        & $script:Bring 'Search' $null
+        "$($script:Tab.GridDelivered.Items[0]['State'])|$($script:Tab.LblDeliveredInfo.Text)" | Should -BeLike 'delivered, but not found with all conditions|1 delivered, but not found with all conditions.*'
+    }
+
+    It 'all mailboxes were read, a server did not answer: Ask again asks the servers and no mailbox, and is in the log' {
+        & $script:Ready 1
+        & $script:Go
+        & $script:Has 'm1@x.test'
+        $script:Tab.BtnAskAgain.Visibility | Should -Be 'Collapsed'
+        & $script:Track 'EX1' @(); & $script:Track 'EX2' @() 'no answer'
+        & $script:Bring 'Tracking' $null
+        & $script:Bring 'Search' $null
+        $script:Tab.BtnAskAgain.Visibility | Should -Be 'Visible'
+        & $script:Click 'BtnAskAgain'
+        "$(& $script:JobCount 'Tracking') $(& $script:JobCount 'Search') $($script:Tab.BtnAskAgain.Visibility)" | Should -Be '2 1 Collapsed'
+        $script:OpLog[-1] | Should -Be 'Message tracking|Whole organization, 1 mailbox|STARTED|MessageId a@x.test; all servers again'
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @()
+        & $script:Bring 'Tracking' $null
+        $script:OpLog[-1] | Should -BeLike 'Message tracking|*|OK|All 2 servers have answered*; 1 deliveries'
+        $script:Tab.BtnAskAgain.Visibility | Should -Be 'Collapsed'
+    }
+
+    It 'Ask again without an entry in the log, or without a connection, does nothing: <How>' -TestCases @(@{ How = 'log' }, @{ How = 'connection' }) {
+        & $script:Ready 1
+        & $script:Go
+        & $script:Fail 'Tracking' 'broken'
+        if ($How -eq 'log') { $script:LogFails = 'STARTED' } else { $script:AppState.Connected = $false }
+        & $script:Click 'BtnAskAgain'
+        "$(& $script:JobCount 'Tracking') $($script:Tab.LblHint.Visibility)" | Should -Be '1 Visible'
+    }
+
+    It 'never two trackings at once: a new search stops the former one, Continue leaves it running' {
+        & $script:Ready
+        & $script:Go
+        & $script:Has 'm1@x.test'; & $script:Has 'm2@x.test' @() 'refused'; & $script:Has 'm3@x.test'
+        & $script:Bring 'Search' $null
+        & $script:Click 'BtnContinue'
+        "$(& $script:JobCount 'Tracking') $($script:Stopped.Count)" | Should -Be '1 0'
+        & $script:Has 'm2@x.test'
+        & $script:Bring 'Search' $null
+        $old = $script:App.Incident.Tracking.Control
+        & $script:Go
+        "$(& $script:JobCount 'Tracking') $($script:Stopped -join ',') $($old.Stop)" | Should -Be '2 Message tracking on 2 server(s) True'
+    }
+
+    It 'what tracking has named goes first in Continue too' {
+        & $script:Ready
+        & $script:Go
+        & $script:Track 'EX1' 'm3@x.test'; & $script:Track 'EX2' @()
+        & $script:Bring 'Tracking' $null
+        & $script:Click 'BtnStop'
+        & $script:Click 'BtnContinue'
+        (Get-NextMailbox -Control $script:App.Search.Incident.Control).Address | Should -Be 'm3@x.test'
+    }
+
+    It 'closing: the outcome of the search is in the log although the tracking fails' {
+        & $script:Ready
+        & $script:Go
+        Mock Get-TrackingProblem { throw 'broken' }
+        try { & $script:App.Tabs[0].Closing } catch {}
+        $script:OpLog[-1] | Should -BeLike 'Search|*|STOPPED|*the window was closed'
+    }
+
+    It 'the jobs know their session: a list cut by a lost connection does not pass as whole' {
+        Set-AsyncExchangeModule -Path 'mod1'
+        $ExchangeReSearchLink = @{ Lost = '' }
+        Mock Read-MailboxList { $script:Link = $Link }
+        $r = New-MailboxListRequest -Unit 'u'; $with = $r.Parameters
+        & $r.ScriptBlock @with
+        [object]::ReferenceEquals($script:Link, $ExchangeReSearchLink) | Should -BeTrue
+        Mock Read-TrackingServer { $script:Link = $Link }
+        $script:Link = $null
+        $r = New-TrackingRequest -Control (New-TrackingControl -Server 'EX1') -Ask ([PSCustomObject]@{ With = @{} }); $with = $r.Parameters
+        & $r.ScriptBlock @with
+        [object]::ReferenceEquals($script:Link, $ExchangeReSearchLink) | Should -BeTrue
+        $r.Parameters.Init.Parameters.ExchangeReSearchRemoteModule | Should -Be 'mod1' -Because 'its threads ask Exchange'
+        Set-AsyncExchangeModule -Path $null
+    }
+
     It 'a slow list of deliveries puts off the next drawing too' {
         & $script:Ready
         & $script:Go
@@ -431,6 +567,19 @@ Describe 'Files' {
     }
 }
 
+Describe 'The file of the deliveries' {
+    It 'has the zone in every row and names the servers that are missing' {
+        & $script:Ready
+        & $script:Go
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @() 'no answer'
+        & $script:Bring 'Tracking' $null
+        Mock Export-ShownData { $script:File = $Data }
+        & $script:Click 'BtnExportDelivered'
+        "$($script:File.Count) $($script:File[0].Recipient) $($script:File[1].Server) $($script:File[1].State)" | Should -Be '2 m1@x.test EX2 INCOMPLETE: no answer'
+        $script:File[0].Delivered | Should -Match ' [+-]\d\d:\d\d$'
+    }
+}
+
 Describe 'The tab Mailbox' {
     BeforeAll { $script:Open = { & $script:OpenTab 'Mailbox'; & $script:Online; $script:Tab.TxtMailbox.Text = ' who '; $script:Tab.TxtMessageId.Text = 'a@x.test' } }
 
@@ -478,6 +627,31 @@ Describe 'The tab Mailbox' {
         & $script:Has 'who' @($i) '' @() 'Mailbox'
         & $script:Bring 'OneMailbox' $null
         $script:Tab.StateBar.Tag | Should -Be $(if ($Id) { 'Warning' } else { 'Working' })
+    }
+
+    It 'the first message is chosen, and the choice of the operator stays' {
+        & $script:Open
+        & $script:Click 'BtnSearch'
+        $two = @((& $script:Item 'i1'), (& $script:Item 'i2'))
+        $script:App.Search.Mailbox.Control.MessageRows = @(ConvertTo-MessageRow -Item $two -Condition @{ MessageId = 'a@x.test' })
+        Show-MailboxTab
+        $script:Tab.GridMessages.SelectedItem['RowKey'] | Should -Be 'i1'
+        $script:Tab.GridMessages.SelectedItem = $script:Tab.GridMessages.Items[1]
+        Show-MailboxTab
+        $script:Tab.GridMessages.SelectedItem['RowKey'] | Should -Be 'i2'
+    }
+
+    It 'the window closes, or the connection changes: <How>' -TestCases @(@{ How = 'closed'; Why = 'the window was closed' }, @{ How = 'disconnected'; Why = 'disconnected' }, @{ How = 'another server'; Why = 'the window has connected to EX9' }) {
+        & $script:Open
+        & $script:Click 'BtnSearch'
+        switch ($How) {
+            'closed' { & $script:App.Tabs[0].Closing }
+            'disconnected' { Set-AppDisconnected; & $script:App.Tabs[0].Clear }
+            'another server' { & $script:Online 'EX9'; & $script:App.Tabs[0].Clear }
+        }
+        $script:OpLog[-1] | Should -BeLike "Search|who|STOPPED|*$Why"
+        $script:Stopped.Count | Should -Be 1
+        & $script:State | Should -BeLike $(if ($How -eq 'another server') { 'Not searched yet||' } else { 'Search not finished: 1 mailbox not checked|Warning|*' })
     }
 
     It 'nothing found names the id; Stop is no empty mailbox' {

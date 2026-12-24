@@ -19,6 +19,8 @@ function New-TabSearch {
         Mailbox = @(); Progress = $null; Control = $null
         # For the operator log and for the page; what was typed on the tab Mailbox
         Target = ''; Where = ''; Identity = ''; Doubt = ''
+        # Mailboxes by each of their addresses, as they were when it began
+        Map = @{}
         # Server the window was connected to
         Server = ''
         Interrupted = $false; Reason = ''; Note = ''
@@ -98,9 +100,9 @@ function Start-TabSearch {
         One mailbox by a name; its properties are looked up by the job.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Tab, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][string]$Target, [string]$Where, [string]$Identity, [string]$Doubt)
+    param([Parameter(Mandatory)][string]$Tab, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][string]$Target, [string]$Where, [string]$Identity, [string]$Doubt, [hashtable]$Map = @{})
     $s = New-TabSearch -Tab $Tab
-    $s.Condition = $Condition; $s.Connection = $Connection; $s.Mailbox = $Mailbox; $s.Target = $Target; $s.Where = $Where; $s.Identity = $Identity; $s.Doubt = $Doubt
+    $s.Condition = $Condition; $s.Connection = $Connection; $s.Mailbox = $Mailbox; $s.Target = $Target; $s.Where = $Where; $s.Identity = $Identity; $s.Doubt = $Doubt; $s.Map = $Map
     $s.Server = $script:AppState.Server
     $s.Progress = New-SearchProgress -Mailbox $Mailbox
     Invoke-TabSearch -Search $s -Pending $Mailbox
@@ -117,7 +119,7 @@ function Resume-TabSearch {
     $s.Connection = $connection
     # Invitations that were found are looked for in the rest from the start
     $s.Condition = $old.Condition.Clone()
-    $s.Condition.MeetingKey = @($old.Control.Known | Select-Object -First $script:SearchMostKeys)
+    $s.Condition.MeetingKey = @($old.Control.Known)
     $pending = @(foreach ($m in $old.Mailbox) { if ($old.Progress["$($m.Address)"].State -ne 'Checked') { $m } })
     if ($pending.Count -eq 0) { return $false }
     Invoke-TabSearch -Search $s -Pending $pending -Again
@@ -134,7 +136,7 @@ function Invoke-TabSearch {
     try { Write-ShellLog -Action 'Search' -Target $s.Target -Result STARTED -Details $details }
     catch { Show-SearchHint -Tab $tab -Text "Not searched. $_"; return $false }
     try {
-        if ($Again) { $null = Reset-UncheckedMailbox -Mailbox $Pending -Progress $s.Progress }
+        if ($Again) { $Pending = @(Reset-UncheckedMailbox -Mailbox $Pending -Progress $s.Progress) }
         $s.Control = New-SearchControl -Mailbox $Pending -Progress $s.Progress -MeetingKey $s.Condition.MeetingKey
         $s.Control.Asked = $s.Condition
         # What was found before stays on the page until there is something new
@@ -186,15 +188,16 @@ function Complete-TabSearch {
     if ($s.Phase -ne 'Running') { return }
     $s.Phase = 'Ended'
     $s.Job = $null
+    Stop-SearchControl -Control $s.Control -Progress $s.Progress
     if ($Failure) { $s.Interrupted = $true; $Reason = $Failure }
     elseif ($s.Control.Lost) { $s.Interrupted = $true; $Reason = $s.Control.Lost }
     $left = @($s.Mailbox).Count - $s.Control.Checked
     if ($left -eq 0 -and -not $Failure) { $Reason = '' }
     $s.Reason = $Reason
     $view = Get-TabSearchView -Search $s
-    $result = if ($Failure) { 'FAILED' } elseif ($left -gt 0 -and $s.Interrupted) { 'STOPPED' } elseif ($left -gt 0 -or $s.Doubt) { 'INCOMPLETE' } else { 'OK' }
+    $result = if ($Failure) { 'FAILED' } elseif ($left -gt 0 -and $s.Interrupted) { 'STOPPED' } elseif ($view.Level -eq 'Warning') { 'INCOMPLETE' } else { 'OK' }
     $c = $s.Control
-    $details = "$($view.Text); found $($c.Messages); checked $($c.Checked) of $(@($s.Mailbox).Count), not checked $left; similar $($c.Similar)$(if ($Reason) { "; $Reason" })"
+    $details = "$($view.Text); found $($c.Messages); checked $($c.Checked) of $(@($s.Mailbox).Count), not checked $left; similar $($c.Similar)$(if ($c.Cut) { "; MessageId cut $($c.Cut)" })$(if ($Reason) { "; $Reason" })"
     try { Write-ShellLog -Action 'Search' -Target $s.Target -Result $result -Details $details }
     catch { $s.Note = "The outcome of this search is not in the operator log. $_" }
     # Who was asked: the address of EWS stands for all servers behind it

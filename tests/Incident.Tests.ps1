@@ -37,7 +37,7 @@ Describe 'The state of a search' {
     }
 
     It 'the lines below name the id that was searched for, and all that the state leaves out' {
-        $c = @{ Checked = 1; Messages = 2; With = 1; Similar = 3; SimilarWith = 1; Recoverable = 1; Cut = 1; KeysLeft = 0; Again = $false }
+        $c = @{ Checked = 1; Messages = 2; With = 1; Similar = 3; SimilarWith = 1; Recoverable = 1; Cut = 1; Again = $false }
         $text = Get-SearchDetail -View ([PSCustomObject]@{ State = 'Search stopped' }) -Condition (New-SearchCondition -MessageId ' <a@x.test>') -Count $c -Where '5 mailboxes.' -Reason 'why so'
         $text | Should -Be "Searched for: MessageId a@x.test. 5 mailboxes.`nWhy: why so`nFound so far: 2 messages in 1 mailbox; in Recoverable Items: 1 message; 1 message not proven: the server shows only the beginning of the MessageId; 3 messages with a similar MessageId, listed apart"
     }
@@ -47,6 +47,16 @@ Describe 'The state of a search' {
         Get-SearchDetail -View ([PSCustomObject]@{ State = 'Found' }) -Condition (New-SearchCondition -Subject 's') -Count $c -Where 'w' | Should -BeLike "*`n1 message with a MessageId of which the server shows only the beginning"
         (ConvertTo-MessageRow -Item @(& $script:Item @{ Cut = $true }) -Condition @{}).Match | Should -Be 'MessageId cut'
         (ConvertTo-MessageRow -Item @(& $script:Item) -Condition @{}).Match | Should -Be ''
+    }
+
+    It 'the zone is in a file in every row, on the page once' {
+        $i = & $script:Item
+        $zone = $i.Received.ToLocalTime().ToString('zzz')
+        $p = @{ 'a@x.test' = (& $script:Result 'a@x.test' 'Checked' @($i)) }
+        $plain = $i.Received.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')
+        "$((ConvertTo-MessageRow -Item @($i) -Condition @{}).Received)|$((New-DeliveryRow -Recipient 'a' -Time $i.Received).Delivered)" | Should -Be "$plain|$plain"
+        @(ConvertTo-SearchExport -Progress $p -Condition $script:ById -Show Found)[0].Received | Should -BeLike "* $zone"
+        Get-ZoneText | Should -Be "Times: $([System.TimeZoneInfo]::Local.DisplayName)"
     }
 
     It 'conditions in words, the times with their zone' {
@@ -79,8 +89,8 @@ Describe 'Rows of the tables' {
     }
 
     It 'each choice of the table and of the file; <Show>: <Want>' -TestCases @(
-        @{ Show = 'Found'; Want = 'a exact'; File = 'a exact yes' }, @{ Show = 'NotChecked'; Want = 'c not checked: gone'; File = 'c  no' }
-        @{ Show = 'Similar'; Want = 'b another MessageId'; File = 'b another MessageId yes' }
+        @{ Show = 'Found'; Want = 'a exact'; File = 'a exact yes,c  no' }, @{ Show = 'NotChecked'; Want = 'c not checked: gone'; File = 'c  no' }
+        @{ Show = 'Similar'; Want = 'b another MessageId'; File = 'b another MessageId yes,c  no' }
         @{ Show = 'All'; Want = 'a exact,b another MessageId,c not checked: gone,d checked, not found'; File = 'a exact yes,b another MessageId yes,c  no,d  yes' }
     ) {
         $p = [hashtable]::Synchronized(@{ a = (& $script:Result 'a' 'Checked' @(& $script:Item)); b = (& $script:Result 'b' 'Checked' @() @(& $script:Item @{ Exact = $false })); c = (& $script:Result 'c' 'NotChecked' @() @() 'gone'); d = (& $script:Result 'd') })
@@ -192,6 +202,34 @@ Describe 'Message tracking' {
         # After a stop its turn does not come any more, but nothing was tried either
         if ($Name -eq 'waiting') { (Set-DeliveryState -Row $row -Map $map -Progress $p).Rows[0].State | Should -Be 'the mailbox was not searched' }
         if ($Name -eq 'found') { $row.MessageId = '<other@x.test>'; (Set-DeliveryState -Row $row -Map $map -Progress $p).Missing | Should -Be 1 }
+    }
+
+    It 'a delivery whose message is there, but <Name>' -TestCases @(
+        @{ Name = 'only in Recoverable Items'; Items = @(@{ InRecoverable = $true }); Want = 'found only in Recoverable Items|Warning|0' }
+        @{ Name = 'with a cut MessageId'; Items = @(@{ Cut = $true }, @{ InRecoverable = $true }); Want = 'found, not proven: MessageId cut|Warning|0' }
+        @{ Name = 'also in a folder'; Items = @(@{ InRecoverable = $true }, @{}); Want = 'found||0' }
+    ) {
+        $p = @{ 'a@x.test' = (& $script:Result 'a@x.test' 'Checked' @(foreach ($i in $Items) { & $script:Item $i })) }
+        foreach ($byId in $true, $false) {
+            $r = Set-DeliveryState -Row (New-DeliveryRow -Recipient 'a@x.test' -Time ([datetime]'2026-12-24') -MessageId '<a@x.test>') -Map @{ 'a@x.test' = 'a@x.test' } -Progress $p -ById:$byId
+            "$($r.Rows[0].State)|$($r.Rows[0].RowLevel)|$($r.Missing)" | Should -Be $Want
+        }
+    }
+
+    It 'not found means only the message when nothing but its MessageId was asked for' {
+        $day = [datetime]'2026-12-01'
+        @(@{ MessageId = 'a@x.test' }, @{ MessageId = 'a@x.test'; Subject = 's' }, @{ MessageId = 'a@x.test'; Sender = 's' }, @{ MessageId = 'a@x.test'; ReceivedFrom = $day }, @{ MessageId = 'a@x.test'; ReceivedBefore = $day } | ForEach-Object { $with = $_; (Get-MissingText (New-SearchCondition @with)) -replace '.*not found ' }) -join ',' | Should -Be 'in the mailbox,with all conditions,with all conditions,with all conditions,with all conditions'
+    }
+
+    It 'the servers can be read while a thread writes' {
+        $c = New-TrackingControl -Server @(1..40 | ForEach-Object { "EX$_" })
+        $ps = [powershell]::Create()
+        $end = New-Object System.Threading.ManualResetEvent $false
+        $null = $ps.AddScript('param($c, $e) $r = [PSCustomObject]@{ Server = "x"; State = "Read"; Error = ""; Limit = $false; Rows = @() }; $i = 0; while (-not $e.WaitOne(0)) { foreach ($n in 1..200) { $i++; [System.Threading.Monitor]::Enter($c.SyncRoot); try { $c.Servers["EX$(1 + $i % 40)"] = $r } finally { [System.Threading.Monitor]::Exit($c.SyncRoot) } } }').AddArgument($c).AddArgument($end)
+        $h = $ps.BeginInvoke()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try { while ($sw.Elapsed.TotalSeconds -lt 3) { $null = Merge-TrackingRow -Control $c; $null = @(Get-TrackingProblem -Control $c); $null = Get-TrackingView -Phase Ended -Control $c -Ask $script:Ask } }
+        finally { $null = $end.Set(); $null = $ps.EndInvoke($h); $ps.Dispose() }
     }
 
     It 'thousands of deliveries: no call for each of them, the missing one first' {

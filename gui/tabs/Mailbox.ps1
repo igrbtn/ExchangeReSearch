@@ -21,6 +21,7 @@ function Initialize-MailboxTab {
     $ui.BtnNew.Add_Click({ Clear-TabSearch -Tab 'Mailbox'; Show-MailboxTab })
     $ui.BtnExport.Add_Click({ Export-MailboxTab })
     Add-ProblemMark -Button $ui.MarkMessages -Tab 'Mailbox' -Table 'Mailboxes'
+    $ui.LblZone.Text = Get-ZoneText
     Show-MailboxTab
     Add-ShellTab -Title 'Mailbox' -Root $root -Actions @{
         Clear   = { Set-TabSearchServer -Tab 'Mailbox'; Show-MailboxTab }
@@ -71,6 +72,8 @@ function Show-MailboxTab {
     $rows = @(if ($c) { $c.MessageRows | Where-Object { $_ } })
     $other = @(if ($c) { $c.OtherRows | Where-Object { $_ } })
     Set-GridTable -Grid $ui.GridMessages -Table (ConvertTo-DataTable $rows)
+    # The panel beside the table shows the chosen one
+    if ($rows.Count -and -not $ui.GridMessages.SelectedItem) { $ui.GridMessages.SelectedItem = $ui.GridMessages.Items[0] }
     Set-GridTable -Grid $ui.GridSimilar -Table (ConvertTo-DataTable $other)
     $title = { param($Text, $Shown, $Total) "$Text$(if ($c) { if ($Shown -lt $Total) { " ($Shown of $Total, the exported file has all)" } else { " ($Total)" } })" }
     $ui.LblMessages.Text = & $title 'Messages' $rows.Count $(if ($c) { $c.Messages } else { 0 })
