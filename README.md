@@ -2,7 +2,7 @@
 
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
-**Version 2 is in work. This is 2.0.0-alpha4: it finds messages and shows to whom they were delivered. It does not copy, move or delete anything yet.** Everything that is not there yet is switched off in the window and says so.
+**Version 2 is in work. This is 2.0.0-alpha4: it finds messages, shows to whom they were delivered and writes down what would be deleted. It does not copy, move or delete anything yet.** Everything that is not there yet is switched off in the window and says so.
 
 > [!CAUTION]
 > **v1.4.0: do not press WhatIf in the Org-Wide Delete confirmation dialog, nor in the Show Script window it opens. It does not simulate, it runs the real deletion.**
@@ -20,7 +20,7 @@ A tool for the case "a phishing message has reached many mailboxes": find it in 
 
 | Tab | Now |
 |-----|-----|
-| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. The steps after that are switched off |
+| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted. Shows the incidents that are not finished. The steps after that are switched off |
 | Mailbox | Finds messages in one mailbox and lists them with folder, time, sender, subject, size and attachments; the archive and Recoverable Items are named |
 | Export, Cleanup, eDiscovery | The page of the later version, switched off |
 | Audit | Shows the operator log, with the entries of 1.4.0; filters, details, export to CSV |
@@ -32,18 +32,30 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Operator log**: a CSV file with time, domain, operator, computer, action, target, result and details. Connecting, saving settings and every search are logged. If the entry cannot be written, the action is refused and the reason is shown.
 - **EWS address**: found after Connect, first on the connected server, then under the names the directory gives. Another one can be typed. The logon goes only to that address, a redirect is not followed.
 - **Certificate**: one that Windows does not trust is refused, with the reason. **Trust this certificate** accepts exactly this certificate for exactly this server; it is written to the operator log and can be taken back. There is no switch that turns the check off.
-- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder` and `FindItem` and refuses every other operation. **Check rights** opens the quarantine mailbox as a trial.
+- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder`, `FindItem` and `GetItem` and refuses every other operation. `GetItem` asks for one thing, the whole MessageId where the search got only its beginning; the client refuses it for a body or anything else. **Check rights** opens the quarantine mailbox as a trial.
 
 ## How it searches
 
-- **What for**: a MessageId, or a sender and a subject (a part of each is enough), with a range of dates if wanted. Dates alone are refused, and so is text pasted around a MessageId. **Find similar** enters sender and subject of a message that was found: a message forwarded or redirected by a rule has another MessageId.
+- **What for**: a MessageId, or a sender and a subject (a part of each is enough), with a range of dates if wanted. Dates alone are refused, and so is text pasted around a MessageId. **Find similar** enters sender and subject of a message that was found: a message forwarded or redirected by a rule has another MessageId and is not found by the old one. The page says so beside the result.
 - **Where**: before the search the page says how many mailboxes it covers, which server listed them and when. When that list was not read to its end, there is no search.
 - **A mailbox counts as checked** only when two readings in a row have given the same folders and messages, with the archive and Recoverable Items: a message can move while it is read. All others are counted as "could not be checked", with the reason. "Not found" without this addition means that every mailbox of the list was read.
-- **Exact or not**: a message whose MessageId only contains the one searched for is listed apart. Exchange shows only the first 255 characters of a MessageId; such a message is marked "not proven".
+- **Exact or not**: a message whose MessageId only contains the one searched for is listed apart. Exchange shows only the first 255 characters of a MessageId; such a message is marked "not proven" until a plan is made: then its whole MessageId is read and compared.
 - **Stop** works at any time. **Continue** and **Retry unchecked** read only the mailboxes that are not checked. A lost connection ends as a stopped search, never as "not found". Continue takes the mailboxes first that were not tried yet, then those tried least often.
 - **Delivered to** comes from message tracking on every Exchange server. A server that does not answer is named and the list is marked INCOMPLETE. The search does not depend on it; it shows who got the message and does not have it any more. **Ask again** asks the servers without reading the mailboxes; what a server has told before stays until it answers again. With a sender, a subject or dates beside the MessageId the text is "not found with all conditions": tracking compares them in its own way.
 - **Files**: also those of "With the message" have the mailboxes that were not read, with the reason. Times on the page are in the zone of this computer, named once beside the fields; in a file each time has its offset.
 - Every search is in the operator log with its conditions, the number of mailboxes and the outcome (OK, INCOMPLETE, STOPPED or FAILED). Without the first entry it does not start. OK stands only where the page is not yellow.
+
+## The plan
+
+**Make plan** writes down what would be deleted: every message with its mailbox and folder, and of each mailbox its type, archive and hold. Nothing is deleted.
+
+- Only exact messages come in. One that is only similar, or without an id, refuses the whole plan. Messages in Recoverable Items are counted and not in it. A message whose whole MessageId could not be read is held back, with the number.
+- What Exchange did not tell of a mailbox is "not known", never "no". Holds of the whole organization are always "not known": the role of the operators does not show them.
+- The page is yellow when mailboxes could not be checked or messages are held back.
+- A plan never changes. Other ticks make a new plan with the next number, the old file stays.
+- It is valid for 15 minutes (Settings). It is out of date earlier when the server, the EWS address, the operator, the computer or the conditions are others, when the computer or its clock was set anew, or when the file was changed. Then only **Search again** goes on.
+- The SHA-256 of the file finds damage and an edited file. **It is not a signature**: someone who can write in the folder can also calculate a new one.
+- **Not finished** lists the searches of earlier runs that were stopped or did not read every mailbox, their plans, and damaged incidents. Opening one asks no server. **Take off the list** deletes no file. An incident that is open in one window cannot be opened in a second one.
 
 ## Requirements
 
@@ -88,6 +100,14 @@ All in `%APPDATA%\EXRESearcher`:
 | `settings.json.bad` | Copy of a settings file that could not be read |
 | `operator-log-2.csv` | The operator log of version 2 |
 | `operator-log.csv`, `search-audit.csv` | Logs of 1.4.0, only read |
+| `incidents\INC-<year>-<number>\` | One folder for each search on the tab Incident |
+
+**A folder of an incident holds personal data**: the addresses of all mailboxes that were searched, and sender, subject, time, folder and MessageId of every message that was found. No text of a message and no attachment.
+
+- `journal.jsonl` is what was done, one line for each step. `scope-*.jsonl` are the mailboxes, `search-*.jsonl` the results, `plan-*.jsonl` the plans, `incident.lock` marks an open incident.
+- The rights are set when the folder is made: the operator, SYSTEM and the administrators of the computer. If somebody else has a right to it, the page names them.
+- The program never deletes such a folder. To remove one, close the program and delete the folder `INC-...`; to remove all, delete `incidents`. The operator log stays. An exported list lies where you saved it.
+- A damaged file is named. Such an incident stays in the list, can be looked at, and nothing is added to it.
 
 ## Tests
 

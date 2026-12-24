@@ -374,6 +374,7 @@ Describe 'What the folders tell after a restart' {
         @{ Name = 'computer'; With = @{ computer = 'OTHER' }; Do = {}; Say = 'The plan is out of date: it was made on the computer OTHER*' }
         @{ Name = 'written down'; With = @{}; Do = { $null = Add-IncidentEntry -Incident $script:Inc -Type EXPIRED -With @{ plan = 1; reason = 'the window was connected to EX2' } }; Say = 'The plan is out of date: the window was connected to EX2. Search again||Warning' }
         @{ Name = 'file'; With = @{}; Do = { [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'plan-001.jsonl'), ' ') }; Say = 'The plan is out of date: plan-001.jsonl was changed or damaged*' }
+        @{ Name = 'a later version has begun to delete'; With = @{}; Do = { $null = Add-IncidentEntry -Incident $script:Inc -Type INTENT -With @{ action = 'Delete'; plan = 1; run = 1; batch = 1; items = @(1) } }; Say = 'The plan is out of date: line * of the journal is an action this version does not know: Delete*' }
         @{ Name = 'file gone'; With = @{}; Do = { [System.IO.File]::Delete((Join-Path $script:Inc.Path 'plan-001.jsonl')) }; Say = 'The plan is out of date: plan-001.jsonl cannot be read*' }
     ) {
         & $script:End (& $script:Begin) $false

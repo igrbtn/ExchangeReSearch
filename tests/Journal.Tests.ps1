@@ -48,12 +48,13 @@ Describe 'The journal' {
         @{ Name = 'an empty line'; Do = { param($i) & $script:Append $i "`n" }; Say = 'line 3 of the journal is damaged'; Left = 2 }
         @{ Name = 'an entry is missing'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":5,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = 'in line 3 of the journal the entry 3 should be and 5 is'; Left = 3 }
         @{ Name = 'an unknown kind'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CONFIRMED`"}`n" }; Say = '*does not know: CONFIRMED'; Left = 2 }
+        @{ Name = 'an unknown action'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"INTENT`",`"action`":`"Delete`"}`n" }; Say = '*an action this version does not know: Delete'; Left = 3 }
         @{ Name = 'a newer version'; Do = { param($i) & $script:Append $i "{`"v`":2,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = '*newer version of the program (format 2, this version knows 1)'; Left = 2 }
         @{ Name = 'an empty file'; Do = { param($i) [System.IO.File]::WriteAllText((Join-Path $i.Path 'journal.jsonl'), '') }; Say = 'the journal has no beginning'; Left = 0 }
         @{ Name = 'no file'; Do = { param($i) [System.IO.File]::Delete((Join-Path $i.Path 'journal.jsonl')) }; Say = 'the journal cannot be read*'; Left = 0 }
     ) {
         $i = & $script:Fresh
-        $null = Add-IncidentEntry -Incident $i -Type INTENT
+        $null = Add-IncidentEntry -Incident $i -Type INTENT -With @{ action = 'Search' }
         Close-Incident -Incident $i
         & $Do $i
         $j = Read-IncidentJournal -Path $i.Path

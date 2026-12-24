@@ -14,6 +14,8 @@
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
 $script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED'
+# Of INTENT and RESULT. What a later version has begun must not look like nothing to do
+$script:IncidentActions = 'Search', 'Plan'
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
 
 function Get-IncidentRoot {
@@ -214,6 +216,7 @@ function Read-IncidentJournal {
         if ($e.v -isnot [ValueType] -or $e.v -gt $script:IncidentFormat) { $wrong = @("it was written by a newer version of the program (format $($e.v), this version knows $script:IncidentFormat)"); break }
         if ($line -eq $parts.Count) { $wrong += "line $line of the journal has no end" }
         if ($script:IncidentTypes -cnotcontains $e.type) { $wrong += "line $line of the journal is of a kind this version does not know: $($e.type)"; continue }
+        if ($e.type -cin 'INTENT', 'RESULT' -and $script:IncidentActions -cnotcontains $e.action) { $wrong += "line $line of the journal is an action this version does not know: $($e.action)" }
         if ($e.n -ne $r.Next) { $wrong += "in line $line of the journal the entry $($r.Next) should be and $($e.n) is" }
         $r.Next = [int]$e.n + 1
         $e | Add-Member -NotePropertyName Time -NotePropertyValue (ConvertTo-UtcTime $e.at)
