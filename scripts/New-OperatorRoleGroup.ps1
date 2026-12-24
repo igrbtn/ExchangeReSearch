@@ -4,17 +4,22 @@
     Create the role group of the operators of ExchangeReSearch. Without -Apply it only shows
     what it would do.
 .DESCRIPTION
-    The group gets two roles, ApplicationImpersonation and View-Only Recipients, and a
-    management scope: the mailboxes the operators may open.
+    The group gets three roles, ApplicationImpersonation, View-Only Recipients and
+    View-Only Configuration, and a management scope: the mailboxes the operators may open.
 
     READ THIS FIRST. ApplicationImpersonation lets every member open the full content of
     every mailbox in the scope and change it, not only with ExchangeReSearch but with any
     program that speaks EWS, and the owner of the mailbox does not notice. Keep the scope
     and the list of members as small as the work allows. View-Only Recipients reads the
-    properties of all mailboxes of the organization; the scope does not limit that.
+    properties of all mailboxes of the organization, View-Only Configuration the settings of
+    Exchange in the whole organization, with the list of servers; the scope limits neither.
+    Its name says more than is true: Exchange also puts Retry-Queue, Resume-Queue and
+    Set-ServerMonitor into it.
 
-    Nothing that exists is changed. A group or a scope of this name that is different is
-    reported and the script stops. A second run with the same values changes nothing.
+    A group of an earlier version has no View-Only Configuration. The script names it, and
+    with -Apply adds this one role. Nothing else that exists is changed: a group or a scope
+    of this name that is different is reported and the script stops. A second run with the
+    same values changes nothing.
 
     Run it with an account that may manage roles (Organization Management), in the Exchange
     Management Shell or with -Server from any computer of the domain.
@@ -54,8 +59,10 @@ param(
 $ErrorActionPreference = 'Stop'
 # The commands of a remote session do not see the preference above: each is told
 $stop = @{ ErrorAction = 'Stop' }
-$roles = @('ApplicationImpersonation', 'View-Only Recipients')
-$commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
+$roles = @('ApplicationImpersonation', 'View-Only Recipients', 'View-Only Configuration')
+# The only one that is added to a group that exists: the first version did not have it
+$laterRole = 'View-Only Configuration'
+$commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'New-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
 $Member = @($Member | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 function Get-FilterText {
@@ -80,6 +87,8 @@ try {
 
     'WARNING. The role ApplicationImpersonation opens the FULL CONTENT of EVERY mailbox in the scope to every member of this group,'
     'for reading and for changing, also with other programs than ExchangeReSearch, and the owner of the mailbox does not notice.'
+    'View-Only Recipients reads the properties of all mailboxes and View-Only Configuration the settings of Exchange, both in the whole'
+    'organization: the scope does not limit them. The second one also contains Retry-Queue, Resume-Queue and Set-ServerMonitor.'
     ''
 
     # --- What is wanted ---
@@ -117,11 +126,13 @@ try {
     }
     $group = @(Get-RoleGroup @stop | Where-Object { "$($_.Name)" -eq $GroupName })[0]
     $newMember = @()
+    $add = $false
     if ($group) {
         $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName @stop | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
         $names = @($given | ForEach-Object { "$($_.Role)" } | Select-Object -Unique)
         foreach ($r in $names) { if ($r -notin $roles) { $different += "group '$GroupName' also has the role '$r'" } }
-        foreach ($r in $roles) { if ($r -notin $names) { $different += "group '$GroupName' does not have the role '$r'" } }
+        $add = $laterRole -notin $names
+        foreach ($r in $roles) { if ($r -notin $names -and $r -ne $laterRole) { $different += "group '$GroupName' does not have the role '$r'" } }
         foreach ($a in $given) {
             $has = if ("$($a.CustomRecipientWriteScope)") { "scope '$($a.CustomRecipientWriteScope)'" }
                 elseif ("$($a.RecipientOrganizationalUnitScope)") { "the OU '$($a.RecipientOrganizationalUnitScope)'" }
@@ -138,16 +149,22 @@ try {
     if ($different) {
         'What exists is different:'
         foreach ($d in $different) { "- $d" }
+        if ($add) { "- group '$GroupName' does not have the role '$laterRole'" }
         throw 'Nothing was changed. Correct it by hand, or use another -GroupName and -ScopeName.'
     }
 
     # --- Do it ---
     if ($group) {
         if ($newMember) { "Not in the group: $($newMember -join ', '). This script does not change the members of an existing group. Use: Add-RoleGroupMember '$GroupName' -Member <account>" }
-        'The group exists with these roles and this scope. Nothing was changed.'
+        if (-not $add) { 'The group exists with these roles and this scope. Nothing was changed.'; return }
+        "The group exists with this scope, but does not have the role '$laterRole'."
+        if (-not $Apply) { "Nothing was changed. Run it again with -Apply to add this role; the other roles and the scope stay as they are."; return }
+        $null = New-ManagementRoleAssignment -Role $laterRole -SecurityGroup $GroupName @stop
+        "Added: role '$laterRole'. The other roles, the scope and the members stay as they were."
+        'The role works in new sessions; Exchange can take some minutes to notice it.'
         return
     }
-    $steps = @(if (-not $WholeOrganization -and -not $scope) { "create the management scope '$ScopeName'" }; "create the role group '$GroupName' with the two roles$(if ($Member) { " and $($Member.Count) member(s)" })")
+    $steps = @(if (-not $WholeOrganization -and -not $scope) { "create the management scope '$ScopeName'" }; "create the role group '$GroupName' with the three roles$(if ($Member) { " and $($Member.Count) member(s)" })")
     if (-not $Apply) {
         'It would:'
         foreach ($s in $steps) { "- $s" }

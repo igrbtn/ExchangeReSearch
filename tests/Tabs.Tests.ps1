@@ -514,6 +514,7 @@ Describe 'Check rights in Settings' {
     BeforeEach {
         & $script:OpenTab 'Settings'
         $script:Rights = { "$($script:Tab.LblRights.Tag)|$($script:Tab.LblRights.Text)|$($script:Tab.BtnRights.Content)" -replace '\d\d:\d\d:\d\d', 'T' }
+        $script:RightLines = { @(foreach ($i in 1..4) { $l = $script:Tab["LblRight$i"]; if ("$($l.Visibility)" -eq 'Visible') { "$($l.Tag)|$($l.Text)" } }) -join '; ' }
     }
 
     It 'asks with the address that works and shows a line for each right' {
@@ -527,9 +528,11 @@ Describe 'Check rights in Settings' {
         $p = (& $script:LastJob 'Rights').Request.Parameters
         "$($p.Connected) $($p.Quarantine) $($p.EwsAddress)" | Should -Be 'True q@x.test https://ex1/EWS/Exchange.asmx'
         & $script:Bring 'Rights' @((New-RightRow 'A' Ok 'x'), (New-RightRow 'B' Missing "y`nz"))
-        & $script:Rights | Should -Be "Error|Checked at T`nOK - A: x`nMISSING - B: y z|Check rights"
+        & $script:Rights | Should -Be '|Checked at T|Check rights'
+        & $script:RightLines | Should -Be 'Ok|OK - A: x; Error|MISSING - B: y z'
         & $script:Click 'BtnDisconnect'
         & $script:Rights | Should -Be '|Rights: not checked yet. Disconnected|Check rights'
+        & $script:RightLines | Should -Be ''
     }
 
     It 'can be stopped, and a failure is no result' {

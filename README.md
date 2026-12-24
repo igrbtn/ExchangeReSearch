@@ -36,11 +36,11 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 
 - Windows with a desktop, Windows PowerShell 5.1 (WPF does not work on Server Core)
 - Exchange Server 2019 or SE, reachable over HTTP from this computer, in the same Active Directory forest or a trusted one
-- An account with the roles `ApplicationImpersonation` and `View-Only Recipients`, see below. The list of Exchange servers needs `Get-ExchangeServer`, which neither of them has (`View-Only Configuration` does); without it the program works and says that the list was not read
+- An account with the roles `ApplicationImpersonation`, `View-Only Recipients` and `View-Only Configuration`, see below. The last one is for the list of Exchange servers; without it the program works and says that the list was not read
 
 ## Rights of the operators
 
-`scripts/New-OperatorRoleGroup.ps1` creates the role group **ExchangeReSearch Operators** with the two roles and a management scope that you choose. Run it as an administrator of Exchange. Without `-Apply` it only shows what it would do:
+`scripts/New-OperatorRoleGroup.ps1` creates the role group **ExchangeReSearch Operators** with the three roles and a management scope that you choose. Run it as an administrator of Exchange. Without `-Apply` it only shows what it would do:
 
 ```powershell
 .\scripts\New-OperatorRoleGroup.ps1 -Server ex01.contoso.com -OrganizationalUnit contoso.com/Staff -QuarantineMailbox quarantine@contoso.com -Member CONTOSO\anna
@@ -50,7 +50,8 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 > `ApplicationImpersonation` opens the **full content of every mailbox in the scope** to every member of the group, for reading and for changing, with any program that speaks EWS and not only with this one. Keep the scope and the group small.
 
 - The scope is `-OrganizationalUnit`, `-RecipientFilter`, both, or `-WholeOrganization`, which has to be said. The quarantine mailbox must be in it.
-- A second run changes nothing. A group or a scope of the same name that is different is reported and left alone.
+- The scope limits only `ApplicationImpersonation`. `View-Only Recipients` reads the properties of all mailboxes and `View-Only Configuration` the settings of Exchange in the whole organization. Exchange also puts `Retry-Queue`, `Resume-Queue` and `Set-ServerMonitor` into the last one.
+- A second run changes nothing. A group or a scope of the same name that is different is reported and left alone. Only a group that lacks nothing but `View-Only Configuration`, as an earlier version created it, gets this role, and only with `-Apply`.
 - To check the result, start the program as an operator, connect, enter the quarantine mailbox in Settings and press **Check rights**. Each missing right is named with what does not work without it.
 
 ## Start

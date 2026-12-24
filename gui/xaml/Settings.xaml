@@ -102,7 +102,13 @@
         <Border Style="{DynamicResource Panel}" Padding="10,2">
           <DockPanel>
             <Button x:Name="BtnRights" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Check rights" Margin="0,3,0,3" Style="{DynamicResource Btn}"/>
-            <TextBlock x:Name="LblRights" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Margin="0,6,12,6"/>
+            <StackPanel Margin="0,6,12,6">
+              <TextBlock x:Name="LblRights" TextWrapping="Wrap" Style="{DynamicResource LevelText}"/>
+              <TextBlock x:Name="LblRight1" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight2" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight3" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight4" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+            </StackPanel>
           </DockPanel>
         </Border>
         <TextBlock x:Name="LblOldValues" Style="{DynamicResource PlainText}" Margin="0,8,0,0"/>

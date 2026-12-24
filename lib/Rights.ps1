@@ -63,14 +63,13 @@ function Get-OperatorRight {
 }
 
 function Get-RightsView {
-    # Text and Level for the window: one line per right
+    # For the window: a heading and one line per right, each with the Level of its own state
     [CmdletBinding()]
     param([Parameter(Mandatory)][array]$Row, [datetime]$At = (Get-Date))
     $words = @{ Ok = 'OK'; Missing = 'MISSING'; Unknown = 'NOT CHECKED' }
-    $lines = foreach ($r in $Row) { "$($words[$r.State]) - $($r.Name): $(("$($r.Text)" -replace '\s*[\r\n]+\s*', ' ').Trim())" }
-    $states = @($Row | ForEach-Object { $_.State })
+    $levels = @{ Ok = 'Ok'; Missing = 'Error'; Unknown = 'Warning' }
     [PSCustomObject]@{
-        Text  = (@("Checked at $($At.ToString('HH:mm:ss'))") + @($lines)) -join "`n"
-        Level = if ($states -contains 'Missing') { 'Error' } elseif ($states -contains 'Unknown') { 'Warning' } else { 'Ok' }
+        Text = "Checked at $($At.ToString('HH:mm:ss'))"
+        Line = @(foreach ($r in $Row) { [PSCustomObject]@{ Text = "$($words[$r.State]) - $($r.Name): $(("$($r.Text)" -replace '\s*[\r\n]+\s*', ' ').Trim())"; Level = $levels[$r.State] } })
     }
 }

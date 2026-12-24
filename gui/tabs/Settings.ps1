@@ -234,10 +234,18 @@ function Set-CertificateTrust {
 
 function Show-RightsState {
     [CmdletBinding()]
-    param([string]$Text, [string]$Level = '')
+    param([string]$Text, [string]$Level = '', [array]$Line = @())
     $ui = $script:App.Ui.Settings
     $ui.LblRights.Text = $Text
     $ui.LblRights.Tag = $Level
+    # Get-OperatorRight always gives four rows
+    $i = 0
+    foreach ($label in $ui.LblRight1, $ui.LblRight2, $ui.LblRight3, $ui.LblRight4) {
+        $label.Text = if ($i -lt $Line.Count) { $Line[$i].Text } else { '' }
+        $label.Tag = if ($i -lt $Line.Count) { $Line[$i].Level } else { '' }
+        $label.Visibility = if ($i -lt $Line.Count) { 'Visible' } else { 'Collapsed' }
+        $i++
+    }
     $ui.BtnRights.Content = if ($script:App.Ews.RightsJob) { 'Stop' } else { 'Check rights' }
 }
 
@@ -256,7 +264,7 @@ function Update-RightsCheck {
             param($result)
             $script:App.Ews.RightsJob = $null
             $view = Get-RightsView -Row @($result)
-            Show-RightsState -Text $view.Text -Level $view.Level
+            Show-RightsState -Text $view.Text -Line $view.Line
         } -OnError {
             param($err)
             $script:App.Ews.RightsJob = $null
