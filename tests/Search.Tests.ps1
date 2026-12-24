@@ -7,8 +7,11 @@ BeforeAll {
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
+    # The folder of the incident of the window before: its lock would keep the drive of the tests
+    $script:LetGo = { if ($script:App.Incident.Record.Folder) { Close-Incident -Incident $script:App.Incident.Record.Folder } }
     $script:OpenTab = {
         param([string]$Name)
+        & $script:LetGo
         & $script:Reset
         $script:AppDataPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
         $root = [PSCustomObject]@{}
@@ -46,7 +49,7 @@ BeforeAll {
     $script:Track = { param([string]$Server, [array]$To, [string]$Fail) $c = $script:App.Incident.Tracking.Control; $c.Servers[$Server] = [PSCustomObject]@{ Server = $Server; State = $(if ($Fail) { 'Failed' } else { 'Read' }); Error = $Fail; Limit = $false; Rows = @(foreach ($t in $To) { if ($t) { New-DeliveryRow -Recipient $t -Time ([datetime]'2026-12-24') -Server $Server -MessageId '<a@x.test>' -Sender 's@x.test' -Subject 'Pay' } }) }; $c.Done++ }
 }
 
-AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
+AfterAll { & $script:LetGo; Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
 
 Describe 'Which mailboxes are searched' {
     It 'before the search: how many, of what, from where and when' {

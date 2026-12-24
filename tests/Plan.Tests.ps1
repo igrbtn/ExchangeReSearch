@@ -403,7 +403,13 @@ Describe 'What the folders tell after a restart' {
     It 'a damaged result is not opened as nothing found' {
         & $script:End (& $script:Begin) $false
         Close-Incident -Incident $script:Inc
-        [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'search-001.jsonl'), 'x')
+        $f = Join-Path $script:Inc.Path 'search-001.jsonl'
+        $text = [System.IO.File]::ReadAllText($f)
+        [System.IO.File]::AppendAllText($f, 'x')
+        { Read-Incident -Path $script:Inc.Path } | Should -Throw '*search-001.jsonl was changed or damaged*'
+        # Edited, and its own sum made anew
+        [System.IO.File]::Delete($f)
+        $null = Write-IncidentFile -Path $f -Kind 'search' -Fact ([ordered]@{ search = 1 }) -Line ([string[]]@($text.TrimEnd("`n") -split "`n" | Select-Object -Skip 2 | ForEach-Object { $_.Replace('"i1"', '"i2"') }))
         { Read-Incident -Path $script:Inc.Path } | Should -Throw '*search-001.jsonl was changed or damaged*'
     }
 

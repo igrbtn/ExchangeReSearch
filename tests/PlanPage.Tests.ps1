@@ -11,6 +11,7 @@ BeforeAll {
     # A window: with the folder of an earlier one it is the next start of the program
     $script:Window = {
         param([string]$Data, [string]$Tab = 'Incident')
+        if (-not $Data) { & $script:LetGo }
         & $script:Reset
         $script:AppDataPath = if ($Data) { $Data } else { Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8)) }
         $root = [PSCustomObject]@{}

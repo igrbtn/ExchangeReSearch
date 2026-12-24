@@ -113,7 +113,7 @@ Describe 'Folders and the lock' {
         $acl = Get-Acl -LiteralPath $i.Path
         $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule (New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545'), 'Read', 'ObjectInherit', 'None', 'Allow'))
         Set-Acl -LiteralPath $i.Path -AclObject $acl
-        Get-FolderWarning -Path $i.Path | Should -BeLike '*can be read by others than you, SYSTEM and the administrators: *Users'
+        Get-FolderWarning -Path $i.Path | Should -BeLike "*can be read by others than you, SYSTEM and the administrators: $((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([System.Security.Principal.NTAccount]).Value)"
     }
 }
 
