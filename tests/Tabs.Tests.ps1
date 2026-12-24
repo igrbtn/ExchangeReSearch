@@ -429,9 +429,9 @@ Describe 'Settings tab' {
             if ($named) { $c.GetAttribute('IsEnabled') | Should -Be '' -Because $named }
             else { "$($c.GetAttribute('IsEnabled')) $($c.GetAttribute('ToolTip'))" | Should -Be 'False Not available in this version' -Because $c.OuterXml }
         }
-        foreach ($name in 'TxtQuarantine', 'TxtSharedLog') {
-            $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$name']")
-            $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -Match 'Saved, but not used yet' -Because $name
+        foreach ($x in @('TxtQuarantine', 'Copies of the messages of a plan are put into this mailbox*'), @('TxtSharedLog', 'Saved, but not used yet*')) {
+            $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$($x[0])']")
+            $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -BeLike $x[1] -Because $x[0]
         }
     }
 }

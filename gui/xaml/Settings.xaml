@@ -22,7 +22,7 @@
                   <TextBlock Text="Quarantine mailbox:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <TextBox x:Name="TxtQuarantine" Style="{DynamicResource TextField}" AutomationProperties.Name="Quarantine mailbox"/>
                 </DockPanel>
-                <TextBlock Text="Saved, but not used yet: this version copies nothing to quarantine. Check rights reads this mailbox." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="Copies of the messages of a plan are put into this mailbox. The program writes to no other one." Style="{DynamicResource LaterText}"/>
                 <CheckBox Content="Warn when less than 5 GB is free" Margin="0,4" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
                 <TextBlock Text="Not available in this version." Style="{DynamicResource LaterText}"/>
               </StackPanel>

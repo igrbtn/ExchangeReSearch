@@ -22,7 +22,7 @@ function New-CopyRecord {
         Ended = $false
         Target = ''; Reason = ''; Note = ''
         # What the tables show already, and when they may be filled again
-        Drawn = -1; NextDraw = [datetime]::MinValue
+        Drawn = -1; NextDraw = [datetime]::MinValue; Later = $false
     }
 }
 
@@ -232,7 +232,7 @@ function Complete-CopyRun {
     $Copy.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $view = Get-CopyState -Count (Get-CopyCount -Control $c) -Ended:$Copy.Ended -InFolder $c.InFolder -InList $c.InList
     $result = if ($Failure) { 'FAILED' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); changed since the search $(@($c.Outcome.Values | Where-Object { $_.changed }).Count)$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
+    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $(@($c.Outcome.Values | Where-Object { $_.changed }).Count)$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
     catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
     $Copy.Drawn = -1
@@ -246,7 +246,7 @@ function Update-PlanCopy {
     [CmdletBinding()]
     param()
     $c = $script:App.Incident.Record.Copy
-    if ($c -and $c.Phase -eq 'Running') { Show-Incident }
+    if ($c -and ($c.Phase -eq 'Running' -or $c.Later)) { Show-Incident }
     $at = $script:App.CloseAt
     if ($at -and (-not (Test-CopyRunning) -or [datetime]::UtcNow -ge $at)) { $script:App.CloseNow = $true; $script:App.CloseAt = $null; $script:App.Window.Close() }
 }
@@ -262,6 +262,7 @@ function Get-CopyNumber {
     $warn = { param($n) if ($n) { 'Warning' } else { '' } }
     & $row 'Messages of the plan' $c.Total
     & $row 'Copied and checked' $c.Ok
+    if ($c.Marked) { & $row 'Of them with one header more (invitations)' $c.Marked }
     & $row 'No proven copy' $c.Failed (& $warn $c.Failed)
     & $row 'Not known whether copied' $c.Unknown (& $warn $c.Unknown)
     & $row 'Moved or deleted since the search' $c.Gone (& $warn $c.Gone)
@@ -289,6 +290,7 @@ function Show-PlanCopy {
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { "Now: $($c.Control.Now)" }
         if ($c.Control.Bad) { "$(Format-Count $c.Control.Bad copy) in the quarantine $(if ($c.Control.Bad -eq 1) { 'differs from its message and stays' } else { 'differ from their messages and stay' }) there: this program deletes nothing" }
+        if ($c.Control.Marked) { "$(Format-Count $c.Control.Marked copy) of an invitation or an answer to one: Exchange has added a known header, all the rest is the same" }
         if ($c.Reason) { "$($c.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
         if ($c.Note) { $c.Note }
@@ -304,6 +306,9 @@ function Show-PlanCopy {
     $ui.BtnNew.Visibility = $ui.BtnBack.Visibility = if ($runs) { 'Collapsed' } else { 'Visible' }
     $ui.LblPlan.Text = "Copies of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
     if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
+    # Not together with what has just been pressed or has just ended
+    if (-not $c.Later -and $c.Control.Total -gt $script:IncidentMostRows) { $c.Later = $true; return }
+    $c.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $changes = $c.Control.Changes
     $answer = Get-CopyRow -Control $c.Control -Most $script:IncidentMostRows

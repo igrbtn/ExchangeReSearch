@@ -175,7 +175,16 @@ Describe 'The journal' {
         [System.IO.File]::WriteAllBytes($file, $torn)
         Repair-IncidentJournal -Incident $i
         "$([System.IO.Directory]::GetFiles($i.Path, 'cut-*').Count)|$(@((Read-IncidentJournal -Path $i.Path).Entries | Where-Object type -EQ 'CUT' | ForEach-Object file) -join ',')" | Should -Be '1|cut-001.jsonl'
+        # The file of another line, which nothing names, is not that of this one
+        $null = Write-IncidentFile -Path (Join-Path $i.Path 'cut-002.jsonl') -Kind 'cut' -Fact ([ordered]@{ incident = $i.Number; line = 9; from = 9; bytes = 1; text = 'z'; base64 = 'eg==' })
+        & $script:Append $i '{"v":1,"n":3,"at":"z"'
+        Repair-IncidentJournal -Incident $i
+        [System.IO.File]::Exists((Join-Path $i.Path 'cut-003.jsonl')) | Should -BeTrue
+        Close-Incident -Incident $i
         # Another line needs a file of its own
+        $i = & $script:Fresh
+        & $script:Append $i '{"v":1,"n":2,"at":"x"'
+        Repair-IncidentJournal -Incident $i
         & $script:Append $i '{"v":1,"n":3,"at":"y"'
         Repair-IncidentJournal -Incident $i
         (@((Read-IncidentJournal -Path $i.Path).Entries | Where-Object type -EQ 'CUT' | ForEach-Object file) -join ',') | Should -Be 'cut-001.jsonl,cut-002.jsonl'

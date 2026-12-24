@@ -30,6 +30,7 @@ BeforeAll {
         $null = Add-IncidentEntry -Incident $i -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; searchResult = $done; counts = $counts; quarantine = 'quar@x.test' }
         $script:Case = @{ Incident = $i; Path = $path; Sha = $sha; Total = $n; Run = 0; Control = $null; Lines = $lines }
     }
+    $script:Mark = "X-MS-Exchange-MessageSentRepresentingType: 1`r`n"
     # A run as the window starts it: confirmed first
     $script:Run = {
         param([hashtable]$Outcome, [switch]$Check, [switch]$Stopped)
@@ -84,6 +85,81 @@ Describe 'What proves a copy' {
         $e = & $script:Proof @{ MessageId = ''; Class = 'IPM.Appointment' }
         Compare-EwsProof -Source $e -Copy $e | Should -BeNullOrEmpty
         Compare-EwsProof -Source $e -Copy (& $script:Proof @{ MessageId = ''; Class = 'IPM.Appointment'; Sha256 = 'X' }) | Should -Be 'the SHA-256 of its content is another one'
+    }
+}
+
+Describe 'The one known difference of an invitation' {
+    BeforeAll {
+        $script:Mime = "Message-ID: <a@x.test>`r`nSubject: Meet`r`n`r`ntext`r`n"
+        # As Read-EwsProof has it
+        $script:ProofOf = {
+            param([string]$Text, [string]$Class = 'IPM.Schedule.Meeting.Request')
+            $b = [System.Text.Encoding]::GetEncoding(28591).GetBytes($Text)
+            $r = Get-InvitationRest -Bytes $b
+            [PSCustomObject]@{ MessageId = '<a@x.test>'; SearchKey = 'U0s='; Length = $b.Length; Sha256 = (Get-Sha256Text -Bytes $b); Class = $Class; Named = $r.Named; RestLength = $r.Length; RestSha256 = $r.Sha256 }
+        }
+        $script:Into = { param([string]$Line, [string]$After = "<a@x.test>`r`n") $script:Mime.Replace($After, "$After$Line") }
+    }
+
+    It 'is accepted: <Name>' -TestCases @(
+        @{ Name = 'a request'; Class = 'IPM.Schedule.Meeting.Request'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'a cancelled one'; Class = 'IPM.Schedule.Meeting.Canceled'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'an answer'; Class = 'IPM.Schedule.Meeting.Resp.Pos'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'as the first header'; Class = 'IPM.Schedule.Meeting.Request'; Copy = { "$($script:Mark)$($script:Mime)" } }
+        @{ Name = 'as the last header'; Class = 'IPM.Schedule.Meeting.Request'; Copy = { & $script:Into $script:Mark "Subject: Meet`r`n" } }
+    ) {
+        $copy = & $script:ProofOf (& $Copy) $Class
+        Compare-EwsProof -Source (& $script:ProofOf $script:Mime $Class) -Copy $copy | Should -BeNullOrEmpty
+        # Without anything added it is the usual proof
+        Compare-EwsProof -Source (& $script:ProofOf $script:Mime $Class) -Copy (& $script:ProofOf $script:Mime $Class) | Should -BeNullOrEmpty
+    }
+
+    It 'is not proven: <Name>' -TestCases @(
+        @{ Name = 'another class'; Class = 'IPM.Note'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'a class that only begins like it'; Class = 'IPM.Schedule.MeetingX'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'the copy has another class'; CopyClass = 'IPM.Schedule.Meeting.Canceled'; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'another value'; Copy = { & $script:Into $script:Mark.Replace(': 1', ': 2') } }
+        @{ Name = 'a longer value'; Copy = { & $script:Into $script:Mark.Replace(': 1', ': 10') } }
+        @{ Name = 'other upper and lower case'; Copy = { & $script:Into $script:Mark.ToLowerInvariant() } }
+        @{ Name = 'another space'; Copy = { & $script:Into $script:Mark.Replace(': 1', ':  1') } }
+        @{ Name = 'a space at the end'; Copy = { & $script:Into $script:Mark.Replace("1`r`n", "1 `r`n") } }
+        @{ Name = 'an end of the line without CR'; Copy = { & $script:Into $script:Mark.Replace("`r`n", "`n") } }
+        @{ Name = 'it goes on in the next line'; Copy = { & $script:Into "$($script:Mark) more`r`n" } }
+        @{ Name = 'it goes on in the next line with a tab'; Copy = { & $script:Into "$($script:Mark)`tmore`r`n" } }
+        @{ Name = 'twice'; Copy = { & $script:Into "$($script:Mark)$($script:Mark)" } }
+        @{ Name = 'a second one with another value'; Copy = { & $script:Into "$($script:Mark)$($script:Mark.Replace(': 1', ': 2'))" } }
+        @{ Name = 'a second one in other letters'; Copy = { & $script:Into "$($script:Mark)$($script:Mark.ToUpperInvariant())" } }
+        @{ Name = 'in the text'; Copy = { $script:Mime.Replace("text`r`n", "$($script:Mark)text`r`n") } }
+        @{ Name = 'in a part'; Copy = { $script:Mime.Replace("text`r`n", "--b`r`n$($script:Mark)`r`ntext`r`n") } }
+        @{ Name = 'after an empty line without CR'; Source = { & $script:Into "`n" }; Copy = { & $script:Into "`n$($script:Mark)" } }
+        @{ Name = 'after an empty line at the beginning'; Source = { "`r`n$($script:Mime)" }; Copy = { "`r`n$($script:Mark)$($script:Mime)" } }
+        @{ Name = 'what followed the line before follows this one now'; Source = { & $script:Into "`tmore`r`n" }; Copy = { & $script:Into "$($script:Mark)`tmore`r`n" } }
+        @{ Name = 'the source has it in other letters'; Source = { & $script:Into $script:Mark.ToUpperInvariant() }; Copy = { & $script:Into "$($script:Mark)$($script:Mark.ToUpperInvariant())" } }
+        @{ Name = 'the source has it in its text'; Source = { $script:Mime.Replace("text`r`n", "$($script:Mark)text`r`n") }; Copy = { $script:Mime.Replace("text`r`n", "$($script:Mark)$($script:Mark)text`r`n") } }
+        @{ Name = 'one byte more is different'; Copy = { (& $script:Into $script:Mark).Replace('Meet', 'Meat') } }
+        @{ Name = 'another line is missing'; Copy = { (& $script:Into $script:Mark).Replace("Subject: Meet`r`n", '') } }
+        @{ Name = 'the source has it too'; Source = { & $script:Into $script:Mark }; Copy = { & $script:Into "$($script:Mark)$($script:Mark)" } }
+        @{ Name = 'the source has one with another value'; Source = { & $script:Into $script:Mark.Replace(': 1', ': 2') }; Copy = { & $script:Into $script:Mark } }
+        @{ Name = 'only the source has it'; Source = { & $script:Into $script:Mark }; Copy = { $script:Mime } }
+        @{ Name = 'there is no end of the headers'; Source = { 'Subject: x' }; Copy = { "$($script:Mark)Subject: x" } }
+    ) {
+        if (-not $Class) { $Class = 'IPM.Schedule.Meeting.Request' }
+        $from = & $script:ProofOf $(if ($Source) { & $Source } else { $script:Mime }) $Class
+        $to = & $script:ProofOf (& $Copy) $(if ($CopyClass) { $CopyClass } else { $Class })
+        Compare-EwsProof -Source $from -Copy $to | Should -Match 'its content'
+    }
+
+    It 'the rest of the proof counts as always: <Name>' -TestCases @(@{ Name = 'MessageId'; Say = 'its MessageId is another one' }, @{ Name = 'SearchKey'; Say = 'its SearchKey is another one' }) {
+        $to = & $script:ProofOf (& $script:Into $script:Mark)
+        $to.$Name = 'other'
+        Compare-EwsProof -Source (& $script:ProofOf $script:Mime) -Copy $to | Should -Be $Say
+    }
+
+    It 'a source of which nothing is known about that header does not count as one without it' {
+        $from = & $script:ProofOf $script:Mime
+        $from.Named = -1
+        Compare-EwsProof -Source $from -Copy (& $script:ProofOf (& $script:Into $script:Mark)) | Should -BeLike 'its content has*'
+        (New-CopyOutcome -No 1).named | Should -Be -1
     }
 }
 
@@ -167,7 +243,7 @@ Describe 'Before the start' {
         $script:Quar.Items[1].Key = 'u0s='
         & $script:Say @{} | Should -Be "Note|3 copies of 2 of these messages are in the quarantine already, from $($script:Case.Incident.Number) plan 001. They stay there, and new ones are made beside them|True"
         & $script:Say @{ Left = [int[]]@(2) } | Should -Be 'Ok|none of these messages|True'
-        $script:Hook.FindItem = { 'ErrorServerBusy' }
+        $script:Hook.FindItem = { 'silent' }
         & $script:Say @{} | Should -BeLike 'Unknown|not known whether some of these messages were copied before*|True'
     }
 
@@ -239,7 +315,7 @@ Describe 'A copy of each message' {
         } finally { $script:CopyGroup = 1000 }
     }
 
-    It 'a plan of another hash or another quarantine copies nothing: <Name>' -TestCases @(@{ Name = 'hash'; Do = { [System.IO.File]::AppendAllText($script:Case.Path, ' ') }; Say = '*SHA-256 is another one' }, @{ Name = 'settings'; Do = { Save-AppSettings -Settings @{ QuarantineMailbox = 'new@x.test' } }; Say = '*only the quarantine mailbox new@x.test is written to*' }) {
+    It 'a plan of another hash or another quarantine copies nothing: <Name>' -TestCases @(@{ Name = 'hash'; Do = { [System.IO.File]::AppendAllText($script:Case.Path, ' ') }; Say = '*SHA-256 is another one' }, @{ Name = 'a whole other plan in its place'; Do = { [System.IO.File]::Delete($script:Case.Path); $null = Write-IncidentFile -Path $script:Case.Path -Kind 'plan' -Fact ([ordered]@{ incident = $script:Case.Incident.Number; plan = 1; quarantine = 'quar@x.test'; counts = @{ messages = 3 } }) -Line $script:Case.Lines }; Say = '*SHA-256 is another one' }, @{ Name = 'settings'; Do = { Save-AppSettings -Settings @{ QuarantineMailbox = 'new@x.test' } }; Say = '*only the quarantine mailbox new@x.test is written to*' }) {
         & $script:NewCase
         & $Do
         { & $script:Run } | Should -Throw $Say
@@ -272,6 +348,43 @@ Describe 'What is not proven or not there' {
         & $script:Outcomes | Should -Be 'FAILED:NotProven FAILED:NotProven FAILED:NotProven'
         $script:Quar.Items.Count | Should -Be 6
         $script:Case.Control.Outcome[1].reason | Should -BeLike '2 copies were made and none is the same*'
+    }
+
+    It 'an invitation with the one header that Exchange adds is proven, and that is said everywhere' {
+        $script:Mail[0].Class = 'IPM.Schedule.Meeting.Request'
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 0) { "mime:$($script:Mark)$($script:Mail[0].Mime)" } }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        $c = $script:Case.Control
+        $o = $c.Outcome[1]
+        "$($o.proof)|$($o.length)|$($o.copyLength)|$($o.copyRestLength)|$($o.sha256 -cne $o.copySha256)|$($o.sha256 -ceq $o.copyRestSha256)|$($o.reason)" | Should -Be 'one header more|42|88|42|True|True|proven but for one header that Exchange adds to the copy of an invitation'
+        "$($c.Outcome[2].proof) $($c.Marked) $($c.Bad)" | Should -Be 'exact 1 0'
+        # The journal, the list, the file and the table
+        $j = @(& $script:Journal | Where-Object { $_.type -eq 'RESULT' -and $_.action -eq 'Copy' })[0].items[0]
+        $l = @((Read-IncidentFile -Path (Join-Path $script:Case.Incident.Path $c.File) -Kind 'copies' -Sha256 $c.Sha256).Rows)[0]
+        foreach ($x in $j, $l) { "$($x.proof)|$($x.length)|$($x.sha256)|$($x.copyLength)|$($x.copySha256)|$($x.copyRestLength)|$($x.copyRestSha256)" | Should -Be "one header more|42|$($o.sha256)|88|$($o.copySha256)|42|$($o.sha256)" }
+        $e = @(ConvertTo-CopyExport -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -Outcome $c.Outcome)[0]
+        "$($e.Proof)|$($e.CopyLengthWithoutHeader)|$($e.CopySha256WithoutHeader)" | Should -Be "one header more|42|$($o.sha256)"
+        @((Get-CopyRow -Control $c).Rows | Where-Object No -EQ 1)[0].Outcome | Should -Be 'copied and checked, one header more'
+        (& $script:Journal)[-1].counts.oneHeaderMore | Should -Be 1
+        # The next start knows it, and a retry takes it out of the number
+        $null = & $script:Restart
+        $script:Case.Control.Marked | Should -Be 1
+        Set-CopyOutcome -Control $script:Case.Control -Outcome (New-CopyOutcome -No 1)
+        $script:Case.Control.Marked | Should -Be 0
+    }
+
+    It 'an invitation whose outcome was lost is proven in the same way after the next start' {
+        $script:Mail[0].Class = 'IPM.Schedule.Meeting.Canceled'
+        $script:Hook.UploadItems = { if (-not $script:Dead) { 'dead' } }
+        & $script:Run
+        while ($script:Quar.Items.Count -gt 1) { $script:Quar.Items.RemoveAt(1) }
+        $script:Quar.Items[0].Mime = "$($script:Mark)$($script:Quar.Items[0].Mime)"
+        $script:Hook.Clear()
+        $null = & $script:Restart $script:Dead
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'OK - -'
+        $script:Case.Control.Outcome[1].reason | Should -Be 'proven but for one header that Exchange adds to the copy of an invitation; found in the quarantine after its outcome was lost'
     }
 
     It 'before the copy the source is compared with the plan: <Name>' -TestCases @(

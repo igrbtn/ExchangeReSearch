@@ -24,6 +24,12 @@ $script:CopyFolders = 100
 $script:CopyAgainSec = 300
 # Copies that differ are left in the quarantine. More of them prove nothing more
 $script:CopyMostBad = 2
+# docs/decisions.md, D18: the one line Exchange adds to the copy of an invitation, of a cancelled
+# meeting or of an answer to one. Nothing else may differ, and of no other class
+$script:InvitationClass = 'IPM.Schedule.Meeting.*'
+$script:InvitationHeader = 'X-MS-Exchange-MessageSentRepresentingType: 1'
+# To be looked at: first in the table
+$script:CopyOdd = 'FAILED', 'UNKNOWN', 'MOVED OR GONE'
 $script:CopyOutcomes = 'OK', 'FAILED', 'UNKNOWN', 'MOVED OR GONE', 'NOT STARTED'
 
 # --- Before the start --------------------------------------------------------
@@ -173,11 +179,44 @@ function Get-EwsOnly {
     Write-Output -InputObject $answers[0] -NoEnumerate
 }
 
+function Get-InvitationRest {
+    <#
+    .SYNOPSIS
+        The MIME of a message of a meeting without the one line that Exchange adds when it puts a
+        copy into a mailbox: Named (how often that header is there), Length and Sha256 of the rest.
+        Without Sha256 there is no such line, or it is not exactly that one.
+    .DESCRIPTION
+        docs/decisions.md, D18. Looked for in the headers of the message itself, to the first empty
+        line: never in its text, in an attachment or in a message inside it. Byte for byte with
+        its CRLF, the only one of its name, and not continued on the next line.
+    #>
+    [CmdletBinding()]
+    param([byte[]]$Bytes)
+    $r = [PSCustomObject]@{ Named = -1; Length = 0L; Sha256 = '' }
+    # One character for each byte. Headers that go on for longer than that prove nothing
+    $latin = [System.Text.Encoding]::GetEncoding(28591)
+    $text = $latin.GetString($Bytes, 0, [math]::Min($Bytes.Length, 1MB))
+    $end = [regex]::Match($text, '\A\r?\n|\n\r?\n')
+    if (-not $end.Success) { return $r }
+    $head = $text.Substring(0, $end.Index + $end.Length)
+    $r.Named = [regex]::Matches($head, "(?:\A|[\r\n])$($script:InvitationHeader.Split(':')[0])[ \t]*:", 'IgnoreCase, CultureInvariant').Count
+    if ($r.Named -ne 1) { return $r }
+    $line = [regex]::Match($head, "(?:\A|(?<=\r\n))$([regex]::Escape($script:InvitationHeader))\r\n(?![ \t])")
+    if (-not $line.Success) { return $r }
+    $rest = New-Object byte[] ($Bytes.Length - $line.Length)
+    [Array]::Copy($Bytes, 0, $rest, 0, $line.Index)
+    [Array]::Copy($Bytes, $line.Index + $line.Length, $rest, $line.Index, $rest.Length - $line.Index)
+    $r.Length = [long]$rest.Length
+    $r.Sha256 = Get-Sha256Text -Bytes $rest
+    $r
+}
+
 function Read-EwsProof {
     <#
     .SYNOPSIS
         Read one message with its content: MessageId, SearchKey, Length and Sha256 of the MIME,
-        ChangeKey, FolderId, Class. The content itself is not kept. Reading marks nothing as read.
+        ChangeKey, FolderId, Class. Of a message of a meeting also Named, RestLength and RestSha256
+        (Get-InvitationRest). The content itself is not kept. Reading marks nothing as read.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string]$ItemId)
@@ -194,10 +233,13 @@ function Read-EwsProof {
     if ($id.Count -ne 1 -or $id[0].GetAttribute('Id') -cne $ItemId) { throw (New-EwsFailure -Kind Partial -Text 'The server answered with another message') }
     $folder = @(Get-EwsNode $answer './m:Items/*/t:ParentFolderId')
     $bytes = [Convert]::FromBase64String((Get-EwsText $answer './m:Items/*/t:MimeContent'))
+    $class = Get-EwsText $answer './m:Items/*/t:ItemClass'
+    $rest = if ($class -clike $script:InvitationClass -and $bytes.Length) { Get-InvitationRest -Bytes $bytes }
     [PSCustomObject]@{
         MessageId = Get-EwsText $answer './m:Items/*/t:InternetMessageId'; SearchKey = Get-EwsText $answer './m:Items/*/t:ExtendedProperty/t:Value'
         Length = [long]$bytes.Length; Sha256 = $(if ($bytes.Length) { Get-Sha256Text -Bytes $bytes } else { '' })
-        ChangeKey = $id[0].GetAttribute('ChangeKey'); FolderId = $(if ($folder) { $folder[0].GetAttribute('Id') } else { '' }); Class = Get-EwsText $answer './m:Items/*/t:ItemClass'
+        ChangeKey = $id[0].GetAttribute('ChangeKey'); FolderId = $(if ($folder) { $folder[0].GetAttribute('Id') } else { '' }); Class = $class
+        Named = $(if ($rest) { $rest.Named } else { -1 }); RestLength = $(if ($rest) { $rest.Length } else { 0L }); RestSha256 = "$($rest.Sha256)"
     }
 }
 
@@ -205,7 +247,8 @@ function Compare-EwsProof {
     <#
     .SYNOPSIS
         What keeps a copy from being proven, or nothing. All four have to be the same, and what
-        the server did not give proves nothing.
+        the server did not give proves nothing. The content of a message of a meeting may have
+        one known line more: Test-InvitationCopy.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Source, [Parameter(Mandatory)]$Copy)
@@ -214,10 +257,26 @@ function Compare-EwsProof {
         # A calendar entry has none
         elseif (-not "$($Source.MessageId)" -and "$($Source.Class)" -notlike 'IPM.Appointment*') { 'the server gave no MessageId' }
         if ("$($Source.SearchKey)" -cne "$($Copy.SearchKey)") { 'its SearchKey is another one' } elseif (-not "$($Source.SearchKey)") { 'the server gave no SearchKey' }
-        if ([long]$Source.Length -ne [long]$Copy.Length) { "its content has $($Copy.Length) bytes instead of $($Source.Length)" }
+        if (Test-InvitationCopy -Source $Source -Copy $Copy) { }
+        elseif ([long]$Source.Length -ne [long]$Copy.Length) { "its content has $($Copy.Length) bytes instead of $($Source.Length)" }
         elseif ("$($Source.Sha256)" -cne "$($Copy.Sha256)") { 'the SHA-256 of its content is another one' } elseif (-not "$($Source.Sha256)") { 'the server gave no content' }
     )
     $wrong -join ', '
+}
+
+function Test-InvitationCopy {
+    <#
+    .SYNOPSIS
+        Whether the content of a copy is that of its message, but for the one line that Exchange
+        adds to the header of a message of a meeting (docs/decisions.md, D18). MessageId and
+        SearchKey are not looked at here.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Source, [Parameter(Mandatory)]$Copy)
+    "$($Source.Class)" -clike $script:InvitationClass -and "$($Source.Class)" -ceq "$($Copy.Class)" -and
+    # The source has no such header at all, not even another one of that name
+    $Source.Named -eq 0 -and $Copy.Named -eq 1 -and
+    "$($Source.Sha256)" -and [long]$Copy.RestLength -eq [long]$Source.Length -and "$($Copy.RestSha256)" -ceq "$($Source.Sha256)"
 }
 
 function Export-EwsItem {
@@ -462,13 +521,15 @@ function New-CopyOutcome {
         What is known of one message of the plan and its copy, as the journal has it.
     .DESCRIPTION
         length and sha256 are those of the source when it was read, copyLength and copySha256
-        those of the copy. bad: ItemIds of copies that are not the same. at: when a lost copy was
+        those of the copy. named: how often the source has the header of D18, -1 for not known.
+        proof: exact, or one header more, and then copyRestLength and copyRestSha256 are those of
+        the copy without it. bad: ItemIds of copies that are not the same. at: when a lost copy was
         looked for the first time.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$No, [string]$Outcome = 'NOT STARTED', [string]$Code, [string]$Reason, $Source, $Former)
-    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; bad = @($Former.bad | Where-Object { $_ }); at = '' }
-    if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)" }
+    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); at = '' }
+    if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)"; $r.named = [int]$Source.Named }
     $r
 }
 
@@ -476,13 +537,15 @@ function New-CopyControl {
     # What the job shares with the window: the messages, their outcomes and the numbers of both
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$Total, [hashtable]$Outcome = @{})
-    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0 })
+    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; Odd = @{} })
     # Not one by one with Set-CopyOutcome: with thousands of them the window would wait
     $of = @{ Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = 0 }
     foreach ($o in $Outcome.Values) {
         $c.Outcome[[int]$o.no] = $o
         $of[(Get-OutcomeCount "$($o.outcome)")]++
+        if ($script:CopyOdd -ccontains $o.outcome) { $c.Odd[[int]$o.no] = $true }
         if ($o.bad) { $c.Bad += @($o.bad).Count }
+        if ($o.outcome -ceq 'OK' -and $o.proof -ceq 'one header more') { $c.Marked++ }
     }
     $of.NotStarted += $Total - $Outcome.Count
     foreach ($name in $of.Keys) { $c[$name] = $of[$name] }
@@ -503,7 +566,9 @@ function Set-CopyOutcome {
         $Control[(Get-OutcomeCount "$($old.outcome)")]--
         $Control[(Get-OutcomeCount "$($Outcome.outcome)")]++
         $Control.Bad += @($Outcome.bad).Count - $(if ($old) { @($old.bad).Count } else { 0 })
+        foreach ($x in @($old, -1), @($Outcome, 1)) { if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] } }
         $Control.Outcome[[int]$Outcome.no] = $Outcome
+        if ($script:CopyOdd -ccontains $Outcome.outcome) { $Control.Odd[[int]$Outcome.no] = $true } else { $Control.Odd.Remove([int]$Outcome.no) }
         $Control.Changes++
     }
 }
@@ -565,7 +630,7 @@ function Find-ProvenCopy {
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)]$Outcome, [AllowEmptyCollection()][string[]]$Id)
     if (-not $Id) { return }
     $bad = @(); $why = ''
-    $source = [PSCustomObject]@{ MessageId = $Outcome.messageId; SearchKey = $Outcome.searchKey; Length = $Outcome.length; Sha256 = $Outcome.sha256; Class = $Outcome.class }
+    $source = [PSCustomObject]@{ MessageId = $Outcome.messageId; SearchKey = $Outcome.searchKey; Length = $Outcome.length; Sha256 = $Outcome.sha256; Class = $Outcome.class; Named = $Outcome.named }
     $to = Get-CopyConnection -Connection $Run.Connection -Bytes (2 * $Outcome.length)
     $good = @()
     foreach ($one in $Id) {
@@ -576,8 +641,13 @@ function Find-ProvenCopy {
     $r = $Outcome.PSObject.Copy()
     $r.bad = @($bad)
     if ($good) {
-        $r.outcome = 'OK'; $r.code = ''; $r.copyId = $good[0]; $r.copyLength = $proof.Length; $r.copySha256 = $proof.Sha256
-        $r.reason = if ($good.Count -gt 1) { "there are $($good.Count) copies of it, all the same" } else { '' }
+        $r.outcome = 'OK'; $r.code = ''; $r.copyId = $good[-1]; $r.copyLength = $proof.Length; $r.copySha256 = $proof.Sha256
+        $r.proof = if ($proof.Length -eq $source.Length -and $proof.Sha256 -ceq $source.Sha256) { 'exact' } else { 'one header more' }
+        if ($r.proof -cne 'exact') { $r.copyRestLength = $proof.RestLength; $r.copyRestSha256 = $proof.RestSha256 }
+        $r.reason = @(
+            if ($r.proof -cne 'exact') { 'proven but for one header that Exchange adds to the copy of an invitation' }
+            if ($good.Count -gt 1) { "there are $($good.Count) copies of it, all the same" }
+        ) -join '; '
     } else {
         $r.outcome = 'FAILED'; $r.code = 'NotProven'; $r.copyId = $bad[-1]; $r.copyLength = $last.Length; $r.copySha256 = $last.Sha256
         $r.reason = "the copy is not proven: $why. It stays in the quarantine"
@@ -600,7 +670,7 @@ function Resolve-UnknownCopy {
         $known = @($Former.bad | Where-Object { $_ })
         $ids = @(Read-CopyId -Run $Run -No $Item.no | Where-Object { $known -cnotcontains $_ })
         $found = Find-ProvenCopy -Run $Run -Outcome $new -Id $ids
-        if ($found) { $new = $found; $new.bad = @($known + @($found.bad)); if ($new.outcome -ceq 'OK' -and -not $new.reason) { $new.reason = 'found in the quarantine after its outcome was lost' } }
+        if ($found) { $new = $found; $new.bad = @($known + @($found.bad)); if ($new.outcome -ceq 'OK') { $new.reason = @($new.reason, 'found in the quarantine after its outcome was lost' | Where-Object { $_ }) -join '; ' } }
         else {
             $first = ConvertTo-UtcTime $Former.at
             $now = [datetime]::UtcNow
@@ -789,7 +859,7 @@ function Complete-PlanCopy {
 function Get-CopyCount {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Control)
-    [ordered]@{ total = [int]$Control.Total; ok = [int]$Control.Ok; failed = [int]$Control.Failed; unknown = [int]$Control.Unknown; gone = [int]$Control.Gone; notStarted = [int]$Control.NotStarted; bad = [int]$Control.Bad }
+    [ordered]@{ total = [int]$Control.Total; ok = [int]$Control.Ok; failed = [int]$Control.Failed; unknown = [int]$Control.Unknown; gone = [int]$Control.Gone; notStarted = [int]$Control.NotStarted; bad = [int]$Control.Bad; oneHeaderMore = [int]$Control.Marked }
 }
 
 function ConvertTo-CopyText {
@@ -799,7 +869,7 @@ function ConvertTo-CopyText {
     if (-not $Outcome) { $Outcome = New-CopyOutcome -No $Item.no }
     ConvertTo-Json -Compress -InputObject ([ordered]@{
         t = 'copy'; no = [int]$Item.no; mailbox = "$($Item.mailbox)"; folder = "$($Item.folder)"; archive = [bool]$Item.archive; messageId = $(if ($Outcome.messageId) { $Outcome.messageId } else { "$($Item.messageId)" }); searchKey = $(if ($Outcome.searchKey) { $Outcome.searchKey } else { "$($Item.searchKey)" })
-        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; bad = @($Outcome.bad)
+        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; copyRestLength = $Outcome.copyRestLength; copyRestSha256 = $Outcome.copyRestSha256; proof = $Outcome.proof; bad = @($Outcome.bad)
     })
 }
 
@@ -830,7 +900,7 @@ function Add-CopyStory {
             foreach ($no in $e.items) {
                 # Until its outcome is there
                 $o = New-CopyOutcome -No $no -Outcome UNKNOWN -Code 'NoOutcome' -Reason 'the program ended before the outcome of the copy was written'
-                foreach ($name in 'messageId', 'searchKey', 'class', 'length', 'sha256', 'changed', 'bad') { if ($null -ne $e.source.$name) { $o.$name = $e.source.$name } }
+                foreach ($name in 'messageId', 'searchKey', 'class', 'length', 'sha256', 'named', 'changed', 'bad') { if ($null -ne $e.source.$name) { $o.$name = $e.source.$name } }
                 $copy.Outcome[[int]$no] = $o
             }
         }
@@ -905,14 +975,18 @@ function Get-CopyRow {
     $words = @{ 'OK' = 'copied and checked'; 'FAILED' = 'no proven copy'; 'UNKNOWN' = 'not known'; 'MOVED OR GONE' = 'not at its place'; 'NOT STARTED' = 'not started' }
     $all = @($Control.Rows)
     $by = Get-CopyOutcome -Control $Control
-    $first = New-Object System.Collections.ArrayList
-    $rest = New-Object System.Collections.ArrayList
-    foreach ($i in $all) { $o = $by[[int]$i.no]; if ($o -and $o.outcome -cin 'FAILED', 'UNKNOWN', 'MOVED OR GONE') { $null = $first.Add($i) } elseif ($first.Count + $rest.Count -lt $Most) { $null = $rest.Add($i) } }
-    $rows = foreach ($i in @($first) + @($rest) | Select-Object -First $Most) {
+    # Not through all of them: this runs in the thread of the window
+    $odd = Invoke-SearchLocked $Control { $Control.Odd.Clone() }
+    $first = @($odd.Keys | Sort-Object | Select-Object -First $Most)
+    $pick = New-Object System.Collections.ArrayList
+    # The number of a message is its place in the plan
+    foreach ($no in $first) { if ($no -le $all.Count) { $null = $pick.Add($all[$no - 1]) } }
+    foreach ($i in $all) { if ($pick.Count -ge $Most) { break }; if (-not $odd.ContainsKey([int]$i.no)) { $null = $pick.Add($i) } }
+    $rows = foreach ($i in $pick) {
         $o = $by[[int]$i.no]
         $what = if ($o) { $o.outcome } else { 'NOT STARTED' }
         [PSCustomObject]@{
-            RowKey = "$($i.no)"; No = [int]$i.no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Outcome = $words[$what]; Bytes = $(if ($o.length) { "$($o.length)" } else { '' })
+            RowKey = "$($i.no)"; No = [int]$i.no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Outcome = $(if ($what -ceq 'OK' -and $o.proof -ceq 'one header more') { 'copied and checked, one header more' } else { $words[$what] }); Bytes = $(if ($o.length) { "$($o.length)" } else { '' })
             Sha256 = "$($o.sha256)"; CopySha256 = "$($o.copySha256)"; Reason = "$($o.reason)"; RowLevel = $(switch -CaseSensitive ($what) { 'OK' { '' } 'NOT STARTED' { '' } 'FAILED' { 'Error' } default { 'Warning' } })
         }
     }
@@ -930,7 +1004,7 @@ function ConvertTo-CopyExport {
         [PSCustomObject]@{
             Plan = "$($file.Fact.incident) plan $($file.Fact.plan)"; State = $State; No = [int]$i.no; Mailbox = $i.mailbox; Place = $(if ($i.archive) { 'Archive' } else { 'Mailbox' }); Folder = $i.folder
             MessageId = $(if ($o.messageId) { $o.messageId } else { $i.messageId }); SearchKey = $(if ($o.searchKey) { $o.searchKey } else { $i.searchKey }); Outcome = $o.outcome; Reason = $o.reason; Code = $o.code
-            Length = $o.length; Sha256 = $o.sha256; CopyLength = $o.copyLength; CopySha256 = $o.copySha256; ChangedSinceSearch = [bool]$o.changed; CopyItemId = $o.copyId; NotProvenCopies = @($o.bad) -join ' '
+            Length = $o.length; Sha256 = $o.sha256; CopyLength = $o.copyLength; CopySha256 = $o.copySha256; Proof = $o.proof; CopyLengthWithoutHeader = $(if ($o.copyRestSha256) { $o.copyRestLength } else { '' }); CopySha256WithoutHeader = $o.copyRestSha256; ChangedSinceSearch = [bool]$o.changed; CopyItemId = $o.copyId; NotProvenCopies = @($o.bad) -join ' '
             Quarantine = $file.Fact.quarantine; QuarantineFolder = "$(Get-CopyFolderName -Incident $file.Fact.incident -Plan $file.Fact.plan -Sha256 $Sha256)\$(if ($file.Fact.counts.messages -gt $script:CopyGroup) { "$(Get-CopyGroupName -No $i.no)\" })$(Get-CopyEntryName -No $i.no -Mailbox $i.mailbox)"
             Exported = Format-LocalTime ([datetime]::UtcNow) -Zone
         }

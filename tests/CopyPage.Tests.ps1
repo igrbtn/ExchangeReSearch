@@ -168,6 +168,28 @@ Describe 'While it copies and after it' {
         $script:OpLog[-1] | Should -BeLike 'Quarantine copy|*|OK|3 messages copied and checked*in the quarantine folder 3, in the list 3*copies-001.jsonl SHA-256*'
     }
 
+    It 'what is wrong stands first, and with many messages the tables come with the next tick' {
+        & $script:Ready
+        & $script:Ask
+        & $script:DoRun
+        $c = $script:App.Incident.Record.Copy
+        Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 3 -Outcome FAILED -Reason 'x')
+        @((Get-CopyRow -Control $c.Control).Rows | ForEach-Object No) -join ',' | Should -Be '3,1,2'
+        @((Get-CopyRow -Control $c.Control -Most 2).Rows | ForEach-Object No) -join ',' | Should -Be '3,1'
+        Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 3 -Outcome OK)
+        @((Get-CopyRow -Control $c.Control).Rows | ForEach-Object No) -join ',' | Should -Be '1,2,3'
+        $most = $script:IncidentMostRows
+        try {
+            $script:IncidentMostRows = 2
+            $script:Tab.GridCopies.Items = @()
+            Show-PlanCopy
+            $script:Tab.GridCopies.Items.Count | Should -Be 0
+            & $script:App.Tabs[0].Tick
+            $script:Tab.GridCopies.Items.Count | Should -Be 2
+            $script:Tab.LblPlanInfo.Text | Should -Be 'Only 2 of 3 are shown, the exported list has all'
+        } finally { $script:IncidentMostRows = $most }
+    }
+
     It 'Copy incomplete: named, red, and Retry copy asks for the rest only' {
         & $script:Ready
         $script:Hook.UploadItems = { if ((@($script:Calls | Where-Object { $_ -like 'UploadItems*' }).Count) -eq 2) { 'mime:other' } }
@@ -194,6 +216,11 @@ Describe 'While it copies and after it' {
         $script:OpLog[-1] | Should -BeLike 'Quarantine copy|*|STOPPED|*stopped by the operator'
         $script:Hook.Clear()
         $f = $script:App.Incident.Record.Plan.Fact; $f.uptime = $f.uptime - 7200; foreach ($n in 'made', 'until') { $f.$n = Format-UtcTime (ConvertTo-UtcTime $f.$n).AddHours(-2) }
+        # What is wrong now may be right later: the copies are there, and the plan is not lost
+        Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }
+        & $script:Click 'BtnContinueCopy'
+        $script:Tab.LblHint.Text | Should -BeLike '*the quarantine mailbox is other@x.test now*'
+        Save-AppSettings @{ QuarantineMailbox = 'quar@x.test' }
         & $script:Ask 'BtnContinueCopy'
         & $script:DoRun
         $script:Tab.LblHint.Text | Should -BeNullOrEmpty
