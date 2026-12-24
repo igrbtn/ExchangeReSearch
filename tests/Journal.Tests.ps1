@@ -42,8 +42,10 @@ Describe 'The journal' {
     }
 
     It 'names the damage and gives the rest: <Name>' -TestCases @(
-        @{ Name = 'half a line at the end'; Do = { param($i) & $script:Append $i '{"v":1,"n":3,"at":"2026-12-24T01' }; Say = 'line 3 of the journal is damaged'; Left = 2 }
-        @{ Name = 'a line without an end'; Do = { param($i) & $script:Append $i '{"v":1,"n":3,"at":"2026-12-24T01:02:03Z","type":"CLOSED"}' }; Say = 'line 3 of the journal has no end'; Left = 3 }
+        @{ Name = 'a number no journal has'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":99999999999,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = 'line 3 of the journal has the impossible number 99999999999'; Left = 2 }
+        @{ Name = 'a number beyond every type'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":99999999999999999999999999999999,`"at`":`"x`",`"type`":`"CLOSED`"}`n" }; Say = 'line 3 of the journal *'; Left = 2 }
+        @{ Name = 'the number zero'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":0,`"at`":`"x`",`"type`":`"CLOSED`"}`n" }; Say = 'line 3 of the journal has the impossible number 0'; Left = 2 }
+        @{ Name = 'a line without an end of a newer version'; Do = { param($i) & $script:Append $i '{"v":2,"n":3,"at":"2026' }; Say = '*newer version of the program (format 2, this version knows 1)'; Left = 2 }
         @{ Name = 'no JSON'; Do = { param($i) & $script:Append $i "xx`n" }; Say = 'line 3 of the journal is damaged'; Left = 2 }
         @{ Name = 'an empty line'; Do = { param($i) & $script:Append $i "`n" }; Say = 'line 3 of the journal is damaged'; Left = 2 }
         @{ Name = 'an entry is missing'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":5,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = 'in line 3 of the journal the entry 3 should be and 5 is'; Left = 3 }
@@ -60,6 +62,90 @@ Describe 'The journal' {
         $j = Read-IncidentJournal -Path $i.Path
         $j.Damage | Should -BeLike $Say
         @($j.Entries).Count | Should -Be $Left
+    }
+
+    It 'a disk that takes only half an entry: the half goes away again and the next entry fits' {
+        $i = & $script:Fresh
+        $before = [System.IO.File]::ReadAllText((Join-Path $i.Path 'journal.jsonl'))
+        Mock Save-StreamByte { $Stream.Write($Bytes, 0, 20); throw 'disk full' }
+        { Add-IncidentEntry -Incident $i -Type INTENT -With @{ action = 'Search' } } | Should -Throw '*disk full*'
+        [System.IO.File]::ReadAllText((Join-Path $i.Path 'journal.jsonl')) | Should -BeExactly $before
+        Mock Save-StreamByte { $Stream.Write($Bytes, 0, $Bytes.Length) }
+        Add-IncidentEntry -Incident $i -Type CLOSED | Should -Be 2
+        Close-Incident -Incident $i
+        (Read-IncidentJournal -Path $i.Path).Damage | Should -BeNullOrEmpty
+    }
+
+    It 'every entry and every file goes to the disk before anything relies on it' {
+        $s = [PSCustomObject]@{ Did = '' }
+        $s | Add-Member ScriptMethod Write { param($b, $from, $n) $this.Did += "write $from $n;" }
+        $s | Add-Member ScriptMethod Flush { param($disk) $this.Did += "flush $disk;" }
+        Save-StreamByte -Stream $s -Bytes ([byte[]](1, 2, 3))
+        $s.Did | Should -Be 'write 0 3;flush True;'
+        $i = & $script:Fresh
+        Mock Save-StreamByte { $Stream.Write($Bytes, 0, $Bytes.Length) }
+        $null = Add-IncidentEntry -Incident $i -Type CLOSED
+        Should -Invoke Save-StreamByte -Times 1 -Exactly
+        $null = Write-IncidentFile -Path (Join-Path $i.Path 'plan-001.jsonl') -Kind 'plan' -Fact ([ordered]@{ plan = 1 })
+        Should -Invoke Save-StreamByte -Times 3 -Exactly
+        Close-Incident -Incident $i
+    }
+
+    It 'a last line without its end is no damage, and only that is cut off: <Name>' -TestCases @(
+        @{ Name = 'half of it'; Text = '{"v":1,"n":3,"at":"2026-12-24T01'; Type = '' }
+        @{ Name = 'only the end is missing'; Text = '{"v":1,"n":3,"at":"2026-12-24T01:02:03Z","type":"RESULT","action":"Search","of":2}'; Type = 'RESULT' }
+        @{ Name = 'in the middle of a letter'; Text = '{"v":1,"n":3,"at":"2026-12-24T01:02:03Z","type":"INTENT","text":"' + [char]0x0436; Type = 'INTENT' }
+    ) {
+        $i = & $script:Fresh
+        $null = Add-IncidentEntry -Incident $i -Type INTENT -With @{ action = 'Search' }
+        Close-Incident -Incident $i
+        $file = Join-Path $i.Path 'journal.jsonl'
+        $good = [System.IO.File]::ReadAllBytes($file)
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        if ($Name -like '*letter') { $bytes = $bytes[0..($bytes.Length - 2)] }
+        [System.IO.File]::WriteAllBytes($file, [byte[]]($good + $bytes))
+        $j = Read-IncidentJournal -Path $i.Path
+        "$($j.Damage)|$($j.Next)|$($j.Entries.Count)|$($j.Torn.Line)|$($j.Torn.Bytes)|$(Get-TornType -Text $j.Torn.Text)" | Should -Be "|3|2|3|$($bytes.Length)|$Type"
+        # Reading alone changes nothing
+        [System.IO.File]::ReadAllBytes($file).Length | Should -Be ($good.Length + $bytes.Length)
+        $h = New-IncidentHandle -Path $i.Path
+        { Repair-IncidentJournal -Incident $h } | Should -Throw '*not open for writing*'
+        $h.Lock = Lock-Incident -Path $i.Path
+        Repair-IncidentJournal -Incident $h
+        "$($h.Damage)|$($h.Next)" | Should -Be '|4'
+        Close-Incident -Incident $h
+        $j = Read-IncidentJournal -Path $i.Path
+        "$($j.Damage)|$([bool]$j.Torn)|$(($j.Entries | ForEach-Object type) -join ',')" | Should -Be '|False|INCIDENT,INTENT,CUT'
+        "$($j.Entries[2].line)|$($j.Entries[2].bytes)|$($j.Entries[2].entry)|$($j.Entries[2].file)" | Should -Be "3|$($bytes.Length)|$Type|cut-001.jsonl"
+        (Read-IncidentFile -Path (Join-Path $i.Path 'cut-001.jsonl') -Kind 'cut').Fact.text.StartsWith($Text.Substring(0, 30)) | Should -BeTrue
+        # What was whole is there byte for byte
+        $now = [System.IO.File]::ReadAllBytes($file)
+        [BitConverter]::ToString($now, 0, $good.Length) | Should -Be ([BitConverter]::ToString($good))
+    }
+
+    It 'nothing else is repaired, also not together with a line without an end' {
+        $i = & $script:Fresh
+        & $script:Append $i "xx`n{`"v`":1"
+        $size = (Get-Item (Join-Path $i.Path 'journal.jsonl')).Length
+        Repair-IncidentJournal -Incident $i
+        $i.Damage | Should -Be 'line 2 of the journal is damaged'
+        (Get-Item (Join-Path $i.Path 'journal.jsonl')).Length | Should -Be $size
+        Close-Incident -Incident $i
+        # Without its first line there is no journal to go on with
+        $i = & $script:Fresh
+        [System.IO.File]::WriteAllText((Join-Path $i.Path 'journal.jsonl'), '{"v":1,"n":1')
+        Repair-IncidentJournal -Incident $i
+        $i.Damage | Should -Be 'the journal has no beginning'
+        Close-Incident -Incident $i
+    }
+
+    It 'what was cut is kept before the cut' {
+        $i = & $script:Fresh
+        & $script:Append $i '{"v":1,"n":2'
+        Mock Write-IncidentFile { throw 'disk full' }
+        { Repair-IncidentJournal -Incident $i } | Should -Throw '*could not be cut off: disk full'
+        [System.IO.File]::ReadAllText((Join-Path $i.Path 'journal.jsonl')) | Should -BeLike '*{"v":1,"n":2'
+        Close-Incident -Incident $i
     }
 
     It 'nothing is added to a damaged one' {
@@ -168,6 +254,29 @@ Describe 'The files beside the journal' {
         & $Do $script:File
         Test-IncidentFile -Path $script:File -Sha256 $script:Sha | Should -BeLike $Say
         { Read-IncidentFile -Path $script:File -Kind 'plan' -Sha256 $script:Sha } | Should -Throw $Say
+    }
+
+    It 'gets its name only when it is whole' {
+        $path = Join-Path $script:Dir 'plan-005.jsonl'
+        Mock Save-StreamByte { $Stream.Write($Bytes, 0, 9); throw 'power cut' }
+        { Write-IncidentFile -Path $path -Kind 'plan' -Fact ([ordered]@{ plan = 5 }) } | Should -Throw '*power cut*'
+        "$([System.IO.File]::Exists($path)) $([System.IO.File]::Exists("$path.new"))" | Should -Be 'False True'
+    }
+
+    It 'is read again before it counts: <Name>' -TestCases @(
+        @{ Name = 'a line break in a line'; Line = @("{`"t`":`"item`",`"subject`":`"a`n`"}"); Break = $false; Say = '*was not written as it should be: one of its lines has a line break in it' }
+        @{ Name = 'other bytes on the disk'; Line = @('{"t":"item"}'); Break = $true; Say = '*was not written as it should be: *changed or damaged*' }
+    ) {
+        $path = Join-Path $script:Dir 'plan-006.jsonl'
+        if ($Break) { Mock Save-StreamByte { $b = [byte[]]$Bytes.Clone(); $b[$b.Length - 3] = 65; $Stream.Write($b, 0, $b.Length) } -ParameterFilter { $Bytes.Length -lt 100 } }
+        { Write-IncidentFile -Path $path -Kind 'plan' -Fact ([ordered]@{ plan = 6 }) -Line $Line } | Should -Throw $Say
+        [System.IO.File]::Exists($path) | Should -BeFalse
+    }
+
+    It 'a newer version only in the second line is refused too' {
+        $path = Join-Path $script:Dir 'plan-007.jsonl'
+        $sha = Write-IncidentFile -Path $path -Kind 'plan' -Fact ([ordered]@{ version = 2 })
+        { Read-IncidentFile -Path $path -Kind 'plan' -Sha256 $sha } | Should -Throw '*newer version of the program (format 2, this version knows 1)'
     }
 
     It 'a file of another kind is refused' {

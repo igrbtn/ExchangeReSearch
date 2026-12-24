@@ -160,6 +160,7 @@
               </DataGridTemplateColumn>
               <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2.2*" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Messages" Binding="{Binding Messages}" Width="75" MinWidth="75" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Calendar" Binding="{Binding Calendar}" Width="70" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1.3*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="100" MinWidth="70" ElementStyle="{StaticResource CellText}"/>

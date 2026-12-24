@@ -93,7 +93,7 @@ $script:XamlUi = {
     foreach ($node in $xml.SelectNodes("//*[@*[local-name()='Name' and namespace-uri()='$x']]")) {
         $name = $node.GetAttribute('Name', $x)
         $ui[$name] = switch ($node.LocalName) {
-            'DataGrid' { & $script:NewControl $name @{ Name = $name; Items = @(); SelectedItem = $null; SelectedItems = @(); Visibility = 'Visible' } 'MouseDoubleClick' }
+            'DataGrid' { & $script:NewControl $name @{ Name = $name; Items = @(); SelectedItem = $null; SelectedItems = @(); IsEnabled = $true; Visibility = 'Visible' } 'MouseDoubleClick' }
             'TextBox' {
                 $c = & $script:NewControl $name @{ Name = $name; Value = $node.GetAttribute('Text'); Focused = $false; Home = 0; Visibility = 'Visible' } 'TextChanged', 'KeyDown'
                 $c | Add-Member ScriptProperty Text { $this.Value } { param($v) if ($this.Value -ceq $v) { return }; $this.Value = $v; $h = $script:Handlers["$($this.Name).TextChanged"]; if ($h) { & $h } }

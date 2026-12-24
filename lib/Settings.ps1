@@ -43,6 +43,8 @@ function Get-DefaultSettings {
         QuarantineMailbox = ''
         # Section 4: how long a plan may be used
         PlanValidMinutes  = 15
+        # Section 4: how old the oldest part of a search may be for a plan
+        SearchValidHours  = 4
         # Section 5: more than 8 gains nothing
         MailboxesAtOnce   = 4
         # Section 7: a copy of the operator log
@@ -63,15 +65,16 @@ function Get-SettingError {
     $number = 0
     $whole = $text -match '^\d+$' -and [int]::TryParse($text, [ref]$number)
     switch ($Name) {
-        'QuarantineMailbox' { if ($text -and $text -notmatch '^[^@\s<>"]+@[^@\s<>"]+$') { "Quarantine mailbox: '$text' is not an address such as quarantine@contoso.com" } }
+        'QuarantineMailbox' { if ($text -and $text -notmatch '^[^@\s<>"]+@[^@\s<>"]+\z') { "Quarantine mailbox: '$text' is not an address such as quarantine@contoso.com" } }
         'PlanValidMinutes' { if (-not $whole -or $number -lt 1 -or $number -gt 240) { "Plan is valid for: '$text' is not a whole number from 1 to 240" } }
+        'SearchValidHours' { if (-not $whole -or $number -lt 1 -or $number -gt 24) { "Plan only from a search not older than: '$text' is not a whole number from 1 to 24" } }
         'MailboxesAtOnce' { if (-not $whole -or $number -lt 1 -or $number -gt 8) { "Mailboxes checked at once: '$text' is not a whole number from 1 to 8" } }
         # Only this path: the logon goes there
         'EwsAddress' {
             $uri = $null
-            if ($text -and -not ([uri]::TryCreate($text, 'Absolute', [ref]$uri) -and $uri.Scheme -eq 'https' -and -not $uri.UserInfo -and $text -match '^https://[A-Za-z0-9._-]+(:\d+)?/EWS/Exchange\.asmx$')) { "EWS address: '$text' is not an address such as https://mail.contoso.com/EWS/Exchange.asmx" }
+            if ($text -and -not ([uri]::TryCreate($text, 'Absolute', [ref]$uri) -and $uri.Scheme -eq 'https' -and -not $uri.UserInfo -and $text -match '^https://[A-Za-z0-9._-]+(:\d+)?/EWS/Exchange\.asmx\z')) { "EWS address: '$text' is not an address such as https://mail.contoso.com/EWS/Exchange.asmx" }
         }
-        'TrustedCertificates' { foreach ($one in @($Value)) { if ($one -and "$one" -notmatch '^[^|\s]+\|[0-9A-Fa-f]{64}$') { "Trusted certificates: '$one' is not a server and a SHA-256"; break } } }
+        'TrustedCertificates' { foreach ($one in @($Value)) { if ($one -and "$one" -notmatch '^[^|\s]+\|[0-9A-Fa-f]{64}\z') { "Trusted certificates: '$one' is not a server and a SHA-256"; break } } }
         'SharedLogFolder' { if ($text -and ($text -notmatch '^(\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+|[A-Za-z]:\\)' -or $text.Substring(2) -match '[:*?"<>|]')) { "Shared log folder: '$text' is not a full path such as \\server\share\folder" } }
     }
 }

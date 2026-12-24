@@ -185,6 +185,96 @@ Describe 'Make plan' {
         $script:OpLog[-1] | Should -BeLike 'Plan|INC-* plan 1|OK|3 messages in 2 mailboxes. Valid until *on hold 1;*not read 1;*similar 1;*SHA-256 *'
     }
 
+    It 'what it is made of is named: the outcome of the search, its age, doubt and quarantine' {
+        & $script:Searched
+        $s = $script:App.Search.Incident
+        $s.Doubt = 'The list may not be complete'
+        $s.Map['quar@x.test'] = 'q@x.test'
+        Save-AppSettings @{ QuarantineMailbox = 'quar@x.test' }
+        & $script:Click 'BtnPlan'
+        (& $script:LastJob 'Plan').Request.Parameters.With.Quarantine | Should -Be 'q@x.test'
+        & $script:RunPlan
+        $all = @(& $script:Journal)
+        $n = @($all | Where-Object { $_.type -eq 'RESULT' -and $_.action -eq 'Search' })[0].n
+        $e = @($all | Where-Object { $_.type -eq 'PLAN' })[0]
+        "$($e.searchResult)|$($e.doubt)|$($e.quarantine)|$(@($all | Where-Object { $_.type -eq 'INTENT' -and $_.action -eq 'Plan' })[0].searchResult)" | Should -Be "$n|The list may not be complete|quar@x.test|$n"
+        ConvertTo-UtcTime $e.searched | Should -Be (ConvertTo-UtcTime @($s.Parts.Values)[0].ended)
+        # The file of the search has the time of its part, and each mailbox names the part
+        $f = Read-IncidentFile -Path (Join-Path $script:App.Incident.Record.Folder.Path 'search-001.jsonl') -Kind 'search'
+        "$(@($f.Fact.parts).Count) $($f.Fact.parts[0].search) $($f.Fact.parts[0].ended) $(@($f.Rows | Where-Object address -EQ 'a@x.test')[0].part)" | Should -Be "1 1 $($e.searched) 1"
+        # The quarantine is another one now, or none
+        & $script:State | Should -BeLike '3 messages*'
+        Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }
+        $script:App.Incident.Record.NextLook = [datetime]::MinValue
+        & $script:App.Tabs[0].Tick
+        & $script:State | Should -BeLike 'The plan is out of date: the quarantine mailbox is other@x.test now, and it was quar@x.test*'
+    }
+
+    It 'the quarantine mailbox is never in it, whatever name the settings have for it' {
+        & $script:Searched
+        $script:App.Search.Incident.Map['quar@x.test'] = 'a@x.test'
+        Save-AppSettings @{ QuarantineMailbox = 'quar@x.test' }
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made.*a@x.test is the quarantine mailbox*'
+    }
+
+    It 'is refused from a search that is older than the limit, and the page says so before' {
+        & $script:Searched
+        $script:Tab.LblDetail.Text | Should -BeLike '*Results of 20*, less than a minute ago*'
+        $script:Tab.LblDetail.Text | Should -Not -BeLike '*search again*'
+        foreach ($x in $script:App.Search.Incident.Parts.Values) { $x.ended = Format-UtcTime ([datetime]::UtcNow.AddMinutes(-245)); $x.uptime -= 245 * 60 }
+        # The page counts on by itself
+        $script:App.Incident.Record.NextAge = [datetime]::MinValue
+        & $script:App.Tabs[0].Tick
+        $script:Tab.LblDetail.Text | Should -BeLike '*4 h 5 min ago. A plan needs a search not older than 4 hours: search again*'
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made. This search is from *not older than 4 hours*'
+        Save-AppSettings @{ SearchValidHours = 5 }
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        & $script:State | Should -BeLike '3 messages*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Searched at 20*, 4 h 5 min before the plan*'
+    }
+
+    It 'is refused when the outcome of the search is not in the folder' {
+        & $script:Window; & $script:Online
+        $script:Tab.TxtMessageId.Text = '<a@x.test>'
+        & $script:Click 'BtnSearch'
+        foreach ($a in 'a', 'b', 'c') { & $script:Has "$a@x.test" @(& $script:Item "i$a") }
+        Mock Write-IncidentFile { throw 'disk full' }
+        & $script:Bring 'Search' $null
+        & $script:Click 'BtnPlan'
+        & $script:JobCount 'Plan' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made. What was found is not written in the folder of the incident*'
+    }
+
+    It 'while it is made: no other search, no other ticks' {
+        & $script:Planned
+        $script:Tab.GridPlan.IsEnabled | Should -BeTrue
+        $script:Tab.GridPlan.Items[1]['Include'] = $false
+        & $script:Click 'BtnNewPlan'
+        $script:Tab.GridPlan.IsEnabled | Should -BeFalse
+        Start-Incident
+        & $script:JobCount 'Search' | Should -Be 1
+        & $script:RunPlan
+        $script:Tab.GridPlan.IsEnabled | Should -BeTrue
+    }
+
+    It 'a new connection stops the job, and both logs say so: <Name>' -TestCases @(@{ Name = 'the first plan'; Second = $false }, @{ Name = 'a second one'; Second = $true }) {
+        if ($Second) {
+            & $script:Planned
+            $script:Tab.GridPlan.Items[1]['Include'] = $false
+            & $script:Click 'BtnNewPlan'
+        } else { & $script:Searched; & $script:Click 'BtnPlan' }
+        $path = $script:App.Incident.Record.Folder.Path
+        Set-AppConnected -Server 'EX2'
+        & $script:App.Tabs[0].Clear
+        Should -Invoke Stop-AsyncJob -ParameterFilter { $Job -and $Job.Name -like "*plan $(1 + $Second)*" }
+        $script:App.Incident.Record.Making | Should -BeNullOrEmpty
+        $kinds = ((Read-IncidentJournal -Path $path).Entries | Select-Object -Last 3 | ForEach-Object { "$($_.type) $($_.action) $($_.result)".Trim() }) -join ', '
+        $kinds | Should -Be "INTENT Plan, RESULT Plan FAILED, $(if ($Second) { 'EXPIRED' } else { 'CLOSED' })"
+        @($script:OpLog | Where-Object { $_ -like 'Plan|*' })[-1] | Should -BeLike 'Plan|*|FAILED|stopped: *'
+    }
+
     It 'does not begin without its entry: <Name>' -TestCases @(@{ Name = 'operator log' }, @{ Name = 'journal' }) {
         & $script:Searched
         if ($Name -eq 'operator log') { $script:LogFails = 'STARTED' } else { Mock Add-IncidentEntry { throw 'disk full' } }
@@ -281,6 +371,16 @@ Describe 'The page of a plan' {
         Should -Invoke Show-IncidentDelivery -Times 2 -Exactly
     }
 
+    It 'what is left out, held back or in doubt is told in words' {
+        & $script:Planned
+        $f = $script:App.Incident.Record.Plan.Fact
+        $c = $f.counts
+        $c.leftOut = 1; $c.leftOutMessages = 2; $c.leftOutNotRead = 1; $c.notMail = 3; $c.calendar = 1; $c.calendarHeld = 2; $f.doubt = 'The list may not be complete'
+        Show-IncidentPlan
+        $t = $script:Tab.LblDetail.Text
+        foreach ($say in '1 mailbox left out by you with 2 messages, 1 of them could not be checked', '3 messages not in the plan: a contact, a task or the like, not mail', '1 calendar entry of the invitation among them', '2 calendar entries held back: somebody else than the sender of the invitation has called the meeting*', 'The list may not be complete', '1 mailbox could not be checked: the message may be there too') { @($t -split "`n" | Where-Object { $_ -like $say }).Count | Should -Be 1 -Because $say }
+    }
+
     It 'other ticks change nothing of the plan: a new one with the next number, and the old file stays' {
         & $script:Planned
         $old = & $script:PlanFile
@@ -361,11 +461,19 @@ Describe 'The page of a plan' {
         & $script:Areas | Should -Be 'AreaPlan'
     }
 
+    It 'New search says at the bottom that nothing is searched' {
+        & $script:Planned
+        & $script:Click 'BtnNew'
+        $script:Ui.LblStatus.Text | Should -BeLike 'Incident: Not searched yet*'
+    }
+
     It 'Search again starts a search in the same incident and lets go of the plan' {
         & $script:Planned
         $number = $script:App.Incident.Record.Folder.Number
-        Set-PlanExpired -Reason 'x'
-        & $script:Click 'BtnSearchAgain'
+        Start-Incident
+        & $script:Kinds | Should -BeLike '*, PLAN, EXPIRED, INTENT Search'
+        @(& $script:Journal | Where-Object type -EQ 'EXPIRED')[0].reason | Should -Be 'a new search was started'
+        @(& $script:Journal)[-1].before | Should -Be 0
         & $script:JobCount 'Search' | Should -Be 2
         & $script:Areas | Should -Be 'AreaSearch'
         $script:App.Incident.Record.Folder.Number | Should -Be $number
@@ -378,6 +486,11 @@ Describe 'The page of a plan' {
         & $script:Click 'BtnExportPlan'
         $j = & $script:LastJob 'PlanExport'
         "$($j.Request.Parameters.PlanPath)|$($j.Request.Parameters.Sha256)" | Should -Be "$(& $script:PlanFile)|$($script:App.Incident.Record.Plan.Sha256)"
+        $j.Request.Parameters.Reason | Should -BeNullOrEmpty
+        # Out of date while the dialog was open
+        Mock Get-SavePath { $script:AppState.Server = 'EX2'; 'out.csv' }
+        & $script:Click 'BtnExportPlan'
+        (& $script:LastJob 'PlanExport').Request.Parameters.Reason | Should -BeLike 'the window is connected to EX2*'
         [System.IO.File]::AppendAllText((& $script:PlanFile), ' ')
         & $j.OnError 'plan-001.jsonl was changed' $j.State
         & $script:State | Should -BeLike 'The plan is out of date*'
@@ -412,6 +525,81 @@ Describe 'After a restart' {
         & $script:State | Should -BeLike '3 messages in 2 mailboxes*'
     }
 
+    It 'the journal goes on where it ended, and what the search knew is known: number, doubt, keys' {
+        & $script:Searched
+        $script:App.Search.Incident.Doubt = 'x'
+        $script:App.Incident.Record.Search.Outcome | Should -Be 3
+        & $script:Restart
+        & $script:Open
+        # INCIDENT, INTENT, RESULT, CLOSED
+        $script:App.Incident.Record.Folder.Next | Should -Be 5
+        $script:App.Incident.Record.Search.Outcome | Should -Be 3
+        & $script:Online
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        (Read-IncidentJournal -Path $script:App.Incident.Record.Folder.Path).Damage | Should -BeNullOrEmpty
+    }
+
+    It 'the doubt about the list of mailboxes comes back' {
+        & $script:Window; & $script:Online
+        $list = $script:App.Incident.List.Answer
+        $list.Warnings = @('x')
+        $script:Tab.TxtMessageId.Text = '<a@x.test>'
+        & $script:Click 'BtnSearch'
+        $doubt = $script:App.Search.Incident.Doubt
+        $doubt | Should -Not -BeNullOrEmpty
+        foreach ($a in 'a', 'b', 'c') { & $script:Has "$a@x.test" @(& $script:Item "i$a") }
+        & $script:Bring 'Search' $null
+        & $script:Restart; & $script:Open
+        $script:App.Search.Incident.Doubt | Should -Be $doubt
+    }
+
+    It 'an entry without its end: cut off when it is opened or taken off the list, and it goes on' {
+        & $script:Planned
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:Restart
+        [System.IO.File]::AppendAllText((Join-Path $path 'journal.jsonl'), '{"v":1,"n"')
+        & $script:Open
+        & $script:State | Should -BeLike 'The plan is out of date: the last entry of its journal was written only in part*'
+        (Read-IncidentJournal -Path $path).Damage | Should -BeNullOrEmpty
+        & $script:Kinds | Should -BeLike '*CLOSED, CUT*'
+        & $script:Restart
+        [System.IO.File]::AppendAllText((Join-Path $path 'journal.jsonl'), '{"v":1,"n"')
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnTakeOff'
+        ((Read-IncidentJournal -Path $path).Entries | Select-Object -Last 2 | ForEach-Object type) -join ',' | Should -Be 'CUT,ENDED'
+    }
+
+    It 'a search that was started meanwhile is not replaced by the opened one' {
+        & $script:Planned; & $script:Restart
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnOpen'
+        $j = & $script:LastJob 'IncidentOpen'
+        $a = Read-Incident -Path $j.Request.Parameters.Path
+        & $script:Online
+        $script:Tab.TxtMessageId.Text = '<b@x.test>'
+        & $script:Click 'BtnSearch'
+        & $j.OnComplete $a $j.State
+        "$($script:App.Search.Incident.Phase) $($script:App.Search.Incident.Condition.MessageId)" | Should -Be 'Running b@x.test'
+    }
+
+    It 'in a damaged incident there is no plan and nothing goes on' {
+        & $script:Searched -Stop
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:Restart
+        [System.IO.File]::AppendAllText((Join-Path $path 'journal.jsonl'), "x`n")
+        & $script:Open
+        $size = (Get-Item (Join-Path $path 'journal.jsonl')).Length
+        & $script:Online
+        & $script:Click 'BtnPlan'
+        & $script:JobCount 'Plan' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike 'No plan was made. The incident INC-* can only be looked at*'
+        & $script:Click 'BtnContinue'
+        & $script:JobCount 'Search' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike '*can only be looked at*'
+        (Get-Item (Join-Path $path 'journal.jsonl')).Length | Should -Be $size
+        $script:App.Incident.Record.Folder.Path | Should -Be $path
+    }
+
     It 'what was out of date stays so' {
         & $script:Planned
         Set-PlanExpired -Reason 'the window was connected to EX2'
@@ -432,11 +620,25 @@ Describe 'After a restart' {
         & $script:JobCount 'Search' | Should -Be 0
         $script:Tab.LblHint.Text | Should -BeLike '*made on EX1*connected to EX2*'
         $script:AppState.Server = 'EX1'
+        # The start fails after its entry: the page still has what it had
+        $n = @(& $script:Journal | Where-Object { $_.type -eq 'RESULT' })[0].n
+        $script:StartFails = 'no runspace'
         & $script:Click 'BtnContinue'
+        $script:StartFails = ''
+        $script:Tab.LblHint.Text | Should -BeLike 'Not searched. no runspace*'
+        $script:App.Incident.Record.Search.Outcome | Should -Be $n
+        & $script:Click 'BtnContinue'
+        @(& $script:Journal)[-1].before | Should -Be $n
+        $script:App.Incident.Record.Search.Outcome | Should -Be 0
         @($script:OpLog | Where-Object { $_ -like 'Search|*|STARTED|*' })[-1] | Should -BeLike '*; again, the 1 not checked of 3 mailboxes;*'
         & $script:JobCount 'Tracking' | Should -Be 1
         & $script:Has 'c@x.test'
         & $script:Bring 'Search' $null
+        # Each mailbox keeps the time of the part that has read it
+        $s = $script:App.Search.Incident
+        "$($s.Progress['a@x.test'].Part)|$($s.Progress['c@x.test'].Part)|$(@($s.Parts.Keys | Sort-Object) -join ',')" | Should -Be '1|2|1,2'
+        & $script:App.Tabs[0].Tick
+        $script:Tab.LblDetail.Text | Should -BeLike '*The oldest results are of 20*'
         & $script:Click 'BtnPlan'; & $script:RunPlan
         & $script:State | Should -BeLike '3 messages in 2 mailboxes*'
         # An invitation or a second run does not make the conditions other ones
@@ -516,7 +718,7 @@ Describe 'After a restart' {
         & $script:Planned
         $path = $script:App.Incident.Record.Folder.Path
         & $script:Restart
-        [System.IO.File]::AppendAllText((Join-Path $path 'journal.jsonl'), 'x')
+        [System.IO.File]::AppendAllText((Join-Path $path 'journal.jsonl'), "x`n")
         & $script:ReadList
         "$($script:Tab.LblUnfinishedInfo.Tag)|$($script:Tab.LblUnfinishedInfo.Text)" | Should -BeLike 'Warning|INC-*: line * of the journal is damaged*'
         & $script:Told 'Incident' 'Not finished' | Should -BeLike '*of the journal is damaged*'

@@ -21,9 +21,23 @@ function New-IncidentRecord {
         Plan = $null; Making = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
+        # The page says how old the results are: once a minute anew
+        NextAge = [datetime]::MinValue
         # Tables of the search that are not filled yet while a plan is shown
         Behind = @()
     }
+}
+
+function Get-AgeText {
+    # Of what time the results on the page are, and whether a plan can still be made of them
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Search)
+    if ($Search.Phase -ne 'Ended' -or -not $Search.Age) { return '' }
+    $age = Get-SearchAge -Progress $Search.Progress -Parts $Search.Parts
+    if ($age.Wrong) { return "How old these results are cannot be told: $($age.Wrong). A plan needs a new search" }
+    $hours = [int](Get-AppSettings).SearchValidHours
+    $old = $age.Seconds -ge $hours * 3600
+    "$(if ($Search.Parts.Count -gt 1) { 'The oldest results are' } else { 'Results' }) of $(Format-LocalTime $age.Ended), $(Format-Age $age.Seconds) ago$(if ($old) { ". A plan needs a search not older than $(Format-Count $hours hour): search again" })"
 }
 
 function Get-OpenPlan {
@@ -56,6 +70,7 @@ function Start-IncidentRecord {
         $r.Warning = "$(Get-FolderWarning -Path $r.Folder.Path)"
     }
     $path = $r.Folder.Path
+    $former = $r.Search
     try { $number = [math]::Max((Get-NextFileNumber -Path $path -Kind 'scope'), (Get-NextFileNumber -Path $path -Kind 'search')) } catch { throw "The folder of the incident cannot be read: $(Get-PlainError $_)" }
     $scope = if ($Again) { $r.Search }
     if (-not $scope) {
@@ -66,11 +81,12 @@ function Start-IncidentRecord {
     }
     if ($r.Plan) { Set-PlanExpired -Reason 'a new search was started' }
     $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{
-        action = 'Search'; search = $number; again = [bool]$Again; scope = $scope.Scope; scopeSha256 = $scope.ScopeSha; total = @($s.Mailbox).Count
+        action = 'Search'; search = $number; again = [bool]$Again; before = $(if ($Again) { [int]$former.Outcome } else { 0 }); scope = $scope.Scope; scopeSha256 = $scope.ScopeSha; total = @($s.Mailbox).Count
         condition = (ConvertTo-ConditionFact -Condition $s.Condition -Unit "$($s.Unit)"); text = (Format-SearchCondition $s.Condition); server = $s.Server; ews = $s.Connection.Uri.Authority
         operator = (Get-OperatorName); target = $s.Target; where = $s.Where; doubt = $s.Doubt
     }
-    $r.Search = @{ Entry = $entry; Number = $number; Scope = $scope.Scope; ScopeSha = $scope.ScopeSha }
+    # Outcome: the entry of the journal that says what was found. Until it is there nothing goes on from this
+    $r.Search = @{ Entry = $entry; Number = $number; Scope = $scope.Scope; ScopeSha = $scope.ScopeSha; Outcome = 0; Former = $former }
     $r.Plan = $null
     $r.View = 'Search'
 }
@@ -82,7 +98,8 @@ function Undo-IncidentRecord {
     $r = $script:App.Incident.Record
     if (-not $r.Search -or -not $r.Search.Entry) { return }
     $entry = $r.Search.Entry
-    $r.Search.Entry = 0
+    # The page still shows the search before it
+    $r.Search = $r.Search.Former
     $null = Add-IncidentEntry -Incident $r.Folder -Type RESULT -With @{ of = $entry; action = 'Search'; result = 'FAILED'; reason = $Reason }
 }
 
@@ -95,11 +112,16 @@ function Complete-IncidentRecord {
     if (-not $r.Search -or -not $r.Search.Entry) { return }
     $entry = $r.Search.Entry
     $r.Search.Entry = 0
+    $r.Search.Former = $null
+    # Until when this part has read. The search before Continue has the same table
+    $s.Parts = $s.Parts.Clone()
+    $s.Parts["$($r.Search.Number)"] = [PSCustomObject][ordered]@{ search = $r.Search.Number; ended = (Format-UtcTime ([datetime]::UtcNow)); uptime = (Get-UptimeSec); computer = [Environment]::MachineName }
+    $s.Age = Get-SearchAge -Progress $s.Progress -Parts $s.Parts
     $counts = [ordered]@{}
     foreach ($name in 'Checked', 'Messages', 'With', 'Similar', 'SimilarWith', 'Cut', 'Recoverable') { $counts[$name] = [int]$s.Control[$name] }
     $file = Get-IncidentFilePath -Path $r.Folder.Path -Kind 'search' -Number $r.Search.Number
-    $sha = Write-IncidentFile -Path $file -Kind 'search' -Fact ([ordered]@{ incident = $r.Folder.Number; search = $r.Search.Number; counts = $counts }) -Line (ConvertTo-SearchText -Progress $s.Progress)
-    $null = Add-IncidentEntry -Incident $r.Folder -Type RESULT -With @{
+    $sha = Write-IncidentFile -Path $file -Kind 'search' -Fact ([ordered]@{ incident = $r.Folder.Number; search = $r.Search.Number; counts = $counts; parts = @($s.Parts.Values) }) -Line (ConvertTo-SearchText -Progress $s.Progress)
+    $r.Search.Outcome = Add-IncidentEntry -Incident $r.Folder -Type RESULT -With @{
         of = $entry; action = 'Search'; search = $r.Search.Number; result = $Result; file = (Split-Path $file -Leaf); sha256 = $sha; counts = $counts
         interrupted = [bool]$s.Interrupted; reason = "$($s.Reason)"; text = $Text; known = @($s.Control.Known | Where-Object { $_ })
     }
@@ -120,6 +142,21 @@ function Close-IncidentRecord {
 
 # --- The plan ----------------------------------------------------------------
 
+function Get-SetQuarantine {
+    # The quarantine mailbox as it stands in the settings. Looked at once a second while a plan is
+    # open: the file is read again only when it has changed
+    [CmdletBinding()]
+    param()
+    $stamp = Get-FileStamp -Path (Join-Path $script:AppDataPath 'settings.json')
+    $kept = $script:App.Incident.Quarantine
+    if (-not $kept -or $kept.Stamp -cne $stamp) {
+        $value = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+        # The file is held by somebody: what was known stays
+        if ($script:SettingsUnread) { if (-not $kept) { throw "The settings cannot be read: $script:SettingsUnread" } } else { $kept = $script:App.Incident.Quarantine = @{ Stamp = $stamp; Value = $value } }
+    }
+    $kept.Value
+}
+
 function Start-IncidentPlan {
     # Make plan and Make new plan. It reads what is missing and writes a file, no more
     [CmdletBinding()]
@@ -134,24 +171,25 @@ function Start-IncidentPlan {
         if ($s.Server -ne $script:AppState.Server) { throw "This was found on $($s.Server), and the window is connected to $($script:AppState.Server). Search again" }
         if (-not $r.Folder) { throw 'The search is not in the folder of an incident. Search again' }
         if ($r.Folder.Damage) { throw "The incident $($r.Folder.Number) can only be looked at: $($r.Folder.Damage). Search again" }
+        if (-not $r.Search -or -not $r.Search.Outcome) { throw 'What was found is not written in the folder of the incident, and a plan has to name it. Search again' }
         if ($r.Plan) { $why = Test-IncidentPlan -File; if ($why) { throw "The plan is out of date: $why. Search again" } }
         $number = Get-NextFileNumber -Path $r.Folder.Path -Kind 'plan'
         $path = Get-IncidentFilePath -Path $r.Folder.Path -Kind 'plan' -Number $number
         $target = "$($r.Folder.Number) plan $number"
-        $quarantine = "$((Get-AppSettings).QuarantineMailbox)"
-        if ($quarantine -and $s.Map[$quarantine]) { $quarantine = "$($s.Map[$quarantine])" }
+        $set = Get-AppSettings
+        $quarantine = Get-SetQuarantine
         $with = @{
             Path = $path; Mailbox = $s.Mailbox; Progress = $s.Progress; Control = $s.Control; Condition = $s.Condition; Connection = $connection; Exclude = $Exclude
-            Minutes = [int](Get-AppSettings).PlanValidMinutes; Quarantine = $quarantine
+            Minutes = [int]$set.PlanValidMinutes; Hours = [int]$set.SearchValidHours; Parts = $s.Parts; Quarantine = $(if ($quarantine -and $s.Map[$quarantine]) { "$($s.Map[$quarantine])" } else { $quarantine })
             With = [ordered]@{
-                incident = $r.Folder.Number; plan = $number; search = $r.Search.Number; server = $s.Server; ews = $connection.Uri.Authority; quarantine = $quarantine
+                incident = $r.Folder.Number; plan = $number; search = $r.Search.Number; searchResult = $r.Search.Outcome; server = $s.Server; ews = $connection.Uri.Authority; quarantine = $quarantine
                 condition = (ConvertTo-ConditionFact -Condition $s.Condition -Unit "$($s.Unit)"); text = (Format-SearchCondition $s.Condition); interrupted = [bool]$s.Interrupted; doubt = "$($s.Doubt)"
             }
         }
         $request = New-PlanRequest -Name $target -With $with
         Write-ShellLog -Action 'Plan' -Target $target -Result STARTED -Details "$(Format-SearchCondition $s.Condition)$(if ($Exclude) { "; left out: $($Exclude -join ', ')" }); nothing is copied or deleted"
         $said = $target
-        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Plan'; plan = $number; search = $r.Search.Number; leftOut = @($Exclude) }
+        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Plan'; plan = $number; search = $r.Search.Number; searchResult = $r.Search.Outcome; leftOut = @($Exclude) }
         $making = @{ Entry = $entry; Number = $number; Path = $path; Target = $target; Job = $null }
         $making.Job = Start-Request -Request $request -State @{ Making = $making } -OnComplete {
             param($result, $state)
@@ -190,10 +228,10 @@ function Complete-IncidentPlan {
         try {
             $null = Add-IncidentEntry -Incident $r.Folder -Type PLAN -With @{
                 of = $Making.Entry; plan = $Making.Number; file = (Split-Path $Making.Path -Leaf); sha256 = $Plan.Sha256; made = $f.made; until = $f.until; uptime = $f.uptime
-                computer = $f.computer; operator = $f.operator; server = $f.server; ews = $f.ews; condition = $f.condition; counts = $f.counts
+                computer = $f.computer; operator = $f.operator; server = $f.server; ews = $f.ews; searchResult = $f.searchResult; searched = $f.searched; doubt = $f.doubt; quarantine = $f.quarantine; condition = $f.condition; counts = $f.counts
             }
             $c = $f.counts
-            Write-ShellLog -Action 'Plan' -Target $Making.Target -Result OK -Details "$((Get-PlanState -Fact $f).Text); on hold $($c.onHold); hold not known $($c.holdNotKnown); not read $($c.notRead); left out $($c.leftOut); similar $($c.similar); held back $($c.heldBack); in Recoverable Items $($c.recoverable); SHA-256 $($Plan.Sha256)"
+            Write-ShellLog -Action 'Plan' -Target $Making.Target -Result OK -Details "$((Get-PlanState -Fact $f).Text); on hold $($c.onHold); hold not known $($c.holdNotKnown); not read $($c.notRead); left out $($c.leftOut); calendar entries $($c.calendar), of other meetings $($c.calendarHeld); not mail $($c.notMail); similar $($c.similar); held back $($c.heldBack); in Recoverable Items $($c.recoverable); SHA-256 $($Plan.Sha256)"
         } catch { $Failure = "$_" }
     }
     if ($Failure) {
@@ -260,6 +298,7 @@ function Test-IncidentPlan {
         if ($script:AppState.Connected) { $now.Server = "$($script:AppState.Server)" }
         if ($script:App.Ews.Answer -and $script:App.Ews.Answer.Ok) { $now.Ews = ([uri]$script:App.Ews.Answer.Address).Authority }
         if ($Condition) { $now.Condition = try { Get-ConditionKey (ConvertTo-ConditionFact -Condition (Get-TabCondition -Tab 'Incident') -Unit "$($script:App.Ui.Incident.TxtUnit.Text)".Trim()) } catch { 'not valid' } }
+        try { $now.Quarantine = Get-SetQuarantine } catch { Write-AsyncLog ERROR "$_" }
         $why = Get-PlanReason -Fact $p.Fact @now
     }
     if ($why) { Set-PlanExpired -Reason $why }
@@ -340,8 +379,13 @@ function Show-IncidentPlan {
     $more = @(
         "Searched for: $($p.Fact.text)$(if ("$($p.Fact.condition.unit)") { ", only in $($p.Fact.condition.unit)" })."
         if ($p.Fact.interrupted) { 'The search was stopped before its end' }
+        if ($searched = ConvertTo-UtcTime $p.Fact.searched) { "Searched at $(Format-LocalTime $searched), $(Format-Age ((ConvertTo-UtcTime $p.Fact.made) - $searched).TotalSeconds) before the plan" }
+        if ($c.calendar) { "$(Format-Count $c.calendar 'calendar entry') of the invitation among them" }
         if ($c.notRead) { "$(Format-Count $c.notRead mailbox) could not be checked: the message may be there too" }
         if ($c.heldBack) { "$(Format-Count $c.heldBack message) held back: only the beginning of the MessageId is known" }
+        if ($c.calendarHeld) { "$(Format-Count $c.calendarHeld 'calendar entry') held back: somebody else than the sender of the invitation has called the meeting. Export list names them" }
+        if ($c.notMail) { "$(Format-Count $c.notMail message) not in the plan: a contact, a task or the like, not mail" }
+        if ($c.leftOut) { "$(Format-Count $c.leftOut mailbox) left out by you with $(Format-Count $c.leftOutMessages message)$(if ($c.leftOutNotRead) { ", $($c.leftOutNotRead) of them could not be checked" })" }
         if ($c.recoverable) { "$(Format-Count $c.recoverable message) in Recoverable Items not in the plan: this version leaves them there" }
         if ("$($p.Fact.doubt)") { "$($p.Fact.doubt)" }
         if ($r.Warning) { $r.Warning }
@@ -349,6 +393,8 @@ function Show-IncidentPlan {
     )
     $ui.LblDetail.Text = $more -join "`n"
     $ui.LblDetail.Visibility = 'Visible'
+    # A tick that is changed now would not be in the plan that is being made
+    $ui.GridPlan.IsEnabled = -not $r.Making
     $ui.BtnNewPlan.Visibility = if ($other -and -not $r.Making) { 'Visible' } else { 'Collapsed' }
     $ui.BtnSearchAgain.Visibility = if ($p.Reason) { 'Visible' } else { 'Collapsed' }
     $ui.BtnBack.Visibility = 'Visible'
@@ -370,7 +416,9 @@ function Export-IncidentPlan {
     try {
         $path = Get-SavePath -DefaultName "$($p.Fact.incident)-plan-$($p.Number)"
         if (-not $path) { return }
-        $null = Start-Request -Request (New-PlanExportRequest -PlanPath $p.Path -Sha256 $p.Sha256 -Path $path) -State @{ Path = $path } -OnComplete {
+        # The dialog may have been open for long
+        $null = Test-IncidentPlan
+        $null = Start-Request -Request (New-PlanExportRequest -PlanPath $p.Path -Sha256 $p.Sha256 -Path $path -Reason $p.Reason) -State @{ Path = $path } -OnComplete {
             param($result, $state)
             Set-ShellStatus "Exported $([int]@($result)[0]) rows to $($state.Path)"
         } -OnError {
@@ -429,6 +477,8 @@ function Open-ChosenIncident {
     try {
         $lock = Lock-Incident -Path $path -Tries 4
         $script:App.Incident.Opening = New-IncidentHandle -Path $path -Lock $lock
+        # A line that a power cut has left without its end. No server is asked
+        Repair-IncidentJournal -Incident $script:App.Incident.Opening
         $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows) -OnComplete {
             param($result)
             Complete-IncidentOpen -Answer (@($result) | Select-Object -First 1)
@@ -465,13 +515,15 @@ function Complete-IncidentOpen {
     $r = $script:App.Incident.Record = New-IncidentRecord
     $r.Folder = $folder
     $r.Warning = $Answer.Warning
-    $r.Search = @{ Entry = 0; Number = [int]$intent.search; Scope = "$($intent.scope)"; ScopeSha = "$($intent.scopeSha256)" }
+    $r.Search = @{ Entry = 0; Number = [int]$intent.search; Scope = "$($intent.scope)"; ScopeSha = "$($intent.scopeSha256)"; Outcome = $(if ($before) { [int]$before.n } else { 0 }); Former = $null }
 
     $s = New-TabSearch -Tab 'Incident'
     $s.Phase = 'Ended'; $s.Condition = $Answer.Condition; $s.Mailbox = $Answer.Mailbox; $s.Progress = $Answer.Progress; $s.Map = $Answer.Map
     $s.Connection = @{ Uri = [uri]"https://$($intent.ews)/" }
     $s.Unit = "$($intent.condition.unit)"; $s.Target = "$($intent.target)"; $s.Where = "$($intent.where)"; $s.Doubt = "$($intent.doubt)"; $s.Server = "$($intent.server)"
     $s.Control = $Answer.Control
+    $s.Parts = $Answer.Parts
+    $s.Age = $Answer.Age
     $s.Control.Stop = $true
     $s.Control.Told = $true
     $s.Interrupted = -not $done -or $done.interrupted -eq $true
@@ -515,9 +567,8 @@ function Remove-ChosenIncident {
     $folder = $null
     try {
         $folder = New-IncidentHandle -Path $path -Lock (Lock-Incident -Path $path -Tries 4)
-        $journal = Read-IncidentJournal -Path $path
-        if ($journal.Damage) { throw "$($journal.Damage). It stays in the list as long as its folder is there" }
-        $folder.Next = $journal.Next
+        Repair-IncidentJournal -Incident $folder
+        if ($folder.Damage) { throw "$($folder.Damage). It stays in the list as long as its folder is there" }
         Write-ShellLog -Action 'Take off the list' -Target $number -Result STARTED -Details 'The folder stays'
         try { $null = Add-IncidentEntry -Incident $folder -Type ENDED -With @{ reason = 'taken off the list by the operator' } }
         catch { $why = "$_"; Write-ShellLog -Action 'Take off the list' -Target $number -Result FAILED -Details $why; throw $why }

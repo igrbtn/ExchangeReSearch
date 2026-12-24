@@ -62,6 +62,11 @@
                 </DockPanel>
                 <TextBlock Text="1 to 240. Counts for the next plan, one that is made keeps its time." Style="{DynamicResource LaterText}"/>
                 <DockPanel>
+                  <TextBlock Text="Search for a plan not older than, hours:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
+                  <TextBox x:Name="TxtSearchValid" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Search for a plan not older than, hours"/>
+                </DockPanel>
+                <TextBlock Text="1 to 24. The oldest part of the search counts. A plan is never valid beyond it." Style="{DynamicResource LaterText}"/>
+                <DockPanel>
                   <TextBlock Text="Always leave out these mailboxes:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <StackPanel DockPanel.Dock="Right">
                     <Button Content="Add..." Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>

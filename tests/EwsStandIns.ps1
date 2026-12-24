@@ -158,6 +158,7 @@ $script:AnswerBox = {
                 if ($i.Folder -cne $p.Id -or ($mid -and $i.Mid.IndexOf($mid[0], [StringComparison]::OrdinalIgnoreCase) -lt 0) -or ($keys -and $i.Key -cnotin $keys)) { continue }
                 $kind = if ($i.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
                 $key = if ($i.Key) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($i.Key)</t:Value></t:ExtendedProperty>" } else { '' }
+                if ($i.Organizer) { $key += "<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x5d02`"/><t:Value>$($i.Organizer)</t:Value></t:ExtendedProperty>" }
                 "<t:$kind><t:ItemId Id=`"$($i.Id)`"/><t:ParentFolderId Id=`"$($i.Folder)`"/><t:ItemClass>$($i.Class)</t:ItemClass><t:Subject>$(& $x $i.Subject)</t:Subject><t:DateTimeReceived>2026-12-24T01:02:03Z</t:DateTimeReceived><t:Size>2049</t:Size><t:HasAttachments>false</t:HasAttachments>$key<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>U0s=</t:Value></t:ExtendedProperty><t:From><t:Mailbox><t:Name>$(& $x '=N')</t:Name><t:EmailAddress>s@x.test</t:EmailAddress></t:Mailbox></t:From><t:InternetMessageId>$(& $x $i.Mid)</t:InternetMessageId></t:$kind>"
             }
         }

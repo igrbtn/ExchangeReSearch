@@ -9,13 +9,16 @@
     The other files are written beside their place and then renamed: there is a whole one or
     none. None of them is ever written again or removed by this program.
     What is damaged is named. Such an incident can be looked at, but nothing is added to it.
+    One damage is repaired: a last line without its end, which a power cut leaves behind.
 #>
 
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
-$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED'
+$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
 $script:IncidentActions = 'Search', 'Plan'
+# More entries than any journal has: such a number is damage
+$script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
 
 function Get-IncidentRoot {
@@ -135,7 +138,7 @@ function New-Incident {
         Add-PrivateFolder -Path $root
         $year = [datetime]::Now.Year
         $last = 0
-        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d+)$' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
+        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d{1,9})\z' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
         for ($n = $last + 1; ; $n++) {
             $path = Join-Path $root ('INC-{0}-{1:0000}' -f $year, $n)
             Add-PrivateFolder -Path $path
@@ -159,6 +162,14 @@ function Close-Incident {
 
 # --- The journal -------------------------------------------------------------
 
+function Save-StreamByte {
+    # To the disk, not only to Windows: what comes next relies on it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Stream, [byte[]]$Bytes)
+    $Stream.Write($Bytes, 0, $Bytes.Length)
+    $Stream.Flush($true)
+}
+
 function Add-IncidentEntry {
     <#
     .SYNOPSIS
@@ -177,7 +188,7 @@ function Add-IncidentEntry {
         $stream = [System.IO.File]::Open((Join-Path $Incident.Path 'journal.jsonl'), 'OpenOrCreate', 'ReadWrite', 'Read')
         try {
             $end = $stream.Seek(0, 'End')
-            try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
+            try { Save-StreamByte -Stream $stream -Bytes $bytes }
             catch {
                 $why = $_
                 # A full disk may have taken half a line
@@ -195,26 +206,33 @@ function Read-IncidentJournal {
     .SYNOPSIS
         Entries of the journal in a folder, and Damage: what is wrong with it, or nothing. A
         damaged line is named and left out, the rest is there. Never throws for what is in the file.
+    .DESCRIPTION
+        Torn is a last line without its end: Line, From (its first byte), Bytes and Text. It was
+        never on the disk as a whole, so nobody has acted on it. It is no damage and no entry;
+        Repair-IncidentJournal cuts it off.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
-    $r = [PSCustomObject]@{ Entries = @(); Damage = ''; Next = 1 }
+    $r = [PSCustomObject]@{ Entries = @(); Damage = ''; Next = 1; Torn = $null }
     $wrong = @()
     try {
         $stream = [System.IO.File]::Open((Join-Path $Path 'journal.jsonl'), 'Open', 'Read', 'ReadWrite')
-        try { $text = (New-Object System.IO.StreamReader $stream, $script:IncidentUtf8).ReadToEnd() } finally { $stream.Dispose() }
+        $all = New-Object System.IO.MemoryStream
+        try { $stream.CopyTo($all) } finally { $stream.Dispose() }
+        $bytes = $all.ToArray()
     } catch { $r.Damage = "the journal cannot be read: $(Get-PlainError $_)"; return $r }
+    # Behind the end of the last line there is nothing, or a line that was not written to its end
+    $end = [Array]::LastIndexOf($bytes, [byte]10) + 1
     $line = 0
     $entries = New-Object System.Collections.ArrayList
-    $parts = $text -split "`n"
+    $parts = @(if ($end -gt 0) { $script:IncidentUtf8.GetString($bytes, 0, $end - 1) -split "`n" })
     foreach ($part in $parts) {
         $line++
-        # Behind the end of the last line there is nothing
-        if ($line -eq $parts.Count -and -not $part) { continue }
         $e = try { ConvertFrom-Json -InputObject $part -ErrorAction Stop } catch { $null }
         if ($null -eq $e -or $e -isnot [System.Management.Automation.PSCustomObject] -or $e.n -isnot [ValueType] -or -not $e.v) { $wrong += "line $line of the journal is damaged"; continue }
         if ($e.v -isnot [ValueType] -or $e.v -gt $script:IncidentFormat) { $wrong = @("it was written by a newer version of the program (format $($e.v), this version knows $script:IncidentFormat)"); break }
-        if ($line -eq $parts.Count) { $wrong += "line $line of the journal has no end" }
+        # Before it is made a number of this program
+        if ($e.n -lt 1 -or $e.n -gt $script:IncidentMostEntries) { $wrong += "line $line of the journal has the impossible number $($e.n)"; continue }
         if ($script:IncidentTypes -cnotcontains $e.type) { $wrong += "line $line of the journal is of a kind this version does not know: $($e.type)"; continue }
         if ($e.type -cin 'INTENT', 'RESULT' -and $script:IncidentActions -cnotcontains $e.action) { $wrong += "line $line of the journal is an action this version does not know: $($e.action)" }
         if ($e.n -ne $r.Next) { $wrong += "in line $line of the journal the entry $($r.Next) should be and $($e.n) is" }
@@ -222,10 +240,50 @@ function Read-IncidentJournal {
         $e | Add-Member -NotePropertyName Time -NotePropertyValue (ConvertTo-UtcTime $e.at)
         $null = $entries.Add($e)
     }
+    if ($end -lt $bytes.Length) {
+        $r.Torn = [PSCustomObject]@{ Line = $line + 1; From = $end; Bytes = $bytes.Length - $end; Text = $script:IncidentUtf8.GetString($bytes, $end, $bytes.Length - $end) }
+        if ($r.Torn.Text -match '^\{"v":(\d{1,9})' -and [int]$Matches[1] -gt $script:IncidentFormat) { $wrong = @("it was written by a newer version of the program (format $($Matches[1]), this version knows $script:IncidentFormat)") }
+    }
     if ($wrong.Count -eq 0 -and ($entries.Count -eq 0 -or $entries[0].type -cne 'INCIDENT')) { $wrong += 'the journal has no beginning' }
     $r.Entries = @($entries)
     $r.Damage = "$($wrong[0])$(if ($wrong.Count -gt 1) { " (and $($wrong.Count - 1) more)" })"
     $r
+}
+
+function Repair-IncidentJournal {
+    <#
+    .SYNOPSIS
+        Cut off the last line of a journal when it has no end, and write down what was cut.
+        Nothing else is ever repaired. The caller holds the lock; the handle gets Next and Damage.
+    .DESCRIPTION
+        What is cut goes into a file of its own first: a crash after the cut would lose it.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Incident)
+    if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
+    $journal = Read-IncidentJournal -Path $Incident.Path
+    $Incident.Next = $journal.Next
+    $Incident.Damage = $journal.Damage
+    $torn = $journal.Torn
+    if (-not $torn -or $journal.Damage) { return }
+    try {
+        $path = Get-IncidentFilePath -Path $Incident.Path -Kind 'cut' -Number (Get-NextFileNumber -Path $Incident.Path -Kind 'cut')
+        $null = Write-IncidentFile -Path $path -Kind 'cut' -Fact ([ordered]@{ incident = $Incident.Number; line = $torn.Line; from = $torn.From; bytes = $torn.Bytes; text = $torn.Text })
+        $stream = [System.IO.File]::Open((Join-Path $Incident.Path 'journal.jsonl'), 'Open', 'ReadWrite', 'Read')
+        try {
+            if ($stream.Length -ne $torn.From + $torn.Bytes) { throw 'it has changed meanwhile' }
+            $stream.SetLength($torn.From)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        $null = Add-IncidentEntry -Incident $Incident -Type CUT -With @{ line = $torn.Line; bytes = $torn.Bytes; entry = (Get-TornType -Text $torn.Text); file = (Split-Path $path -Leaf) }
+    } catch { throw "The last line of the journal has no end and could not be cut off: $(Get-PlainError $_)" }
+}
+
+function Get-TornType {
+    # What kind of entry a line without an end was to be, or nothing when that is not in it
+    [CmdletBinding()]
+    param([string]$Text)
+    if ($Text -cmatch '"type":"([A-Z]+)"') { $Matches[1] } else { '' }
 }
 
 # --- The other files ---------------------------------------------------------
@@ -248,6 +306,8 @@ function Write-IncidentFile {
         after it. Line 2 has the facts, every line after that is one mailbox or one message.
     .PARAMETER Line
         JSON texts, one for each line.
+    .NOTES
+        The file is read again before it counts: its bytes against the SHA-256, and its lines.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][System.Collections.IDictionary]$Fact, [AllowEmptyCollection()][string[]]$Line = @())
@@ -258,7 +318,12 @@ function Write-IncidentFile {
     $head = $script:IncidentUtf8.GetBytes("$(ConvertTo-Json -InputObject ([ordered]@{ format = 'ExchangeReSearch'; kind = $Kind; version = $script:IncidentFormat; lines = $Line.Count + 1; sha256 = $sha }) -Compress)`n")
     if ([System.IO.File]::Exists($Path)) { throw "$(Split-Path $Path -Leaf) is there already" }
     $stream = [System.IO.File]::Open("$Path.new", 'Create', 'Write', 'None')
-    try { $stream.Write($head, 0, $head.Length); $stream.Write($body, 0, $body.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    try { Save-StreamByte -Stream $stream -Bytes $head; Save-StreamByte -Stream $stream -Bytes $body } finally { $stream.Dispose() }
+    # Before it gets its name: what cannot be read again is no file of an incident
+    $back = @{}
+    $why = Test-IncidentFile -Path "$Path.new" -Sha256 $sha -Content $back
+    if (-not $why -and $back.Text.Length - $back.Text.Replace("`n", '').Length -ne $back.Lines) { $why = 'one of its lines has a line break in it' }
+    if ($why) { throw "$(Split-Path $Path -Leaf) was not written as it should be: $why" }
     # Refuses a file that has come meanwhile
     [System.IO.File]::Move("$Path.new", $Path)
     $sha
@@ -307,7 +372,7 @@ function Get-NextFileNumber {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Kind)
     $last = 0
-    foreach ($f in [System.IO.Directory]::GetFiles($Path, "$Kind-*.jsonl*")) { if ((Split-Path $f -Leaf) -match "^$Kind-(\d+)\.jsonl" -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
+    foreach ($f in [System.IO.Directory]::GetFiles($Path, "$Kind-*.jsonl*")) { if ((Split-Path $f -Leaf) -match "^$Kind-(\d{1,9})\.jsonl" -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
     $last + 1
 }
 

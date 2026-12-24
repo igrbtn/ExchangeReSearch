@@ -7,7 +7,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Item = {
         param([string]$Id = 'i1', [hashtable]$With = @{})
-        $i = [PSCustomObject]@{ Mailbox = 'a@x.test'; Type = 'Message'; InArchive = $false; InRecoverable = $false; FolderPath = '\Inbox'; FolderId = 'F1'; ItemId = $Id; ItemClass = 'IPM.Note'; Exact = $true; MessageId = '<a@x.test>'; Cut = $false; SearchKey = 'U0s='; MeetingKey = ''; Subject = 'Pay "now"'; SenderName = 'S'; SenderAddress = 's@x.test'; Received = [datetime]::SpecifyKind([datetime]'2026-12-24T01:02:03', 'Utc'); HasAttachment = $false; Size = 2049 }
+        $i = [PSCustomObject]@{ Mailbox = 'a@x.test'; Type = 'Message'; InArchive = $false; InRecoverable = $false; FolderPath = '\Inbox'; FolderId = 'F1'; ItemId = $Id; ItemClass = 'IPM.Note'; Exact = $true; MessageId = '<a@x.test>'; Cut = $false; SearchKey = 'U0s='; MeetingKey = ''; Organizer = ''; Subject = 'Pay "now"'; SenderName = 'S'; SenderAddress = 's@x.test'; Received = [datetime]::SpecifyKind([datetime]'2026-12-24T01:02:03', 'Utc'); HasAttachment = $false; Size = 2049 }
         foreach ($k in $With.Keys) { $i.$k = $With[$k] }
         $i
     }
@@ -25,7 +25,9 @@ BeforeAll {
     }
     $script:Fact = { param([string]$Hold = 'no', [string]$Guid = 'g1') [PSCustomObject]@{ Guid = $Guid; Type = 'UserMailbox'; Hold = $Hold; HoldKind = $(if ($Hold -eq 'yes') { 'litigation hold' } else { '' }); Archive = 'no'; Dn = "CN=$Guid"; Why = $(if ($Hold -eq 'not known') { 'no answer' } else { '' }); Alias = @() } }
     $script:Facts = [ordered]@{ incident = 'INC-2026-0001'; plan = 1; made = '2026-12-24T09:00:00.000Z'; until = '2026-12-24T09:15:00.000Z'; uptime = 1000.5; computer = 'PC1'; operator = 'D\op'; server = 'EX1'; ews = 'mail.x.test'; quarantine = 'q@x.test'; condition = (ConvertTo-ConditionFact -Condition (New-SearchCondition -MessageId 'a@x.test')); text = 'MessageId a@x.test' }
-    $script:Content = { param([hashtable]$With = @{}) New-PlanContent -Mailbox $script:Mailbox -Progress $script:Progress -Fact @{} -With $script:Facts @With }
+    $script:Content = { param([hashtable]$With = @{}) $a = @{ Condition = (New-SearchCondition -MessageId 'a@x.test'); With = $script:Facts }; foreach ($k in $With.Keys) { $a[$k] = $With[$k] }; New-PlanContent -Mailbox $script:Mailbox -Progress $script:Progress -Fact @{} @a }
+    # Parts of a search: number -> hours ago
+    $script:Part = { param([hashtable]$Hours) $p = @{}; foreach ($n in $Hours.Keys) { $p["$n"] = [PSCustomObject]@{ search = $n; ended = (Format-UtcTime ([datetime]::UtcNow.AddHours(-$Hours[$n]))); uptime = (Get-UptimeSec) - 3600 * $Hours[$n]; computer = [Environment]::MachineName } }; $p }
     $script:Counts = { param($Content) ($Content.Fact.counts.GetEnumerator() | Where-Object Value | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ' }
     $script:Rows = { param($Content) $Content.Line | ConvertFrom-Json }
 }
@@ -33,15 +35,15 @@ BeforeAll {
 Describe 'What comes into a plan' {
     It 'every message with its ids, every mailbox with its properties, and numbers that add up' {
         & $script:Search ([ordered]@{
-            'a@x.test' = @{ Found = @((& $script:Item 'i1'), (& $script:Item 'I1' @{ InArchive = $true; FolderPath = '\Old' })); Fact = (& $script:Fact 'yes' 'gA') }
-            'b@x.test' = @{ Found = @(& $script:Item 'i2' @{ Type = 'Meeting'; ItemClass = 'IPM.Appointment'; MessageId = '' }); Bad = 'archive: refused' }
+            'a@x.test' = @{ Found = @((& $script:Item 'i1' @{ ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = 'K1'; Organizer = 'S@x.test' }), (& $script:Item 'I1' @{ InArchive = $true; FolderPath = '\Old' })); Fact = (& $script:Fact 'yes' 'gA') }
+            'b@x.test' = @{ Found = @(& $script:Item 'i2' @{ Type = 'Meeting'; ItemClass = 'IPM.Appointment'; MessageId = ''; MeetingKey = 'K1'; Organizer = 's@x.test' }); Bad = 'archive: refused' }
             'c@x.test' = @{ NotExact = @(& $script:Item 'i3' @{ Exact = $false }) }
             'd@x.test' = @{ Bad = 'no answer' }
             'e@x.test' = @{ Found = @((& $script:Item 'i4' @{ InRecoverable = $true }), (& $script:Item 'i5' @{ Type = 'Other' }), (& $script:Item 'i6' @{ Cut = $true })) }
             'f@x.test' = @{ Found = @(& $script:Item 'i7'); Fact = (& $script:Fact 'not known') }
         })
         $p = & $script:Content
-        & $script:Counts $p | Should -Be 'messages=4 mailboxes=3 onHold=1 holdNotKnown=1 scope=6 read=4 notRead=2 similar=1 heldBack=1 recoverable=1 notMail=1'
+        & $script:Counts $p | Should -Be 'messages=4 mailboxes=3 onHold=1 holdNotKnown=1 scope=6 read=4 notRead=2 similar=1 heldBack=1 recoverable=1 notMail=1 calendar=1'
         $rows = @(& $script:Rows $p)
         (@($rows | Where-Object t -EQ 'item' | ForEach-Object { "$($_.no):$($_.itemId)" }) -join ' ') | Should -BeExactly '1:i1 2:I1 3:i2 4:i7'
         $one = @($rows | Where-Object t -EQ 'item')[1]
@@ -54,7 +56,7 @@ Describe 'What comes into a plan' {
     It 'a mailbox without a tick is named, and so are its messages' {
         & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1') }; 'b@x.test' = @{ Found = @((& $script:Item 'i2'), (& $script:Item 'i3')); Bad = 'part' } })
         $p = & $script:Content @{ Exclude = @('B@X.test') }
-        & $script:Counts $p | Should -Be 'messages=1 mailboxes=1 scope=2 read=1 leftOut=1 leftOutMessages=2'
+        & $script:Counts $p | Should -Be 'messages=1 mailboxes=1 scope=2 read=1 leftOut=1 leftOutMessages=2 leftOutNotRead=1'
         @(& $script:Rows $p | Where-Object address -EQ 'b@x.test')[0].state | Should -Be 'left out'
         @(& $script:Rows $p | Where-Object itemId -In 'i2', 'i3').Count | Should -Be 0
     }
@@ -81,9 +83,47 @@ Describe 'What comes into a plan' {
         { & $script:Content @{ Exclude = $Out } } | Should -Throw $Say
     }
 
+    It 'a message that is not the one searched for refuses the plan, whoever has called it exact' {
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1') } })
+        { & $script:Content @{ Condition = (New-SearchCondition -MessageId 'zzz@x.test') } } | Should -Throw '*is not the one that was searched for: its MessageId is <a@x.test>*'
+        # Without a MessageId in the conditions there is nothing to compare
+        { & $script:Content @{ Condition = (New-SearchCondition -Subject 'Pay') } } | Should -Not -Throw
+    }
+
+    It 'a calendar entry comes in only when the sender of the invitation has called the meeting: <Name>' -TestCases @(
+        @{ Name = 'the same'; Invite = @{}; Entry = @{}; In = 1; Say = '' }
+        @{ Name = 'the key of a meeting of somebody else'; Invite = @{ Organizer = 'evil@y.test' }; Entry = @{}; In = 0; Say = 'the meeting was called by boss@x.test, and the invitation is from evil@y.test' }
+        @{ Name = 'organizer not known'; Invite = @{}; Entry = @{ Organizer = '' }; In = 0; Say = 'who has called this meeting is not known' }
+        @{ Name = 'sender not known'; Invite = @{ Organizer = '' }; Entry = @{}; In = 0; Say = 'no invitation that was found for certain belongs to it' }
+        @{ Name = 'another key'; Invite = @{ MeetingKey = 'k1' }; Entry = @{}; In = 0; Say = 'no invitation that was found for certain belongs to it' }
+        @{ Name = 'only the answer of a guest'; Invite = @{ ItemClass = 'IPM.Schedule.Meeting.Resp.Pos' }; Entry = @{}; In = 0; Say = 'no invitation that was found for certain belongs to it' }
+        @{ Name = 'an invitation that is not proven'; Invite = @{ Cut = $true }; Entry = @{}; In = 0; Say = 'no invitation that was found for certain belongs to it' }
+        @{ Name = 'a cancellation'; Invite = @{ ItemClass = 'IPM.Schedule.Meeting.Canceled' }; Entry = @{}; In = 1; Say = '' }
+    ) {
+        $request = @{ ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = 'K1'; Organizer = 'boss@x.test' }; foreach ($k in $Invite.Keys) { $request[$k] = $Invite[$k] }
+        $own = @{ Type = 'Meeting'; ItemClass = 'IPM.Appointment'; MessageId = ''; MeetingKey = 'K1'; Organizer = 'BOSS@x.test'; Subject = 'Board' }; foreach ($k in $Entry.Keys) { $own[$k] = $Entry[$k] }
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @((& $script:Item 'i1' $request), (& $script:Item 'i5')) }; 'b@x.test' = @{ Found = @(& $script:Item 'i2' $own) } })
+        $p = & $script:Content
+        "$($p.Fact.counts.calendar) $($p.Fact.counts.calendarHeld)" | Should -Be "$In $(1 - $In)"
+        $rows = @(& $script:Rows $p)
+        @($rows | Where-Object { $_.t -eq 'item' -and $_.itemId -ceq 'i2' }).Count | Should -Be $In
+        $held = @($rows | Where-Object { $_.t -eq 'skipped' -and $_.itemId -ceq 'i2' })
+        "$($held.skip)|$($held.why)|$($held.subject)" | Should -Be $(if ($In) { '||' } else { "calendar entry held back|$Say|Board" })
+        "$(@($rows | Where-Object address -EQ 'b@x.test')[0].calendar)" | Should -Be "$In"
+    }
+
+    It 'is refused when only entries of other meetings are left, and says so' {
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1' @{ Type = 'Meeting'; MessageId = ''; MeetingKey = 'K'; Organizer = 'x@x.test' }) } })
+        { & $script:Content } | Should -Throw '*1 calendar entry of a meeting that somebody else has called'
+    }
+
     It 'never takes messages of the quarantine, nor a list that does not add up' {
         & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1') } })
         { & $script:Content @{ Quarantine = 'A@x.test' } } | Should -Throw '*is the quarantine mailbox*'
+        $script:Mailbox += [PSCustomObject]@{ Address = 'q@x.test'; Fact = $null }; $script:Progress['q@x.test'] = New-MailboxResult -Address 'q@x.test'
+        { & $script:Content @{ Quarantine = 'q@x.test' } } | Should -Throw '*is the quarantine mailbox now*' -Because 'without a message, and also left out'
+        { & $script:Content @{ Quarantine = 'q@x.test'; Exclude = @('q@x.test') } } | Should -Throw '*is the quarantine mailbox now*'
+        { & $script:Content } | Should -Not -Throw
         $script:Progress['z@x.test'] = New-MailboxResult -Address 'z@x.test'
         { & $script:Content } | Should -Throw '*does not add up*'
     }
@@ -142,6 +182,28 @@ Describe 'Properties of the mailboxes' {
             { Read-PlanMailbox -Mailbox $script:Two } | Should -Throw '*a@x.test is another mailbox now*'
         }
 
+        It 'a mailbox that has lost the address refuses the plan: <Name>' -TestCases @(@{ Name = 'one by one'; Most = 50 }, @{ Name = 'with one list'; Most = 1 }) {
+            $script:PlanSingleReads = $Most
+            try {
+                $script:Give = { param($Id) $b = $Id -ne 'CN=ga'; & $script:Raw @{ ExchangeGuid = 'ga'; EmailAddresses = @('SMTP:new@x.test', 'x500:a@x.test') } }
+                { Read-PlanMailbox -Mailbox $script:Two } | Should -Throw '*searched as a@x.test does not have this address any more*'
+            } finally { $script:PlanSingleReads = 50 }
+        }
+
+        It 'addresses that did not come are not known, and so is the rest' {
+            $script:Give = { param($Id) & $script:Raw @{ ExchangeGuid = $Id.Substring(3) } @('EmailAddresses') }
+            $f = Read-PlanMailbox -Mailbox $script:Two
+            "$($f['a@x.test'].Hold)|$($f['a@x.test'].Why)" | Should -Be 'not known|Exchange did not give the addresses of the mailbox'
+        }
+
+        It 'after the connection was cut no other mailbox is asked for' {
+            $script:Give = { throw 'the session is gone' }
+            Mock Test-ConnectionCut { $true }
+            $f = Read-PlanMailbox -Mailbox $script:Two
+            $script:Asked.Count | Should -Be 1
+            "$($f['a@x.test'].Why)|$($f['b@x.test'].Why)|$($f['b@x.test'].Hold)" | Should -Be 'the session is gone|the session is gone|not known'
+        }
+
         It 'without the cmdlet nothing is known' {
             Remove-Item function:Get-Mailbox
             Mock Get-Command {} -ParameterFilter { $Name -eq 'Get-Mailbox' }
@@ -169,7 +231,7 @@ Describe 'A MessageId that was cut' {
         (@($r.Found | ForEach-Object { "$($_.ItemId) $($_.Cut) $($_.MessageId.Length)" }) -join ',') | Should -Be 'w False 309,g True 255'
         (@($r.NotExact | ForEach-Object { "$($_.ItemId) $($_.Exact)" }) -join ',') | Should -Be 'o False'
         "$($script:Control.Messages) $($script:Control.Cut) $($script:Control.Similar)" | Should -Be '2 1 1'
-        $p = & $script:Content @{ HeldWhy = $why }
+        $p = & $script:Content @{ HeldWhy = $why; Condition = $script:Cond }
         & $script:Counts $p | Should -Be 'messages=1 mailboxes=1 scope=1 read=1 similar=1 heldBack=1'
         @(& $script:Rows $p | Where-Object skip -EQ 'held back')[0].why | Should -BeLike '*: ErrorItemNotFound*'
         $script:Box.Mailbox | Should -Be 'a@x.test'
@@ -185,7 +247,22 @@ Describe 'A MessageId that was cut' {
         Mock Send-EwsBytes { throw (New-EwsFailure -Kind Cut -Text 'broke') }
         $why = Confirm-CutMessage -Connection $script:Conn -Progress $script:Progress -Control $script:Control -Condition $script:Cond -Address 'a@x.test'
         "$($why['w'])|$(@($script:Progress['a@x.test'].Found | Where-Object Cut).Count)" | Should -Be 'broke|3'
-        { & $script:Content @{ HeldWhy = $why } } | Should -Throw '*3 held back*'
+        { & $script:Content @{ HeldWhy = $why; Condition = $script:Cond } } | Should -Throw '*3 held back*'
+    }
+
+    It 'the same header under the id of another message proves nothing' {
+        $script:Box.Tamper = { param($t) $t.Replace('Id="w"', 'Id="W"') }
+        $h = Read-EwsMessageId -Connection $script:Conn -Mailbox 'a@x.test' -ItemId 'w', 'o'
+        "$($h['w'].Error)|$($h['o'].Error)" | Should -Be 'the server answered with another message|'
+        $why = Confirm-CutMessage -Connection $script:Conn -Progress $script:Progress -Control $script:Control -Condition $script:Cond -Address 'a@x.test'
+        $why['w'] | Should -Be 'the server answered with another message'
+        @($script:Progress['a@x.test'].Found | Where-Object { $_.ItemId -ceq 'w' })[0].Cut | Should -BeTrue
+    }
+
+    It 'fewer answers than questions prove nothing for any of them' {
+        $script:Box.Tamper = { param($t) $t -replace '<m:GetItemResponseMessage ResponseClass="Error">.*?</m:GetItemResponseMessage>' }
+        $h = Read-EwsMessageId -Connection $script:Conn -Mailbox 'a@x.test' -ItemId 'w', 'o', 'g'
+        foreach ($id in 'w', 'o', 'g') { "$($h[$id].Text)|$($h[$id].Error)" | Should -Be '|The server answered for 2 of 3 messages' }
     }
 
     It 'an answer for another message, or a header that begins otherwise, proves nothing' {
@@ -213,6 +290,8 @@ Describe 'Until when a plan may be used' {
         & $script:Why @{ Now = $script:Made.AddSeconds(900); Uptime = 1899.5 } | Should -Be "it was valid until $($script:Made.AddMinutes(15).ToLocalTime().ToString('HH:mm'))"
     }
 
+    It 'the same quarantine mailbox is no reason' { & $script:Why @{ Quarantine = 'Q@x.test' } | Should -BeNullOrEmpty }
+
     It 'without a connection it can still be looked at' { & $script:Why @{ Server = ''; Ews = ''; Condition = '' } | Should -BeNullOrEmpty }
 
     It 'is out of date: <Name>' -TestCases @(
@@ -227,6 +306,8 @@ Describe 'Until when a plan may be used' {
         @{ Name = 'another server'; With = @{ Server = 'EX2' }; Say = 'the window is connected to EX2, and it was made on EX1' }
         @{ Name = 'another EWS address'; With = @{ Ews = 'other.x.test' }; Say = 'mailboxes are read through other.x.test now*' }
         @{ Name = 'other conditions'; With = @{ Condition = 'messageId=b@x.test' }; Say = 'the conditions of the search were changed' }
+        @{ Name = 'another quarantine mailbox'; With = @{ Quarantine = 'a@x.test' }; Say = 'the quarantine mailbox is a@x.test now, and it was q@x.test' }
+        @{ Name = 'no quarantine mailbox any more'; With = @{ Quarantine = '' }; Say = 'the quarantine mailbox is not set now, and it was q@x.test' }
     ) { & $script:Why $With | Should -BeLike $Say }
 
     It 'a plan without a proper time is never valid: <Name>' -TestCases @(@{ Name = 'none'; Fact = @{ until = '' } }, @{ Name = 'text'; Fact = @{ until = 'soon' } }, @{ Name = 'no uptime'; Fact = @{ uptime = $null } }, @{ Name = 'end before the beginning'; Fact = @{ until = '2026-12-24T08:00:00.000Z' } }) {
@@ -244,6 +325,63 @@ Describe 'Until when a plan may be used' {
     }
 }
 
+Describe 'How old a search may be for a plan' {
+    BeforeEach {
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1') }; 'b@x.test' = @{}; 'c@x.test' = @{ Bad = 'refused' } })
+        $n = 0; foreach ($a in 'a@x.test', 'b@x.test', 'c@x.test') { $n++; $script:Progress[$a].Part = $n }
+    }
+
+    It 'the oldest part that is still in use counts' {
+        $age = Get-SearchAge -Progress $script:Progress -Parts (& $script:Part @{ 1 = 1; 2 = 3; 3 = 9 })
+        [math]::Round($age.Seconds / 3600, 2) | Should -Be 3 -Because 'nothing of part 3 is used: its mailbox was not read'
+        $script:Progress['c@x.test'].Found = @(& $script:Item 'i3')
+        [math]::Round((Get-SearchAge -Progress $script:Progress -Parts (& $script:Part @{ 1 = 1; 2 = 3; 3 = 9 })).Seconds / 3600, 2) | Should -Be 9 -Because 'what was found in it is used'
+    }
+
+    It 'cannot be told: <Name>' -TestCases @(
+        @{ Name = 'a part without its time'; Do = { param($p) $p.Remove('2') }; Say = 'when a part of this search was made is not known' }
+        @{ Name = 'a time that is none'; Do = { param($p) $p['2'].ended = 'soon' }; Say = 'when a part of this search was made is not known' }
+        @{ Name = 'the clock was set back'; Do = { param($p) $p['2'].uptime -= 7200 }; Say = 'the clock of this computer was changed since the search' }
+        @{ Name = 'it is of tomorrow'; Do = { param($p) $p['2'].ended = Format-UtcTime ([datetime]::UtcNow.AddDays(1)); $p['2'].computer = 'OTHER' }; Say = 'the clock of this computer was changed since the search' }
+    ) {
+        $p = & $script:Part @{ 1 = 1; 2 = 1; 3 = 1 }
+        & $Do $p
+        (Get-SearchAge -Progress $script:Progress -Parts $p).Wrong | Should -Be $Say
+        { Assert-SearchAge -Progress $script:Progress -Parts $p -Hours 4 } | Should -Throw "*$Say. Search again"
+    }
+
+    It 'the longer one of the two times counts' {
+        $p = & $script:Part @{ 1 = 1; 2 = 1; 3 = 1 }
+        foreach ($k in $p.Keys) { $p[$k].uptime -= 40 }
+        $s = (Get-SearchAge -Progress $script:Progress -Parts $p).Seconds
+        $s | Should -BeGreaterOrEqual 3639
+        $s | Should -BeLessThan 3660
+    }
+
+    It 'after a new start of the computer the clock counts' {
+        $p = & $script:Part @{ 1 = 1; 2 = 2; 3 = 1 }
+        foreach ($k in $p.Keys) { $p[$k].uptime = (Get-UptimeSec) + 5000 }
+        [math]::Round((Get-SearchAge -Progress $script:Progress -Parts $p).Seconds / 3600, 2) | Should -Be 2
+    }
+
+    It 'a plan: <Name>' -TestCases @(
+        @{ Name = 'of a young search has its whole time'; Hours = 1; Minutes = 15 }
+        @{ Name = 'is never valid beyond the limit'; Hours = 3.95; Minutes = 3 }
+        @{ Name = 'is refused when the search is too old'; Hours = 4.01; Minutes = 0 }
+    ) {
+        Mock Read-PlanMailbox { @{} }
+        $path = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).jsonl"
+        $make = { New-DeletionPlan -Path $path -Mailbox $script:Mailbox -Progress $script:Progress -Control $script:Control -Condition (New-SearchCondition -MessageId 'a@x.test') -Connection @{} -With ([ordered]@{ incident = 'I'; plan = 1 }) -Minutes 15 -Hours 4 -Parts (& $script:Part @{ 1 = 0; 2 = $Hours; 3 = 0 }) }
+        if (-not $Minutes) { $make | Should -Throw 'The oldest part of this search is from *not older than 4 hours (Settings). Search again'; Should -Invoke Read-PlanMailbox -Times 0 -Exactly; return }
+        $f = (& $make).Fact
+        [math]::Round(((ConvertTo-UtcTime $f.until) - (ConvertTo-UtcTime $f.made)).TotalMinutes) | Should -Be $Minutes
+        [math]::Round(((ConvertTo-UtcTime $f.made) - (ConvertTo-UtcTime $f.searched)).TotalHours, 1) | Should -Be ([math]::Round($Hours, 1))
+        @(Get-PlanNumber -Fact $f | Where-Object Name -EQ 'Searched')[0].Value | Should -BeLike '20*, * before the plan'
+    }
+
+    It 'the age reads as a person says it' { "$(Format-Age 59)|$(Format-Age 60)|$(Format-Age 3599)|$(Format-Age 7800)|$(Format-Age -5)" | Should -Be 'less than a minute|1 min|59 min|2 h 10 min|less than a minute' }
+}
+
 Describe 'The rows of section 3 that a plan has' {
     BeforeAll { $script:F = [PSCustomObject]@{ until = '2026-12-24T09:15:00.000Z'; counts = [PSCustomObject]@{ messages = 11; mailboxes = 9 } }; $script:At = ([datetime]::SpecifyKind([datetime]'2026-12-24T09:15:00', 'Utc')).ToLocalTime().ToString('HH:mm') }
     It 'Plan ready' { $v = Get-PlanState -Fact $script:F; "$($v.State)|$($v.Text)|$($v.Level)" | Should -BeExactly "Plan ready|11 messages in 9 mailboxes. Valid until $($script:At)|Working" }
@@ -252,8 +390,12 @@ Describe 'The rows of section 3 that a plan has' {
         @{ Name = 'a mailbox was not read'; NotRead = 1; HeldBack = 0; Want = 'Warning' }
         @{ Name = 'a message is held back'; NotRead = 0; HeldBack = 1; Want = 'Warning' }
         @{ Name = 'nothing is open'; NotRead = 0; HeldBack = 0; Want = 'Working' }
+        @{ Name = 'a mailbox was left out'; LeftOut = 1; Want = 'Warning' }
+        @{ Name = 'something is not mail'; NotMail = 1; Want = 'Warning' }
+        @{ Name = 'an entry of another meeting'; Calendar = 1; Want = 'Warning' }
+        @{ Name = 'the list of mailboxes is in doubt'; Doubt = 'may not be complete'; Want = 'Warning' }
     ) {
-        (Get-PlanState -Fact ([PSCustomObject]@{ until = $script:F.until; counts = [PSCustomObject]@{ messages = 1; mailboxes = 1; notRead = $NotRead; heldBack = $HeldBack } })).Level | Should -Be $Want
+        (Get-PlanState -Fact ([PSCustomObject]@{ until = $script:F.until; doubt = $Doubt; counts = [PSCustomObject]@{ messages = 1; mailboxes = 1; notRead = $NotRead; heldBack = $HeldBack; leftOut = $LeftOut; notMail = $NotMail; calendarHeld = $Calendar } })).Level | Should -Be $Want
     }
     It 'Plan expired' { $v = Get-PlanState -Fact $script:F -Reason 'the reason'; "$($v.State)|$($v.Text)|$($v.Level)" | Should -BeExactly 'Plan expired|The plan is out of date: the reason. Search again|Warning' }
 }
@@ -294,6 +436,27 @@ Describe 'The file of a plan' {
         $rows[3].Reason | Should -Be 'refused'
     }
 
+    It 'the exported list says when the plan was out of date, and of what time the search is' {
+        $rows = @(ConvertTo-PlanExport -Path $script:File -Sha256 $script:Sha -Reason 'it was valid until 09:15')
+        @($rows | Where-Object PlanState -CNE 'OUT OF DATE: it was valid until 09:15').Count | Should -Be 0
+        @(ConvertTo-PlanExport -Path $script:File -Sha256 $script:Sha)[0].PlanState | Should -BeLike 'valid when exported, 20*'
+    }
+
+    It 'a line of an unknown kind refuses the file' {
+        $p = & $script:Content
+        $file = Join-Path $script:Dir 'plan-004.jsonl'
+        $sha = Write-IncidentFile -Path $file -Kind 'plan' -Fact $p.Fact -Line ($p.Line + '{"t":"never-delete","no":1}')
+        { Read-DeletionPlan -Path $file -Sha256 $sha } | Should -Throw '*of a kind this version does not know: never-delete'
+        { ConvertTo-PlanExport -Path $file -Sha256 $sha } | Should -Throw '*of a kind this version does not know: never-delete'
+    }
+
+    It 'messages without a gap in their numbers' {
+        $p = & $script:Content
+        $file = Join-Path $script:Dir 'plan-005.jsonl'
+        $sha = Write-IncidentFile -Path $file -Kind 'plan' -Fact $p.Fact -Line @($p.Line | ForEach-Object { $_.Replace('"t":"item","no":2', '"t":"item","no":7') })
+        { Read-DeletionPlan -Path $file -Sha256 $sha } | Should -Throw '*message 2 is missing'
+    }
+
     It 'a changed file gives neither a table nor a list' {
         [System.IO.File]::WriteAllText($script:File, [System.IO.File]::ReadAllText($script:File).Replace('"i2"', '"i9"'))
         { Read-DeletionPlan -Path $script:File -Sha256 $script:Sha } | Should -Throw '*was changed or damaged*'
@@ -311,29 +474,33 @@ Describe 'The file of a plan' {
 Describe 'What the folders tell after a restart' {
     BeforeEach {
         $script:AppDataPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        # Again: goes on from the entry with the outcome in Before
         $script:Begin = {
-            param([switch]$Again, [int]$Total = 3)
+            param([switch]$Again, [int]$Total = 3, [int]$Before, [string]$MessageId = 'a@x.test', [string]$Doubt = '', [string]$Server = 'EX1')
             $scope = "scope-001.jsonl"
-            if (-not $Again) { $script:ScopeSha = Write-IncidentFile -Path (Join-Path $script:Inc.Path $scope) -Kind 'scope' -Fact ([ordered]@{ mailboxes = $Total }) -Line ([string[]]@(ConvertTo-ScopeText -Mailbox $script:Mailbox)) }
-            Add-IncidentEntry -Incident $script:Inc -Type INTENT -With @{ action = 'Search'; search = 1; again = [bool]$Again; scope = $scope; scopeSha256 = $script:ScopeSha; total = $Total; condition = $script:Facts.condition; text = 'MessageId a@x.test'; server = 'EX1'; ews = 'mail.x.test'; doubt = '' }
+            if (-not $script:ScopeSha) { $script:ScopeSha = Write-IncidentFile -Path (Join-Path $script:Inc.Path $scope) -Kind 'scope' -Fact ([ordered]@{ mailboxes = $Total }) -Line ([string[]]@(ConvertTo-ScopeText -Mailbox $script:Mailbox)) }
+            Add-IncidentEntry -Incident $script:Inc -Type INTENT -With @{ action = 'Search'; search = 1; again = [bool]$Again; before = $Before; scope = $scope; scopeSha256 = $script:ScopeSha; total = $Total; condition = (ConvertTo-ConditionFact -Condition (New-SearchCondition -MessageId $MessageId)); text = "MessageId $MessageId"; server = $Server; ews = 'mail.x.test'; doubt = $Doubt }
         }
+        # Returns the number of the outcome
         $script:End = {
-            param([int]$Of, [bool]$Interrupted, [string]$Name = 'search-001.jsonl')
+            param([int]$Of, [bool]$Interrupted, [string]$Name = 'search-001.jsonl', [string[]]$Known = @(), [string[]]$More = @())
             $c = @{}; foreach ($n in 'Checked', 'Messages', 'With', 'Similar', 'SimilarWith', 'Cut', 'Recoverable') { $c[$n] = $script:Control[$n] }
-            $sha = Write-IncidentFile -Path (Join-Path $script:Inc.Path $Name) -Kind 'search' -Fact ([ordered]@{ search = 1 }) -Line (ConvertTo-SearchText -Progress $script:Progress)
-            $null = Add-IncidentEntry -Incident $script:Inc -Type RESULT -With @{ of = $Of; action = 'Search'; result = 'OK'; file = $Name; sha256 = $sha; counts = $c; interrupted = $Interrupted; reason = $(if ($Interrupted) { 'stopped by the operator' } else { '' }); known = @() }
+            $sha = Write-IncidentFile -Path (Join-Path $script:Inc.Path $Name) -Kind 'search' -Fact ([ordered]@{ search = 1; parts = @((& $script:Part @{ 1 = 1 }).Values) }) -Line ([string[]](@(ConvertTo-SearchText -Progress $script:Progress | ForEach-Object { $_ }) + $More))
+            $script:Result = Add-IncidentEntry -Incident $script:Inc -Type RESULT -With @{ of = $Of; action = 'Search'; result = 'OK'; file = $Name; sha256 = $sha; counts = $c; interrupted = $Interrupted; reason = $(if ($Interrupted) { 'stopped by the operator' } else { '' }); known = $Known }
         }
         $script:MakePlan = {
-            param([hashtable]$With = @{})
+            param([hashtable]$With = @{}, [int]$Of = $script:Result)
             $f = [ordered]@{}; foreach ($k in $script:Facts.Keys) { $f[$k] = $script:Facts[$k] }
             $f.made = Format-UtcTime ([datetime]::UtcNow); $f.until = Format-UtcTime ([datetime]::UtcNow.AddMinutes(15)); $f.uptime = Get-UptimeSec; $f.computer = [Environment]::MachineName; $f.operator = Get-OperatorName
             foreach ($k in $With.Keys) { $f[$k] = $With[$k] }
-            $p = New-PlanContent -Mailbox $script:Mailbox -Progress $script:Progress -Fact @{} -With $f
+            $p = & $script:Content @{ With = $f }
             $sha = Write-IncidentFile -Path (Join-Path $script:Inc.Path 'plan-001.jsonl') -Kind 'plan' -Fact $p.Fact -Line $p.Line
-            $null = Add-IncidentEntry -Incident $script:Inc -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; made = $f.made; until = $f.until; uptime = $f.uptime; computer = $f.computer; operator = $f.operator; server = 'EX1'; ews = 'mail.x.test'; condition = $f.condition; counts = $p.Fact.counts }
+            $null = Add-IncidentEntry -Incident $script:Inc -Type PLAN -With @{ plan = 1; searchResult = $Of; file = 'plan-001.jsonl'; sha256 = $sha; made = $f.made; until = $f.until; uptime = $f.uptime; computer = $f.computer; operator = $f.operator; server = 'EX1'; ews = 'mail.x.test'; condition = $f.condition; counts = $p.Fact.counts; doubt = "$($f.doubt)" }
         }
         $script:Told = { Close-Incident -Incident $script:Inc; $l = Read-IncidentList -Root (Get-IncidentRoot); "$(@($l.Rows | ForEach-Object { "$($_.State)|$($_.Why)|$($_.RowLevel)" }) -join ' // ')$(if ($l.Errors) { " !! $($l.Errors -join ' // ')" })" }
         & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1'); NotExact = @(& $script:Item 'i8' @{ Exact = $false }) }; 'b@x.test' = @{ Bad = 'say "no"' }; 'c@x.test' = @{} })
+        foreach ($a in 'a@x.test', 'c@x.test') { $script:Progress[$a].Part = 1 }
+        $script:ScopeSha = ''; $script:Result = 0
         $script:Inc = New-Incident -With @{ operator = 'D\op' }
     }
     AfterEach { Close-Incident -Incident $script:Inc }
@@ -347,9 +514,113 @@ Describe 'What the folders tell after a restart' {
 
     It 'killed while it went on: what was read before still counts' {
         & $script:End (& $script:Begin) $true
-        $null = & $script:Begin -Again
+        $null = & $script:Begin -Again -Before $script:Result
         & $script:Told | Should -Be 'Search not finished: 1 mailbox not checked|the program ended while it searched|Warning'
         @((Read-Incident -Path $script:Inc.Path).Progress['a@x.test'].Found).Count | Should -Be 1
+    }
+
+    It 'a search never goes on from the results of another one: <Name>' -TestCases @(
+        @{ Name = 'started anew'; Do = { $null = & $script:Begin -MessageId 'zzz@x.test' }; Damage = '' }
+        @{ Name = 'started anew, killed, gone on, killed'; Do = { $null = & $script:Begin -MessageId 'zzz@x.test'; $null = & $script:Begin -Again -MessageId 'zzz@x.test' }; Damage = '' }
+        @{ Name = 'an entry that names the result of other conditions'; Do = { $null = & $script:Begin -Again -Before $script:Result -MessageId 'zzz@x.test' }; Damage = 'the search in entry 4 of the journal goes on from another search' }
+        @{ Name = 'an entry that names the result of another server'; Do = { $null = & $script:Begin -Again -Before $script:Result -Server 'EX2' }; Damage = 'the search in entry 4 of the journal goes on from another search' }
+        @{ Name = 'an entry that names the result of another list'; Do = { $script:ScopeSha = 'x'; $null = & $script:Begin -Again -Before $script:Result }; Damage = 'the search in entry 4 of the journal goes on from another search' }
+        @{ Name = 'an entry that names something else'; Do = { $null = & $script:Begin -Again -Before 2 }; Damage = 'the search in entry 4 of the journal goes on from another search' }
+    ) {
+        & $script:End (& $script:Begin) $true
+        & $Do
+        Close-Incident -Incident $script:Inc
+        $s = Get-IncidentStory -Path $script:Inc.Path
+        "$($s.Damage)|$($s.Search.Before)" | Should -Be "$Damage|"
+        if (-not $Damage) { $r = Read-Incident -Path $script:Inc.Path; "$($r.Condition.MessageId) $(@($r.Progress.Values | ForEach-Object Found).Count) $(@($r.Progress.Values | Where-Object State -EQ 'Checked').Count)" | Should -Be 'zzz@x.test 0 0' }
+    }
+
+    It 'a plan that is not of the search before it is damage, not a plan' {
+        & $script:End (& $script:Begin) $false
+        & $script:MakePlan -Of 1
+        & $script:Told | Should -BeLike 'The plan is out of date: the plan in entry 4 of the journal is not of the search before it*'
+    }
+
+    It 'what goes on after opening is all there: keys of invitations, open calendars, tries, parts, doubt' {
+        $b = $script:Progress['b@x.test']; $b.Kind = 'Waiting'; $b.NextKind = 'NotExact'; $b.NextReason = 'later'; $b.Late = 3
+        & $script:End (& $script:Begin -Doubt 'The list may not be complete') $false -Known 'SK==', 'SL=='
+        & $script:Told | Out-Null
+        $r = Read-Incident -Path $script:Inc.Path
+        $o = $r.Progress['b@x.test']
+        "$($r.Control.Known -join ',')|$($o.NextKind)|$($o.NextReason)|$($o.Late)|$($r.Progress['a@x.test'].Part)|$($r.Parts.Keys)|$([math]::Round($r.Age.Seconds / 3600))" | Should -Be 'SK==,SL==|NotExact|later|3|1|1|1'
+        $r.Story.Search.Intent.doubt | Should -Be 'The list may not be complete'
+    }
+
+    It 'the list has the doubt about its mailboxes and the unproven messages too: <Name>' -TestCases @(
+        @{ Name = 'doubt'; Doubt = 'x'; Cut = $false; Level = 'Warning'; Rows = 1 }
+        @{ Name = 'cut'; Doubt = ''; Cut = $true; Level = 'Warning'; Rows = 1 }
+        @{ Name = 'neither'; Doubt = ''; Cut = $false; Level = 'Working'; Rows = 1 }
+    ) {
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1' @{ Cut = $Cut }) }; 'b@x.test' = @{}; 'c@x.test' = @{} })
+        & $script:End (& $script:Begin -Doubt $Doubt) $false
+        Close-Incident -Incident $script:Inc
+        @((Read-IncidentList -Root (Get-IncidentRoot)).Rows | ForEach-Object RowLevel) | Should -Be @($Level)
+    }
+
+    It 'a result that is not whole is not opened: <Name>' -TestCases @(
+        @{ Name = 'a mailbox is missing in the list'; Total = 4; More = @(); Drop = ''; Say = '*the list of the mailboxes is not complete' }
+        @{ Name = 'a mailbox is missing in the result'; Total = 3; More = @(); Drop = 'c@x.test'; Say = '*the result has 2 of 3 mailboxes' }
+        @{ Name = 'a line of an unknown kind'; Total = 3; More = @('{"t":"later"}'); Drop = ''; Say = '*of a kind this version does not know: later' }
+    ) {
+        $of = & $script:Begin -Total $Total
+        if ($Drop) { $script:Progress.Remove($Drop) }
+        & $script:End $of $false -More $More
+        Close-Incident -Incident $script:Inc
+        { Read-Incident -Path $script:Inc.Path } | Should -Throw $Say
+    }
+
+    It 'a copy of the folder is no second plan' {
+        & $script:End (& $script:Begin) $false
+        & $script:MakePlan
+        Close-Incident -Incident $script:Inc
+        $copy = "$($script:Inc.Path) - Copy"
+        Copy-Item $script:Inc.Path $copy -Recurse
+        $l = Read-IncidentList -Root (Get-IncidentRoot)
+        (@($l.Rows | Where-Object { $_.State -like '*Valid until*' } | ForEach-Object Incident)) | Should -Be @($script:Inc.Number)
+        @($l.Rows | Where-Object Incident -Like '*Copy')[0].State | Should -Be "The plan is out of date: this is a copy of the folder of $($script:Inc.Number). Search again"
+    }
+
+    It 'an incident that cannot be read at all stays in the list' {
+        & $script:End (& $script:Begin) $false
+        Close-Incident -Incident $script:Inc
+        Mock Get-IncidentStory { throw 'odd' }
+        $l = Read-IncidentList -Root (Get-IncidentRoot)
+        "$($l.Rows[0].Incident) $($l.Rows[0].State) $($l.Rows[0].Why) $($l.Rows[0].RowLevel)" | Should -Be "$($script:Inc.Number) Not known odd Warning"
+    }
+
+    It 'a last entry that was written only in part: <Name>' -TestCases @(
+        @{ Name = 'that the plan is over'; Text = '{"v":1,"n":5,"at":"2026-12-24T01:02:03Z","type":"EXPIRED","pl'; Say = 'The plan is out of date: the last entry of its journal was written only in part. Search again|*' }
+        @{ Name = 'nobody knows what'; Text = '{"v":1,"n"'; Say = 'The plan is out of date: the last entry of its journal was written only in part. Search again|*' }
+        @{ Name = 'something else'; Text = '{"v":1,"n":5,"at":"2026-12-24T01:02:03Z","type":"CLOSED"'; Say = '1 message in 1 mailbox. Valid until ??:??|its last entry was written only in part|*' }
+    ) {
+        & $script:End (& $script:Begin) $false
+        & $script:MakePlan
+        [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'journal.jsonl'), $Text)
+        & $script:Told | Should -BeLike $Say
+        # The same after the cut
+        $script:Inc.Lock = Lock-Incident -Path $script:Inc.Path
+        Repair-IncidentJournal -Incident $script:Inc
+        & $script:Told | Should -BeLike ($Say -replace '\|its last entry was written only in part\|', '||')
+    }
+
+    It 'an outcome that was written only in part: the search is open, not done' {
+        & $script:End (& $script:Begin) $false
+        $f = Join-Path $script:Inc.Path 'journal.jsonl'
+        $b = [System.IO.File]::ReadAllBytes($f)
+        [System.IO.File]::WriteAllBytes($f, $b[0..($b.Length - 2)])
+        & $script:Told | Should -Be 'Search not finished: 3 mailboxes not checked|the program ended while it searched|Warning'
+    }
+
+    It 'a reason that ends in a line break comes back' {
+        $script:Progress['b@x.test'].Reason = "access is denied`n"
+        & $script:End (& $script:Begin) $false
+        Close-Incident -Incident $script:Inc
+        (Read-Incident -Path $script:Inc.Path).Progress['b@x.test'].Reason | Should -BeExactly "access is denied`n"
     }
 
     It 'a stopped search comes back as it was, with every message and reason' {
@@ -408,7 +679,7 @@ Describe 'What the folders tell after a restart' {
         & $script:End (& $script:Begin) $false
         & $script:MakePlan
         $null = Add-IncidentEntry -Incident $script:Inc -Type ENDED
-        [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'journal.jsonl'), '{"v":1,"n"')
+        [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'journal.jsonl'), "{`"v`":1,`"n`"`n")
         & $script:Told | Should -BeLike 'The plan is out of date: line 6 of the journal is damaged. Search again|*|Warning !! INC-*: line 6 of the journal is damaged. It can be looked at*'
     }
 

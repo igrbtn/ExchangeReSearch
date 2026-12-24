@@ -113,6 +113,8 @@ function Test-MessageIdCut {
 $script:SenderProperties = @('0x0042', '0x5D02', '0x0C1A', '0x5D01')
 # Key that an invitation and its calendar entry have in common
 $script:MeetingKeyField = @{ DistinguishedPropertySetId = 'Meeting'; PropertyId = '35'; PropertyType = 'Binary' }
+# Address of whom it is from. A calendar entry has its organizer there, and no From
+$script:OrganizerField = @{ PropertyTag = '0x5D02'; PropertyType = 'String' }
 
 function Add-EwsCondition {
     # Element m:Restriction for a condition of New-SearchCondition, or for keys of meetings
@@ -186,6 +188,7 @@ function New-EwsFindRequest {
         # PR_SEARCH_KEY: a copy keeps it, docs/design.md, section 6
         $null = Add-EwsNode $more 't:ExtendedFieldURI' @{ PropertyTag = '0x300B'; PropertyType = 'Binary' }
         $null = Add-EwsNode $more 't:ExtendedFieldURI' $script:MeetingKeyField
+        $null = Add-EwsNode $more 't:ExtendedFieldURI' $script:OrganizerField
         $null = Add-EwsNode $op 'm:IndexedPageItemView' $page
         Add-EwsCondition -Parent $op -Condition $Condition -Key $Key
     }
@@ -330,7 +333,7 @@ function New-MailboxResult {
     # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0 }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0; Part = 0 }
 }
 
 function ConvertFrom-EwsItem {
@@ -339,7 +342,8 @@ function ConvertFrom-EwsItem {
     param([Parameter(Mandatory)][System.Xml.XmlNode]$Node, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][hashtable]$Place, [Parameter(Mandatory)]$Paths)
     $extended = @{}
     foreach ($p in Get-EwsNode $Node './t:ExtendedProperty') {
-        $name = if ((Get-EwsNode $p './t:ExtendedFieldURI').GetAttribute('PropertyTag')) { 'SearchKey' } else { 'MeetingKey' }
+        $tag = (Get-EwsNode $p './t:ExtendedFieldURI').GetAttribute('PropertyTag')
+        $name = if ($tag -eq $script:OrganizerField.PropertyTag) { 'Organizer' } elseif ($tag) { 'SearchKey' } else { 'MeetingKey' }
         $extended[$name] = Get-EwsText $p './t:Value'
     }
     $folder = @(Get-EwsNode $Node './t:ParentFolderId')
@@ -368,6 +372,8 @@ function ConvertFrom-EwsItem {
         Cut           = Test-MessageIdCut -Text $id
         SearchKey     = "$($extended.SearchKey)"
         MeetingKey    = "$($extended.MeetingKey)"
+        # SMTP address: of an invitation whom it is from, of a calendar entry who has called the meeting
+        Organizer     = "$($extended.Organizer)"
         Subject       = Get-EwsText $Node './t:Subject'
         SenderName    = Get-EwsText $Node './t:From/t:Mailbox/t:Name'
         SenderAddress = Get-EwsText $Node './t:From/t:Mailbox/t:EmailAddress'
@@ -568,6 +574,8 @@ function New-SearchControl {
         # Could not be read before: tracking does not put them first again
         Late = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase))
         Silent = 0; Lost = ''; Stop = $false; Changes = 0
+        # Number of the search in the folder of its incident: how old a result is
+        Part = 0
         Checked = 0; Messages = 0; With = 0; Similar = 0; SimilarWith = 0; Cut = 0; Recoverable = 0
     })
     foreach ($m in $Mailbox) {
@@ -686,6 +694,8 @@ function Save-MailboxResult {
             if ($Result.State -eq 'Checked' -and -not $Result.Kind) { $Result.Kind = "$($old.NextKind)"; $Result.Reason = "$($old.NextReason)" }
         }
         $Result.Late = $old.Late
+        # What stays from an earlier part of the search keeps the age of that part
+        $Result.Part = if ($old.Part -and ($Control.Again -or ($Result.State -ne 'Checked' -and @($old.Found).Count + @($old.NotExact).Count -gt 0))) { $old.Part } else { $Control.Part }
         Set-ResultRow -Result $Result -Condition $(if ($Control.Asked) { $Control.Asked } else { @{} })
         Add-SearchCount -Control $Control -Result $old -Sign -1
         Add-SearchCount -Control $Control -Result $Result -Sign 1

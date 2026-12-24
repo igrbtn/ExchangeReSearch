@@ -27,7 +27,7 @@ function Get-TrackingAsk {
     $said = @()
     if ($c.MessageId) { $r.With.MessageId = "<$($c.MessageId)>"; $said += 'this MessageId' }
     else {
-        if ($c.Sender -match '^[^@\s]+@[^@\s]+\.[^@\s]+$') { $r.With.Sender = $c.Sender; $said += 'this sender' }
+        if ($c.Sender -match '^[^@\s]+@[^@\s]+\.[^@\s]+\z') { $r.With.Sender = $c.Sender; $said += 'this sender' }
         elseif ($c.Sender -match '[^\x21-\x7E]') { $r.Why = 'Tracking knows only the address of a sender, not the name. Enter the whole address, or a MessageId'; return $r }
         elseif ($c.Sender -and -not $c.Subject) { $r.Why = 'Tracking needs the whole address of the sender, or a subject, or a MessageId'; return $r }
         elseif ($c.Sender) { $r.SenderPart = $c.Sender; $said += "senders with '$($c.Sender)' in the address" }
@@ -246,7 +246,7 @@ function Read-MailboxList {
         $row = [PSCustomObject]@{ Address = $address; HasArchive = "$($m.ArchiveGuid)" -ne [guid]::Empty.ToString(); Fact = (ConvertTo-MailboxFact -Mailbox $m); Json = '' }
         $row.Json = "$(ConvertTo-ScopeText -Mailbox @($row))"
         $null = $rows.Add($row)
-        foreach ($a in $m.EmailAddresses) { if ("$a" -match '^smtp:(.+)$') { $map[$Matches[1]] = $address } }
+        foreach ($a in $m.EmailAddresses) { if ("$a" -match '^smtp:(.+)\z') { $map[$Matches[1]] = $address } }
         $map[$address] = $address
     }
     if ($Link) {

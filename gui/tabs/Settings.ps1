@@ -50,7 +50,7 @@ function Get-SettingsField {
     [CmdletBinding()]
     param()
     $ui = $script:App.Ui.Settings
-    [ordered]@{ QuarantineMailbox = $ui.TxtQuarantine; EwsAddress = $ui.TxtEws; MailboxesAtOnce = $ui.TxtAtOnce; PlanValidMinutes = $ui.TxtPlanValid; SharedLogFolder = $ui.TxtSharedLog }
+    [ordered]@{ QuarantineMailbox = $ui.TxtQuarantine; EwsAddress = $ui.TxtEws; MailboxesAtOnce = $ui.TxtAtOnce; PlanValidMinutes = $ui.TxtPlanValid; SearchValidHours = $ui.TxtSearchValid; SharedLogFolder = $ui.TxtSharedLog }
 }
 
 function Show-SettingsResult {

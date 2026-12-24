@@ -293,7 +293,7 @@ function New-PlanRequest {
 function New-PlanExportRequest {
     # Write the list of a plan into a file, read from the plan itself after its SHA-256 was compared
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][string]$Path, [string]$Reason)
 
     @{
         Name          = 'Export the plan'
@@ -301,11 +301,11 @@ function New-PlanExportRequest {
         AnyConnection = $true
         NoExchange    = $true
         ScriptBlock   = {
-            param($PlanPath, $Sha256, $Path)
-            $rows = @(ConvertTo-PlanExport -Path $PlanPath -Sha256 $Sha256)
+            param($PlanPath, $Sha256, $Path, $Reason)
+            $rows = @(ConvertTo-PlanExport -Path $PlanPath -Sha256 $Sha256 -Reason $Reason)
             Export-CsvFile -Data $rows -Path $Path
             $rows.Count
         }
-        Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Path = $Path }
+        Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Path = $Path; Reason = $Reason }
     }
 }

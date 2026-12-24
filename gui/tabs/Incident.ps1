@@ -30,7 +30,7 @@ function Initialize-IncidentTab {
         Tracking = New-IncidentTracking
         Filling = $false
         # gui/Plan.ps1: the folder and the plan, the incidents left unfinished, the one that is being opened
-        Record = New-IncidentRecord; Unfinished = $null; Opening = $null
+        Record = New-IncidentRecord; Unfinished = $null; Opening = $null; Quarantine = $null
     }
     foreach ($text in $script:IncidentChoice.Keys) { [void]$ui.CmbShow.Items.Add($text) }
     $ui.CmbShow.SelectedItem = 'With the message'
@@ -42,7 +42,7 @@ function Initialize-IncidentTab {
     $ui.BtnStop.Add_Click({ Stop-Incident })
     $ui.BtnContinue.Add_Click({ Resume-Incident })
     $ui.BtnShowSimilar.Add_Click({ $script:App.Ui.Incident.CmbShow.SelectedItem = 'Similar messages'; Show-IncidentMailbox })
-    $ui.BtnNew.Add_Click({ Clear-Incident })
+    $ui.BtnNew.Add_Click({ Clear-Incident; Set-ShellReadStatus -Text 'Incident: Not searched yet' -Tab 'Incident' })
     $ui.BtnExport.Add_Click({ Export-IncidentMailbox })
     $ui.BtnPlan.Add_Click({ Start-IncidentPlan })
     $ui.BtnNewPlan.Add_Click({ Start-IncidentPlan -Exclude @(Get-PlanLeftOut) })
@@ -354,6 +354,8 @@ function Update-IncidentProgress {
     if ($t.Phase -eq 'Running' -and $t.Done -ne $t.Control.Done) { Update-IncidentTracking; Show-IncidentDelivery }
     if ($s.Phase -eq 'Running') { Show-Incident }
     if (Test-TabSearchDraw -Search $s) { Show-IncidentTables }
+    $r = $script:App.Incident.Record
+    if ($s.Phase -eq 'Ended' -and $r.View -eq 'Search' -and [datetime]::UtcNow -ge $r.NextAge) { $r.NextAge = [datetime]::UtcNow.AddMinutes(1); Show-Incident }
     Update-IncidentPlan
 }
 
@@ -378,7 +380,10 @@ function Show-Incident {
         foreach ($name in 'BtnContinue', 'BtnShowSimilar', 'LblForwarded') { $ui[$name].Visibility = 'Collapsed' }
         Show-IncidentPlan
     }
-    elseif ($s.Phase -ne 'Draft' -and $r.Warning) { $ui.LblDetail.Text += "`n$($r.Warning)" }
+    else {
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
+    }
     Show-IncidentArea
 }
 

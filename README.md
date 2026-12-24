@@ -24,7 +24,7 @@ A tool for the case "a phishing message has reached many mailboxes": find it in 
 | Mailbox | Finds messages in one mailbox and lists them with folder, time, sender, subject, size and attachments; the archive and Recoverable Items are named |
 | Export, Cleanup, eDiscovery | The page of the later version, switched off |
 | Audit | Shows the operator log, with the entries of 1.4.0; filters, details, export to CSV |
-| Settings | Finds the address of EWS and checks it, or checks the one you type; **Check rights** shows what this account can do. Also saves the quarantine mailbox, how long a plan is valid, how many mailboxes are checked at once and the shared log folder; what nothing uses yet says so |
+| Settings | Finds the address of EWS and checks it, or checks the one you type; **Check rights** shows what this account can do. Also saves the quarantine mailbox, how long a plan is valid, how old its search may be, how many mailboxes are checked at once and the shared log folder; what nothing uses yet says so |
 
 The header with the connection, **Problems** and **Jobs** is the same on every tab.
 
@@ -51,9 +51,11 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 
 - Only exact messages come in. One that is only similar, or without an id, refuses the whole plan. Messages in Recoverable Items are counted and not in it. A message whose whole MessageId could not be read is held back, with the number.
 - What Exchange did not tell of a mailbox is "not known", never "no". Holds of the whole organization are always "not known": the role of the operators does not show them.
-- The page is yellow when mailboxes could not be checked or messages are held back.
+- Entries in calendars are counted on their own. One comes in only when the meeting was called by the sender of the invitation that was found; others are held back and named, with both addresses. An invitation that was forged with the address of the real organizer cannot be told apart.
+- The page is yellow when something may be left after all of this is deleted: mailboxes that could not be checked or were left out, messages or calendar entries that are held back, items that are not mail, or a list of mailboxes that may not be complete.
+- The search must not be older than 4 hours (Settings); its oldest part counts when it went on after a stop. The page says of what time the results are.
 - A plan never changes. Other ticks make a new plan with the next number, the old file stays.
-- It is valid for 15 minutes (Settings). It is out of date earlier when the server, the EWS address, the operator, the computer or the conditions are others, when the computer or its clock was set anew, or when the file was changed. Then only **Search again** goes on.
+- It is valid for 15 minutes (Settings). It is out of date earlier when the server, the EWS address, the operator, the computer, the quarantine mailbox or the conditions are others, when the computer or its clock was set anew, or when the file was changed. Then only **Search again** goes on.
 - The SHA-256 of the file finds damage and an edited file. **It is not a signature**: someone who can write in the folder can also calculate a new one.
 - **Not finished** lists the searches of earlier runs that were stopped or did not read every mailbox, their plans, and damaged incidents. Opening one asks no server. **Take off the list** deletes no file. An incident that is open in one window cannot be opened in a second one.
 
@@ -104,10 +106,10 @@ All in `%APPDATA%\EXRESearcher`:
 
 **A folder of an incident holds personal data**: the addresses of all mailboxes that were searched, and sender, subject, time, folder and MessageId of every message that was found. No text of a message and no attachment.
 
-- `journal.jsonl` is what was done, one line for each step. `scope-*.jsonl` are the mailboxes, `search-*.jsonl` the results, `plan-*.jsonl` the plans, `incident.lock` marks an open incident.
+- `journal.jsonl` is what was done, one line for each step. `scope-*.jsonl` are the mailboxes, `search-*.jsonl` the results, `plan-*.jsonl` the plans, `cut-*.jsonl` the end of a journal that a power cut left unfinished, `incident.lock` marks an open incident.
 - The rights are set when the folder is made: the operator, SYSTEM and the administrators of the computer. If somebody else has a right to it, the page names them.
 - The program never deletes such a folder. To remove one, close the program and delete the folder `INC-...`; to remove all, delete `incidents`. The operator log stays. An exported list lies where you saved it.
-- A damaged file is named. Such an incident stays in the list, can be looked at, and nothing is added to it.
+- A damaged file is named. Such an incident stays in the list, can be looked at, and nothing is added to it. The same goes for a copy of a folder. Only a last line without its end, as after a power cut, is cut off when the incident is opened; it is kept in a file of its own.
 
 ## Tests
 

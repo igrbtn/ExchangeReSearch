@@ -24,6 +24,8 @@ function New-TabSearch {
         # Server the window was connected to
         Server = ''
         Interrupted = $false; Reason = ''; Note = ''
+        # When each part of it has ended, by its number, and the age of the oldest one: Get-SearchAge
+        Parts = @{}; Age = $null
         # What the tables show already, and when they may be filled again
         Drawn = -1; NextDraw = [datetime]::MinValue
     }
@@ -151,6 +153,7 @@ function Invoke-TabSearch {
         if ($Again) { $Pending = @(Reset-UncheckedMailbox -Mailbox $Pending -Progress $s.Progress) }
         $s.Control = New-SearchControl -Mailbox $Pending -Progress $s.Progress -MeetingKey $s.Condition.MeetingKey
         $s.Control.Asked = $s.Condition
+        if ($tab -eq 'Incident') { $s.Control.Part = $script:App.Incident.Record.Search.Number }
         # What was found before stays on the page until there is something new
         if ($Again) { foreach ($rows in 'MessageRows', 'OtherRows') { $s.Control[$rows] = $script:App.Search[$tab].Control[$rows] } }
         $request = if ($s.Identity) { New-OneMailboxRequest -Connection $s.Connection -Identity $s.Identity -Condition $s.Condition -Progress $s.Progress -Control $s.Control }
