@@ -12,6 +12,9 @@
 # What the message at hand has left when the window is to be closed
 $script:CopyCloseSec = 100
 
+# Rows of the table of the copies: 1000 of them hold the window longer than half a second the first time
+$script:CopyMostRows = 500
+
 function New-CopyRecord {
     # What the tab holds of the copies of its plan. Control: New-CopyControl
     [CmdletBinding()]
@@ -39,7 +42,7 @@ function Get-CopyView {
     [CmdletBinding()]
     param()
     $c = $script:App.Incident.Record.Copy
-    Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList
+    Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList -Damage $script:App.Incident.Record.Folder.Damage
 }
 
 # --- Before the start --------------------------------------------------------
@@ -231,7 +234,7 @@ function Complete-CopyRun {
     $Copy.Ended = -not $Failure -and [bool]$c.File
     $Copy.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $view = Get-CopyState -Count (Get-CopyCount -Control $c) -Ended:$Copy.Ended -InFolder $c.InFolder -InList $c.InList
-    $result = if ($Failure) { 'FAILED' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
+    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
     try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $(@($c.Outcome.Values | Where-Object { $_.changed }).Count)$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
     catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
@@ -262,7 +265,7 @@ function Get-CopyNumber {
     $warn = { param($n) if ($n) { 'Warning' } else { '' } }
     & $row 'Messages of the plan' $c.Total
     & $row 'Copied and checked' $c.Ok
-    if ($c.Marked) { & $row 'Of them with one header more (invitations)' $c.Marked }
+    if ($c.Marked) { & $row 'With one header more' $c.Marked }
     & $row 'No proven copy' $c.Failed (& $warn $c.Failed)
     & $row 'Not known whether copied' $c.Unknown (& $warn $c.Unknown)
     & $row 'Moved or deleted since the search' $c.Gone (& $warn $c.Gone)
@@ -307,11 +310,11 @@ function Show-PlanCopy {
     $ui.LblPlan.Text = "Copies of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
     if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
     # Not together with what has just been pressed or has just ended
-    if (-not $c.Later -and $c.Control.Total -gt $script:IncidentMostRows) { $c.Later = $true; return }
+    if (-not $c.Later -and $c.Control.Total -gt $script:CopyMostRows) { $c.Later = $true; return }
     $c.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $changes = $c.Control.Changes
-    $answer = Get-CopyRow -Control $c.Control -Most $script:IncidentMostRows
+    $answer = Get-CopyRow -Control $c.Control -Most $script:CopyMostRows
     Set-GridTable -Grid $ui.GridCopies -Table (ConvertTo-DataTable @($answer.Rows))
     $ui.LblPlanInfo.Text = if ($answer.Total -gt $answer.Rows.Count) { "Only $($answer.Rows.Count) of $($answer.Total) are shown, the exported list has all" } else { '' }
     Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-CopyNumber -Control $c.Control -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))

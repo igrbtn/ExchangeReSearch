@@ -128,6 +128,8 @@ Describe 'Before the copy' {
         & $script:Ask
         if ($Name -eq 'in this order') {
             (@($script:Order | Select-Object -Last 2) -join ', ') | Should -BeLike 'log Quarantine copy INC-* plan 1 STARTED, Quarantine copy INC-* plan 1'
+            # Of the connection of that click
+            (& $script:RunJob).Stamp | Should -Not -BeNullOrEmpty
             $e = @(& $script:Journal)[-1]
             "$($e.type) $($e.plan) $($e.run) $($e.messages) $($e.quarantine) $($e.check)" | Should -Be 'CONFIRMED 1 1 3 quar@x.test False'
             $script:OpLog[-1] | Should -BeLike '*|STARTED|3 messages, 3.0 MB in quar@x.test, folder INC-* plan 001 *; SHA-256 of the plan *'
@@ -138,6 +140,31 @@ Describe 'Before the copy' {
         if ($Name -eq 'journal') { $script:OpLog[-1] | Should -BeLike 'Quarantine copy|*|FAILED|disk full*' }
         # And the plan can be used as before
         $script:App.Incident.Record.Copy | Should -BeNullOrEmpty
+    }
+
+    It 'only on the server of the plan' {
+        & $script:Ready
+        & $script:Online 'EX2'
+        & $script:Click 'BtnCopy'
+        & $script:JobCount 'CopyCheck' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was copied. The plan was made on EX1, and the window is connected to EX2'
+    }
+
+    It 'an incident that can only be looked at starts nothing' {
+        & $script:Ready
+        $script:App.Incident.Record.Folder.Damage = 'an entry of a later version'
+        Request-PlanCopy
+        & $script:JobCount 'CopyCheck' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike '*can only be looked at: an entry of a later version'
+    }
+
+    It 'a quarantine that was changed between the question and the run stops it' {
+        & $script:Ready
+        Mock Assert-CopyStart {}
+        $script:Yes = { Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }; $true }
+        & $script:Ask
+        & $script:Runs | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike '*changed in Settings meanwhile'
     }
 
     It 'an answer for an incident that is not on the page any more asks nothing' {
@@ -178,16 +205,16 @@ Describe 'While it copies and after it' {
         @((Get-CopyRow -Control $c.Control -Most 2).Rows | ForEach-Object No) -join ',' | Should -Be '3,1'
         Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 3 -Outcome OK)
         @((Get-CopyRow -Control $c.Control).Rows | ForEach-Object No) -join ',' | Should -Be '1,2,3'
-        $most = $script:IncidentMostRows
+        $most = $script:CopyMostRows
         try {
-            $script:IncidentMostRows = 2
+            $script:CopyMostRows = 2
             $script:Tab.GridCopies.Items = @()
             Show-PlanCopy
             $script:Tab.GridCopies.Items.Count | Should -Be 0
             & $script:App.Tabs[0].Tick
             $script:Tab.GridCopies.Items.Count | Should -Be 2
             $script:Tab.LblPlanInfo.Text | Should -Be 'Only 2 of 3 are shown, the exported list has all'
-        } finally { $script:IncidentMostRows = $most }
+        } finally { $script:CopyMostRows = $most }
     }
 
     It 'Copy incomplete: named, red, and Retry copy asks for the rest only' {
@@ -254,6 +281,44 @@ Describe 'While it copies and after it' {
         & $script:Look | Should -Be 'Interrupted: 0 copied, 3 not started, 0 unknown|Warning|Continue,Back to the search,New search'
         $script:Tab.LblDetail.Text | Should -BeLike '*the job broke*'
         $script:OpLog[-1] | Should -BeLike 'Quarantine copy|*|FAILED|*the job broke'
+    }
+
+    It 'nothing else begins on the page meanwhile, whoever asks' {
+        & $script:Ready
+        & $script:Ask
+        $r = $script:App.Incident.Record
+        $before = "$($script:Started.Count) $(& $script:Kinds)"
+        $search = $script:App.Search.Incident
+        Start-Incident; Resume-Incident; Clear-Incident; Start-IncidentPlan; Request-PlanCopy; Start-CopyCheck
+        [object]::ReferenceEquals($script:App.Incident.Record, $r) | Should -BeTrue
+        [object]::ReferenceEquals($script:App.Search.Incident, $search) | Should -BeTrue
+        $r.Copy.Control.Stop | Should -BeFalse
+        "$($script:Started.Count) $(& $script:Kinds)" | Should -Be $before
+        $script:Tab.LblHint.Text | Should -BeNullOrEmpty
+        # And not while the question is open either
+        $r.Copy = $null; $r.Asking = @{}
+        Start-Incident; Resume-Incident; Clear-Incident; Start-IncidentPlan; Request-PlanCopy
+        "$($script:Started.Count) $(& $script:Kinds)" | Should -Be $before
+        [object]::ReferenceEquals($script:App.Incident.Record, $r) | Should -BeTrue
+        $r.Asking = $null
+    }
+
+    It 'an incident a later version went on with: not known, and nothing to press' {
+        & $script:Ready
+        & $script:Ask
+        & $script:DoRun
+        $script:App.Incident.Record.Folder.Damage = 'entry 9 has an action this version does not know'
+        Show-Incident
+        & $script:Look | Should -Be 'Not known what happened to these messages: the journal goes on with entries of a newer version, or it is damaged|Warning|Back to the search,New search'
+    }
+
+    It 'Stop during the last message: the log says OK' {
+        & $script:Ready
+        & $script:Ask
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 2) { & $script:Click 'BtnStopCopy' } }
+        & $script:DoRun
+        & $script:Look | Should -BeLike '3 messages copied and checked*|Working|*'
+        $script:OpLog[-1] | Should -BeLike 'Quarantine copy|*|OK|*'
     }
 
     It 'a new connection lets the message at hand end' {

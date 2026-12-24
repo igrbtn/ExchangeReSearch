@@ -733,7 +733,7 @@ function Get-StoryView {
         # Copies are there: whether the plan may still begin something says nothing about them
         $count = Get-CopyCount -Control (New-CopyControl -Total ([int]$Story.Plan.counts.messages) -Outcome $Story.Copy.Outcome)
         $end = $Story.Copy.End
-        $state = Get-CopyState -Count $count -Ended:([bool]$end) -InFolder $end.inFolder -InList ([int]$end.inList)
+        $state = Get-CopyState -Count $count -Ended:([bool]$end) -InFolder $end.inFolder -InList ([int]$end.inList) -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = if ($end) { "$($end.reason)" } else { 'the program ended while it copied' } }
     } elseif ($Story.Plan) {

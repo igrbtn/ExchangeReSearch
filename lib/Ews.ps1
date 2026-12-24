@@ -205,6 +205,7 @@ function Send-EwsBytes {
     $check = New-Object ExchangeReSearchCertificateCheck $Connection.Pin
     $request = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Connection.Uri)
     $response = $null
+    $group = ''
     $whole = $false
     try {
         $request.Method = 'POST'
@@ -216,15 +217,20 @@ function Send-EwsBytes {
         $request.AllowAutoRedirect = $false
         $request.Proxy = $null
         $request.ServerCertificateValidationCallback = $check.Callback
-        # An open connection is not checked again: one that a pin has let in serves only that pin
-        $request.ConnectionGroupName = "ExchangeReSearch $($Connection.Pin)"
+        # A connection of its own, closed in the end. The logon is bound to it anyway, so .NET opens a new
+        # one each time and leaves the old ones open. And a request that writes is not sent again by
+        # .NET, as it does when the server has closed a connection that was kept
+        $group = "ExchangeReSearch $([guid]::NewGuid())"
+        $request.ConnectionGroupName = $group
         $request.ServicePoint.ConnectionLimit = 16
         $request.ServicePoint.Expect100Continue = $false
         # Exchange finds the server of the mailbox by it
         if ($Mailbox) { $request.Headers.Add('X-AnchorMailbox', $Mailbox) }
         $request.ContentLength = $Bytes.Length
         $out = Wait-EwsTask -Task $request.GetRequestStreamAsync() -Until $until -Late $late
-        try { Wait-EwsTask -Task $out.WriteAsync($Bytes, 0, $Bytes.Length) -Until $until -Late $late } finally { $out.Dispose() }
+        # On .NET Framework this task has a result, an empty one. Let out it would make a list of the
+        # answer, and PowerShell would take the body of a list apart, byte by byte: 2 GB for 30 MB
+        try { $null = Wait-EwsTask -Task $out.WriteAsync($Bytes, 0, $Bytes.Length) -Until $until -Late $late } finally { $out.Dispose() }
         try { $response = Wait-EwsTask -Task $request.GetResponseAsync() -Until $until -Late $late }
         catch [System.Net.WebException] {
             # A status of 400 and more: SOAP faults come this way
@@ -233,8 +239,8 @@ function Send-EwsBytes {
         }
         $body = New-Object System.IO.MemoryStream
         $stream = $response.GetResponseStream()
-        $buffer = New-Object byte[] 65536
-        while (($n = Wait-EwsTask -Task $stream.ReadAsync($buffer, 0, $buffer.Length) -Until $until -Late $late) -gt 0) { $body.Write($buffer, 0, $n) }
+        # In one go: a loop here goes round for every few KB
+        $null = Wait-EwsTask -Task $stream.CopyToAsync($body) -Until $until -Late $late
         $whole = $true
         [PSCustomObject]@{ Status = [int]$response.StatusCode; Type = "$($response.ContentType)"; Body = $body.ToArray(); Certificate = $check }
     }
@@ -259,6 +265,7 @@ function Send-EwsBytes {
         # Closing alone would read the rest of the answer first
         if (-not $whole) { $request.Abort() }
         if ($response) { $response.Dispose() }
+        if ($group) { $null = $request.ServicePoint.CloseConnectionGroup($group) }
     }
 }
 

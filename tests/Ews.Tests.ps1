@@ -119,6 +119,7 @@ Describe 'Nothing is written but into the quarantine' {
         @{ Name = 'a folder in another mailbox'; Do = { & $script:Create -Mailbox 'a@x.test' }; For = 'a@x.test'; Say = '*and this was for a@x.test' }
         @{ Name = 'the caller names the quarantine, the request another one'; Do = { & $script:Upload -Mailbox 'a@x.test' }; For = 'quar@x.test'; Say = '*and this was for a@x.test' }
         @{ Name = 'the request names the quarantine, the caller another one'; Do = { & $script:Upload }; For = 'a@x.test'; Say = '*only the quarantine*' }
+        @{ Name = 'a request with two mailboxes'; Do = { $r = & $script:Upload; $sid = @(Get-EwsNode $r.Document '//t:ConnectingSID')[0]; $null = Add-EwsNode $sid 't:SmtpAddress' -Text 'a@x.test'; $r }; For = 'quar@x.test'; Say = '*only the quarantine*' }
         @{ Name = 'the mailbox of the operator'; Do = { & $script:Upload -Mailbox '' }; For = 'quar@x.test'; Say = '*for the mailbox of the operator' }
         @{ Name = 'a folder of an unknown mailbox'; Do = { & $script:Upload -Folder 'F1' }; For = 'quar@x.test'; Say = '*ParentFolderId is not one of a folder in the quarantine*' }
         @{ Name = 'an id that differs only in case'; Do = { & $script:Upload -Folder 'q1' }; For = 'quar@x.test'; Say = '*ParentFolderId is not one of*' }
@@ -215,8 +216,28 @@ Describe 'The certificate' {
         $script:Server.Requests.Count | Should -Be 0
     }
 
-    # Guards the result. That .NET opens a new connection for each request would be enough for it
-    # today; ConnectionGroupName in Send-EwsBytes says the same in case it does not some day
+    It 'the answer is one object, whatever is sent' {
+        & $script:Say @{ Body = $script:FolderOk }
+        $r = @(Send-EwsBytes -Connection (New-EwsConnection -Address $script:Address -Trusted $script:Trust) -Bytes ([byte[]](1, 2, 3)))
+        "$($r.Count) $($r[0].Status) $($r[0].Body.GetType().Name) $($r[0].Body.Length)" | Should -Be "1 200 Byte[] $([System.Text.Encoding]::UTF8.GetByteCount($script:FolderOk))"
+    }
+
+    It 'a request is sent once, also when the server ends the connection after it' {
+        & $script:Say @{ Body = $script:FolderOk }, @{ Mode = 'drop' }, @{ Body = $script:FolderOk }
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1))
+        { Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) } | Should -Throw
+        $script:Server.Requests.Count | Should -Be 2
+    }
+
+    # Only .NET Framework tells how many there are
+    It 'no connection stays open after its request' -Skip:($PSVersionTable.PSEdition -eq 'Core') {
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        foreach ($i in 1..5) { & $script:Say @{ Body = $script:FolderOk }; $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) }
+        [System.Net.ServicePointManager]::FindServicePoint([uri]$script:Address).CurrentConnections | Should -Be 0
+    }
+
+    # Guards the result. That each request has a connection of its own is enough for it
     It 'a connection that the trust has opened does not serve a request without it' {
         & $script:Say @{ Body = $script:FolderOk }, @{ Body = $script:FolderOk }
         (& $script:Test).Ok | Should -BeTrue

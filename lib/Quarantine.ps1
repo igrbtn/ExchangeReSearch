@@ -24,6 +24,8 @@ $script:CopyFolders = 100
 $script:CopyAgainSec = 300
 # Copies that differ are left in the quarantine. More of them prove nothing more
 $script:CopyMostBad = 2
+# Limits below that are rare: the usual one of Exchange for a message, and half of a request without a reason
+$script:CopyUsualSize = 10MB
 # docs/decisions.md, D18: the one line Exchange adds to the copy of an invitation, of a cancelled
 # meeting or of an answer to one. Nothing else may differ, and of no other class
 $script:InvitationClass = 'IPM.Schedule.Meeting.*'
@@ -139,7 +141,9 @@ function Test-Quarantine {
         if ($plan) {
             # By its GUID too: the list may have it under another address
             $in = @($plan.Rows | Where-Object { $_.t -ceq 'mailbox' -and ("$($_.address)" -eq $Quarantine -or ($box -and "$($_.guid)" -eq "$($box.ExchangeGuid)")) })
+            $dark = @($plan.Rows | Where-Object { $_.t -ceq 'mailbox' -and "$($_.guid)" -notmatch '^[0-9A-Fa-f-]{36}\z' }).Count
             if ($in) { & $say 'Not a mailbox of the plan' Stop "$($in[0].address) is the quarantine and was searched as a usual mailbox. Search again" }
+            elseif ($dark -or -not $box) { & $say 'Not a mailbox of the plan' Unknown "none of them has its address, but $(if ($box) { "the GUID of $(Format-Count $dark mailbox) is not known" } else { 'its GUID is not known' }): one of them may be the quarantine under another address" }
             else { & $say 'Not a mailbox of the plan' Ok 'the quarantine was not searched' }
         }
         $right = Get-WriteRight -Connection $Connection -Mailbox $Quarantine
@@ -151,6 +155,14 @@ function Test-Quarantine {
             elseif ($space.Free -lt 0) { & $say 'Quota of the quarantine' Ok 'it has none' }
             elseif ($space.Free -le $result.Bytes) { & $say 'Quota of the quarantine' Stop "$(Format-Size $space.Free) free, and the messages have $need" }
             else { & $say 'Quota of the quarantine' Ok "$(Format-Size $space.Free) free, the messages have $need" }
+            if ($plan) {
+                # One message above the limit is refused by itself, the others are copied
+                $most = [long]($want | Measure-Object -Property size -Maximum).Maximum
+                $limit = @('MaxReceiveSize', 'MaxSendSize' | ForEach-Object { ConvertFrom-SizeText $box.$_ } | Where-Object { $_ -gt 0 } | Sort-Object)[0]
+                if ($limit -and $most -gt $limit) { & $say 'Size of one message' Unknown "the largest has $(Format-Size $most), and the quarantine mailbox takes $(Format-Size $limit) (MaxReceiveSize, MaxSendSize). What is larger may be left without a copy" }
+                elseif (-not $limit -and $most -gt $script:CopyUsualSize) { & $say 'Size of one message' Unknown "the largest has $(Format-Size $most). The quarantine mailbox has no limit of its own, so that of the organization counts, and the role of an operator does not show it" }
+                else { & $say 'Size of one message' Ok "the largest has $(Format-Size $most)" }
+            }
             if ($plan -and $right.State -eq 'Ok') {
                 try {
                     $old = Find-EarlierCopy -Connection $Connection -Mailbox $Quarantine -Item $want -Except $Except
@@ -523,12 +535,12 @@ function New-CopyOutcome {
         length and sha256 are those of the source when it was read, copyLength and copySha256
         those of the copy. named: how often the source has the header of D18, -1 for not known.
         proof: exact, or one header more, and then copyRestLength and copyRestSha256 are those of
-        the copy without it. bad: ItemIds of copies that are not the same. at: when a lost copy was
-        looked for the first time.
+        the copy without it. bad: ItemIds of copies that are not the same. extra: what else lies in the
+        folder of the message. at: when a lost copy was looked for the first time.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$No, [string]$Outcome = 'NOT STARTED', [string]$Code, [string]$Reason, $Source, $Former)
-    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); at = '' }
+    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); extra = @(); at = '' }
     if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)"; $r.named = [int]$Source.Named }
     $r
 }
@@ -543,7 +555,7 @@ function New-CopyControl {
     foreach ($o in $Outcome.Values) {
         $c.Outcome[[int]$o.no] = $o
         $of[(Get-OutcomeCount "$($o.outcome)")]++
-        if ($script:CopyOdd -ccontains $o.outcome) { $c.Odd[[int]$o.no] = $true }
+        if ($script:CopyOdd -ccontains $o.outcome -or $o.extra) { $c.Odd[[int]$o.no] = $true }
         if ($o.bad) { $c.Bad += @($o.bad).Count }
         if ($o.outcome -ceq 'OK' -and $o.proof -ceq 'one header more') { $c.Marked++ }
     }
@@ -568,7 +580,7 @@ function Set-CopyOutcome {
         $Control.Bad += @($Outcome.bad).Count - $(if ($old) { @($old.bad).Count } else { 0 })
         foreach ($x in @($old, -1), @($Outcome, 1)) { if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] } }
         $Control.Outcome[[int]$Outcome.no] = $Outcome
-        if ($script:CopyOdd -ccontains $Outcome.outcome) { $Control.Odd[[int]$Outcome.no] = $true } else { $Control.Odd.Remove([int]$Outcome.no) }
+        if ($script:CopyOdd -ccontains $Outcome.outcome -or $Outcome.extra) { $Control.Odd[[int]$Outcome.no] = $true } else { $Control.Odd.Remove([int]$Outcome.no) }
         $Control.Changes++
     }
 }
@@ -607,12 +619,19 @@ function Add-CopyIntent {
     Add-IncidentEntry -Incident $Run.Incident -Type INTENT -With $with
 }
 
+function Test-SizeRefusal {
+    # IIS and EWS do not say that a request was too large, only that they do not take it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Failure, [long]$Bytes)
+    $Failure.Code -cin 'HTTP 400', 'HTTP 404', 'HTTP 413' -and $Bytes -gt $script:CopyUsualSize
+}
+
 function Get-CopyErrorText {
     # The reason of a failure. Size has its own words: the limits belong to different places
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Failure, [Parameter(Mandatory)][string]$Step, [long]$Bytes)
-    if ($Failure.Code -cin 'ErrorMessageSizeExceeded', 'ErrorDataSizeLimitExceeded', 'ErrorAttachmentSizeLimitExceeded') { return "$Step`: too large for a limit of Exchange on the size of a message, it has $(Format-Size $Bytes). $($Failure.Text)" }
-    if ($Failure.Code -cin 'HTTP 400', 'HTTP 404', 'HTTP 413' -and $Bytes -gt 10MB) { return "$Step`: the server took no request of this size. The message has $(Format-Size $Bytes), and EWS and IIS limit the size of a request (maxReceivedMessageSize, maxAllowedContentLength). $($Failure.Text)" }
+    if ($Failure.Code -cin 'ErrorMessageSizeExceeded', 'ErrorDataSizeLimitExceeded', 'ErrorAttachmentSizeLimitExceeded') { return "$Step`: too large for a limit of Exchange on the size of a message, it has $(Format-Size $Bytes). An administrator raises MaxReceiveSize and MaxSendSize of the quarantine mailbox. $($Failure.Text)" }
+    if (Test-SizeRefusal -Failure $Failure -Bytes $Bytes) { return "$Step`: the server took no request of this size. The message has $(Format-Size $Bytes), and EWS and IIS limit the size of a request (maxReceivedMessageSize, maxAllowedContentLength). $($Failure.Text)" }
     "$Step`: $($Failure.Text)"
 }
 
@@ -627,7 +646,7 @@ function Find-ProvenCopy {
         New-CopyOutcome with what is known of the source.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)]$Outcome, [AllowEmptyCollection()][string[]]$Id)
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)]$Outcome, [AllowEmptyCollection()][string[]]$Id, [string]$SourceId)
     if (-not $Id) { return }
     $bad = @(); $why = ''
     $source = [PSCustomObject]@{ MessageId = $Outcome.messageId; SearchKey = $Outcome.searchKey; Length = $Outcome.length; Sha256 = $Outcome.sha256; Class = $Outcome.class; Named = $Outcome.named }
@@ -635,12 +654,18 @@ function Find-ProvenCopy {
     $good = @()
     foreach ($one in $Id) {
         $copy = Read-EwsProof -Connection $to -Mailbox $Run.Quarantine -ItemId $one
-        $wrong = Compare-EwsProof -Source $source -Copy $copy
+        $wrong = @(
+            if ($one -ceq $SourceId) { 'the server named the message itself as its copy' }
+            elseif ($copy.FolderId -cne $Run.Folder.Entry[[int]$Outcome.no].Id) { 'it does not lie in the folder of its message' }
+            Compare-EwsProof -Source $source -Copy $copy
+        ).Where({ $_ }) -join ', '
         if ($wrong) { $bad += $one; $why = $wrong; $last = $copy } else { $good += $one; $proof = $copy }
     }
     $r = $Outcome.PSObject.Copy()
     $r.bad = @($bad)
+    $r.extra = @()
     if ($good) {
+        $r.extra = @($good | Select-Object -SkipLast 1)
         $r.outcome = 'OK'; $r.code = ''; $r.copyId = $good[-1]; $r.copyLength = $proof.Length; $r.copySha256 = $proof.Sha256
         $r.proof = if ($proof.Length -eq $source.Length -and $proof.Sha256 -ceq $source.Sha256) { 'exact' } else { 'one header more' }
         if ($r.proof -cne 'exact') { $r.copyRestLength = $proof.RestLength; $r.copyRestSha256 = $proof.RestSha256 }
@@ -660,7 +685,7 @@ function Resolve-UnknownCopy {
     .SYNOPSIS
         Whether a copy without an outcome was made after all: a look into its folder. Reads only.
         Not there means NOT STARTED only at the second look, five minutes after the first: a
-        server may carry out a lost request late.
+        server may carry out a lost request late. A quarantine that does not answer ends the run.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)]$Item, [Parameter(Mandatory)]$Former)
@@ -669,7 +694,7 @@ function Resolve-UnknownCopy {
     try {
         $known = @($Former.bad | Where-Object { $_ })
         $ids = @(Read-CopyId -Run $Run -No $Item.no | Where-Object { $known -cnotcontains $_ })
-        $found = Find-ProvenCopy -Run $Run -Outcome $new -Id $ids
+        $found = Find-ProvenCopy -Run $Run -Outcome $new -Id $ids -SourceId $Item.itemId
         if ($found) { $new = $found; $new.bad = @($known + @($found.bad)); if ($new.outcome -ceq 'OK') { $new.reason = @($new.reason, 'found in the quarantine after its outcome was lost' | Where-Object { $_ }) -join '; ' } }
         else {
             $first = ConvertTo-UtcTime $Former.at
@@ -689,7 +714,8 @@ function Resolve-UnknownCopy {
         $new.reason = "the quarantine could not be looked into: $($f.Text)"
     }
     Save-CopyOutcome -Run $Run -Entry $entry -Action Check -Outcome $new
-    $silent
+    # It is the same one for every message
+    if ($silent) { $Run.Control.Lost = "the quarantine did not answer: $silent" }
 }
 
 function Copy-PlanItem {
@@ -728,17 +754,25 @@ function Copy-PlanItem {
     try {
         # A copy that is there is not made again. One that differs may be made once more
         $there = @(if ($Run.Folder.Entry[$no].Count -gt 0) { Read-CopyId -Run $Run -No $no })
-        $found = Find-ProvenCopy -Run $Run -Outcome $new -Id $there
+        $found = Find-ProvenCopy -Run $Run -Outcome $new -Id $there -SourceId $Item.itemId
         if ($found -and ($found.outcome -ceq 'OK' -or $there.Count -ge $script:CopyMostBad)) {
             if ($found.outcome -cne 'OK') { $found.reason = "$($there.Count) copies were made and none is the same: $($found.reason)" }
             Save-CopyOutcome -Run $Run -Entry (Add-CopyIntent -Run $Run -Item $Item -Action Check) -Action Check -Outcome $found
             return
         }
         $new.bad = @($there)
-        $data = Export-EwsItem -Connection $from -Mailbox $Item.mailbox -ItemId $Item.itemId
     } catch {
-        $f = Get-EwsFailure $_
         if ($Run.Incident.Damage -or "$_" -like 'The journal of the incident*') { throw }
+        # Not the mailbox of the message: the quarantine, and that is the same one for all
+        $f = Get-EwsFailure $_
+        $quiet = $f.Kind -in $script:SilentKinds
+        & $tell $(if ($quiet) { 'NOT STARTED' } else { 'FAILED' }) $(if ($f.Code) { $f.Code } else { $f.Kind }) "its folder in the quarantine could not be looked into: $($f.Text)"
+        if ($quiet) { $Run.Control.Lost = "the quarantine did not answer: $($f.Text)" }
+        return
+    }
+    try { $data = Export-EwsItem -Connection $from -Mailbox $Item.mailbox -ItemId $Item.itemId }
+    catch {
+        $f = Get-EwsFailure $_
         if ($f.Kind -in $script:SilentKinds) { & $tell 'NOT STARTED' $f.Kind "not copied: $($f.Text)"; return $f.Text }
         & $tell 'FAILED' $(if ($f.Code) { $f.Code } else { $f.Kind }) (Get-CopyErrorText -Failure $f -Step 'the message could not be exported' -Bytes $Item.size); return
     }
@@ -750,15 +784,18 @@ function Copy-PlanItem {
     $data = $null
     $before = @($new.bad)
     try {
-        # Whatever was answered, the folder says what is there
-        if ($f -and $f.Kind -cne 'NotAllowed') { $made = @(Read-CopyId -Run $Run -No $no | Where-Object { $before -cnotcontains $_ }) }
+        # Whatever was answered, the folder says what is there: nothing, one, or two of one request
+        if ($f.Kind -cne 'NotAllowed') {
+            $there = @(Read-CopyId -Run $Run -No $no | Where-Object { $before -cnotcontains $_ })
+            $made = @(if ($made -and $there -cnotcontains $made) { $made }) + $there
+        }
         if ($made) {
-            $new = Find-ProvenCopy -Run $Run -Outcome $new -Id @($made)
+            $new = Find-ProvenCopy -Run $Run -Outcome $new -Id @($made) -SourceId $Item.itemId
             $new.bad = @($before + @($new.bad))
             if ($new.outcome -ceq 'OK') { $new.reason = @($new.reason, $note, $(if ($f) { 'the answer was lost, the copy was found' }) | Where-Object { $_ }) -join '; ' }
         }
         # Exchange itself has said no, and there is nothing
-        elseif ($f.Kind -ceq 'NotAllowed' -or ($f.Code -cmatch '^Error' -and $f.Code -cnotmatch 'Timeout|InternalServer')) {
+        elseif ($f.Kind -ceq 'NotAllowed' -or (Test-SizeRefusal -Failure $f -Bytes $new.length) -or ($f.Code -cmatch '^Error' -and $f.Code -cnotmatch 'Timeout|InternalServer')) {
             $new.outcome = 'FAILED'; $new.code = $(if ($f.Code) { $f.Code } else { $f.Kind }); $new.reason = Get-CopyErrorText -Failure $f -Step 'the copy was not made' -Bytes $new.length
         }
         else { $new.outcome = 'UNKNOWN'; $new.code = 'NotFound'; $new.at = Format-UtcTime ([datetime]::UtcNow); $new.reason = Get-CopyErrorText -Failure $f -Step 'whether the copy was made is not known' -Bytes $new.length }
@@ -766,7 +803,7 @@ function Copy-PlanItem {
         $g = Get-EwsFailure $_
         $new.outcome = 'UNKNOWN'; $new.code = $g.Kind; $new.copyId = "$(@($made)[0])"
         $new.reason = "$(if ($f) { "$($f.Text). " })The copy could not be looked at: $($g.Text)"
-        if ($g.Kind -in $script:SilentKinds) { $silent = $g.Text }
+        if ($g.Kind -in $script:SilentKinds) { $Run.Control.Lost = "the quarantine did not answer: $($g.Text)" }
     }
     # The next one would fare the same
     if ($f -and $new.outcome -cne 'OK' -and ($f.Kind -cin 'NotAllowed', 'Refused', 'NoMailbox' -or $f.Code -cmatch 'Quota|MailboxFull|StoreUnavailable')) { $Run.Control.Lost = "the quarantine does not take a copy: $($f.Text)" }
@@ -825,6 +862,47 @@ function Invoke-PlanCopy {
     Complete-PlanCopy -Run $run -File $file -Check:$Check
 }
 
+function Read-CopyIdList {
+    # ItemIds in all these folders, by the number of their message
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][hashtable]$Entry)
+    $of = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+    foreach ($no in $Entry.Keys) { if ($Entry[$no].Count -gt 0) { $of[$Entry[$no].Id] = $no } }
+    $r = @{}
+    if ($of.Count -eq 0) { return $r }
+    foreach ($a in Read-EwsList -Connection $Run.Connection -Ask @{ Name = 'FindItem'; Mailbox = $Run.Quarantine } -Parent @($of.Keys)) {
+        if ($a.Error) { throw (New-EwsFailure -Kind $a.Kind -Text "The copies in the quarantine cannot be read: $($a.Error)") }
+        $r[$of[$a.Parent]] = @($a.Nodes.Keys)
+    }
+    $r
+}
+
+function Get-CopyFound {
+    <#
+    .SYNOPSIS
+        The outcome of a message after a look at the ItemIds in its folder, or nothing when it stays
+        as it is. A proven copy that is not there is not proven any more.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$No, $Outcome, [AllowEmptyCollection()][array]$Id)
+    $ids = @($Id | Where-Object { $_ })
+    $old = if ($Outcome) { $Outcome } else { New-CopyOutcome -No $No }
+    $ok = $old.outcome -ceq 'OK'
+    $gone = $ok -and $ids -cnotcontains $old.copyId
+    $was = @($old.bad | Where-Object { $_ })
+    $bad = @($was | Where-Object { $ids -ccontains $_ })
+    $extra = @($ids | Where-Object { $bad -cnotcontains $_ -and -not ($ok -and $_ -ceq $old.copyId) })
+    if (-not $gone -and $bad.Count -eq $was.Count -and ($extra -join ' ') -ceq (@($old.extra | Where-Object { $_ }) -join ' ')) { return }
+    $new = $old.PSObject.Copy()
+    $new.bad = $bad; $new.extra = $extra
+    # What was said of others in the folder before is said anew
+    $new.reason = "$($new.reason)" -replace '(\A|; )in its folder (is|are) \d+ more messages?, see the exported list\z'
+    if ($gone) { $new.outcome = 'FAILED'; $new.code = 'CopyGone'; $new.reason = 'its copy was proven and is not in its folder any more' }
+    elseif (-not $ok -and $bad.Count -lt $was.Count) { $new.reason = "$($new.reason); not all of the copies that differ are there any more" }
+    if ($extra) { $new.reason = @($new.reason, "in its folder $(if ($extra.Count -eq 1) { 'is 1 more message' } else { "are $($extra.Count) more messages" }), see the exported list" | Where-Object { $_ }) -join '; ' }
+    $new
+}
+
 function Complete-PlanCopy {
     # The end of a run: count what is in the quarantine, write the list and its entry
     [CmdletBinding()]
@@ -832,19 +910,15 @@ function Complete-PlanCopy {
     $c = $Run.Control
     $c.InFolder = $null
     try {
-        if (-not $Run.FolderId) { $c.InFolder = 0 }
-        else {
-            $now = Read-CopyFolder -Connection $Run.Connection -Mailbox $Run.Quarantine -FolderId $Run.FolderId
-            $c.InFolder = $now.Total
-            # Somebody has taken it away: it was proven, and it is not there
-            foreach ($i in $c.Rows) {
-                $o = $c.Outcome[[int]$i.no]
-                if ($o.outcome -cne 'OK' -or ($now.Entry[[int]$i.no] -and $now.Entry[[int]$i.no].Count -gt 0)) { continue }
-                $gone = $o.PSObject.Copy()
-                $gone.outcome = 'FAILED'; $gone.code = 'CopyGone'; $gone.reason = 'its copy was proven and is not in its folder any more'; $gone.bad = @()
-                Save-CopyOutcome -Run $Run -Entry (Add-CopyIntent -Run $Run -Item $i -Action Check) -Action Check -Outcome $gone
-            }
+        # Without its folder nothing is there, whatever was proven before
+        $now = if ($Run.FolderId) { Read-CopyFolder -Connection $Run.Connection -Mailbox $Run.Quarantine -FolderId $Run.FolderId } else { @{ Entry = @{}; Total = 0 } }
+        # Not only how many: the copy that was proven has to be there, and what else is there is named
+        $there = Read-CopyIdList -Run $Run -Entry $now.Entry
+        foreach ($i in $c.Rows) {
+            $new = Get-CopyFound -No $i.no -Outcome $c.Outcome[[int]$i.no] -Id @($there[[int]$i.no])
+            if ($new) { Save-CopyOutcome -Run $Run -Entry (Add-CopyIntent -Run $Run -Item $i -Action Check) -Action Check -Outcome $new }
         }
+        $c.InFolder = $now.Total
     } catch { if ($Run.Incident.Damage -or "$_" -like 'The journal of the incident*') { throw } }
     $c.InList = $c.Ok + $c.Bad
     $number = Get-NextFileNumber -Path $Run.Incident.Path -Kind 'copies'
@@ -852,7 +926,7 @@ function Complete-PlanCopy {
     $counts = Get-CopyCount -Control $c
     $c.Sha256 = Write-IncidentFile -Path $path -Kind 'copies' -Fact ([ordered]@{ incident = $File.Fact.incident; plan = $Run.Plan; run = $Run.Number; planSha256 = $File.Sha256; quarantine = $Run.Quarantine; folder = $Run.Name; counts = $counts; inFolder = $c.InFolder; inList = $c.InList }) -Line ([string[]]@(foreach ($i in $c.Rows) { ConvertTo-CopyText -Item $i -Outcome $c.Outcome[[int]$i.no] }))
     $c.File = Split-Path $path -Leaf
-    $result = if ($c.Stop -or $c.Lost) { 'STOPPED' } elseif ($c.Ok -eq $c.Total -and $c.InFolder -eq $c.InList) { 'OK' } else { 'INCOMPLETE' }
+    $result = if (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($c.Ok -eq $c.Total -and $c.InFolder -eq $c.InList) { 'OK' } else { 'INCOMPLETE' }
     $null = Add-IncidentEntry -Incident $Run.Incident -Type COPIES -With @{ plan = $Run.Plan; run = $Run.Number; check = [bool]$Check; result = $result; reason = $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason } else { '' }); file = $c.File; sha256 = $c.Sha256; counts = $counts; inFolder = $c.InFolder; inList = $c.InList }
 }
 
@@ -869,7 +943,7 @@ function ConvertTo-CopyText {
     if (-not $Outcome) { $Outcome = New-CopyOutcome -No $Item.no }
     ConvertTo-Json -Compress -InputObject ([ordered]@{
         t = 'copy'; no = [int]$Item.no; mailbox = "$($Item.mailbox)"; folder = "$($Item.folder)"; archive = [bool]$Item.archive; messageId = $(if ($Outcome.messageId) { $Outcome.messageId } else { "$($Item.messageId)" }); searchKey = $(if ($Outcome.searchKey) { $Outcome.searchKey } else { "$($Item.searchKey)" })
-        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; copyRestLength = $Outcome.copyRestLength; copyRestSha256 = $Outcome.copyRestSha256; proof = $Outcome.proof; bad = @($Outcome.bad)
+        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; copyRestLength = $Outcome.copyRestLength; copyRestSha256 = $Outcome.copyRestSha256; proof = $Outcome.proof; bad = @($Outcome.bad); extra = @($Outcome.extra)
     })
 }
 
@@ -910,6 +984,7 @@ function Add-CopyStory {
                 $o = New-CopyOutcome -No $i.no
                 foreach ($p in $i.PSObject.Properties) { if ($o.PSObject.Properties[$p.Name]) { $o.($p.Name) = $p.Value } }
                 $o.bad = @($i.bad | Where-Object { $_ })
+                $o.extra = @($i.extra | Where-Object { $_ })
                 if ($o.at -is [datetime]) { $o.at = Format-UtcTime $o.at }
                 $copy.Outcome[[int]$i.no] = $o
             }
@@ -932,14 +1007,21 @@ function Get-CopyState {
         The last run has come to its end and has written the list.
     .PARAMETER InFolder
         Messages in the folder of the quarantine, nothing when they were not counted.
+    .PARAMETER Damage
+        Why the journal cannot be read to its end: then nothing is said about the messages.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, [switch]$Running, [switch]$Stopping, [switch]$Checking, [switch]$Ended, $InFolder, [int]$InList)
+    param([Parameter(Mandatory)]$Count, [switch]$Running, [switch]$Stopping, [switch]$Checking, [switch]$Ended, $InFolder, [int]$InList, [string]$Damage)
     $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue' }
     $c = $Count
     if ($Running) {
         $r.State = 'Copying'; $r.Level = 'Working'; $r.CanStop = -not $Stopping
         $r.Text = if ($Checking) { "Looking for $(Format-Count $c.unknown message) without a known outcome in the quarantine" } elseif ($Stopping) { "Stopping after the message at hand. Copied and checked $($c.ok) of $($c.total)" } else { "Copied and checked $($c.ok) of $($c.total)" }
+        return $r
+    }
+    if ($Damage) {
+        # A newer version may have gone on with it, and deleted
+        $r.State = 'Not known'; $r.Text = 'Not known what happened to these messages: the journal goes on with entries of a newer version, or it is damaged'
         return $r
     }
     if ($c.unknown -or $c.notStarted -or -not $Ended) {
@@ -987,7 +1069,7 @@ function Get-CopyRow {
         $what = if ($o) { $o.outcome } else { 'NOT STARTED' }
         [PSCustomObject]@{
             RowKey = "$($i.no)"; No = [int]$i.no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Outcome = $(if ($what -ceq 'OK' -and $o.proof -ceq 'one header more') { 'copied and checked, one header more' } else { $words[$what] }); Bytes = $(if ($o.length) { "$($o.length)" } else { '' })
-            Sha256 = "$($o.sha256)"; CopySha256 = "$($o.copySha256)"; Reason = "$($o.reason)"; RowLevel = $(switch -CaseSensitive ($what) { 'OK' { '' } 'NOT STARTED' { '' } 'FAILED' { 'Error' } default { 'Warning' } })
+            Sha256 = "$($o.sha256)"; CopySha256 = "$($o.copySha256)"; Reason = "$($o.reason)"; RowLevel = $(switch -CaseSensitive ($what) { 'OK' { if ($o.extra) { 'Warning' } else { '' } } 'NOT STARTED' { '' } 'FAILED' { 'Error' } default { 'Warning' } })
         }
     }
     [PSCustomObject]@{ Rows = @($rows); Total = $all.Count }
@@ -1004,7 +1086,7 @@ function ConvertTo-CopyExport {
         [PSCustomObject]@{
             Plan = "$($file.Fact.incident) plan $($file.Fact.plan)"; State = $State; No = [int]$i.no; Mailbox = $i.mailbox; Place = $(if ($i.archive) { 'Archive' } else { 'Mailbox' }); Folder = $i.folder
             MessageId = $(if ($o.messageId) { $o.messageId } else { $i.messageId }); SearchKey = $(if ($o.searchKey) { $o.searchKey } else { $i.searchKey }); Outcome = $o.outcome; Reason = $o.reason; Code = $o.code
-            Length = $o.length; Sha256 = $o.sha256; CopyLength = $o.copyLength; CopySha256 = $o.copySha256; Proof = $o.proof; CopyLengthWithoutHeader = $(if ($o.copyRestSha256) { $o.copyRestLength } else { '' }); CopySha256WithoutHeader = $o.copyRestSha256; ChangedSinceSearch = [bool]$o.changed; CopyItemId = $o.copyId; NotProvenCopies = @($o.bad) -join ' '
+            Length = $o.length; Sha256 = $o.sha256; CopyLength = $o.copyLength; CopySha256 = $o.copySha256; Proof = $o.proof; CopyLengthWithoutHeader = $(if ($o.copyRestSha256) { $o.copyRestLength } else { '' }); CopySha256WithoutHeader = $o.copyRestSha256; ChangedSinceSearch = [bool]$o.changed; CopyItemId = $o.copyId; NotProvenCopies = @($o.bad) -join ' '; OtherItems = @($o.extra) -join ' '
             Quarantine = $file.Fact.quarantine; QuarantineFolder = "$(Get-CopyFolderName -Incident $file.Fact.incident -Plan $file.Fact.plan -Sha256 $Sha256)\$(if ($file.Fact.counts.messages -gt $script:CopyGroup) { "$(Get-CopyGroupName -No $i.no)\" })$(Get-CopyEntryName -No $i.no -Mailbox $i.mailbox)"
             Exported = Format-LocalTime ([datetime]::UtcNow) -Zone
         }
