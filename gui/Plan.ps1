@@ -21,6 +21,8 @@ function New-IncidentRecord {
         Plan = $null; Making = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
+        # Tables of the search that are not filled yet while a plan is shown
+        Behind = @()
     }
 }
 
@@ -271,6 +273,8 @@ function Set-PlanExpired {
     $r = $script:App.Incident.Record
     if (-not $r.Plan -or $r.Plan.Reason) { return }
     $r.Plan.Reason = $Reason
+    # The line at the bottom still says until when it is valid
+    Set-ShellReadStatus -Text "Incident: $((Get-PlanState -Fact $r.Plan.Fact -Reason $Reason).Text)" -Tab 'Incident'
     if ($r.Folder.Damage) { return }
     try { $null = Add-IncidentEntry -Incident $r.Folder -Type EXPIRED -With @{ plan = $r.Plan.Number; reason = $Reason } }
     catch { Show-SearchHint -Tab 'Incident' -Text "That the plan is out of date is not in its journal. $_" }
@@ -302,9 +306,13 @@ function Update-IncidentPlan {
     $r = $script:App.Incident.Record
     if (-not $r.Plan) { return }
     if ($r.Plan.Changed) { $r.Plan.Changed = $false; Show-Incident }
-    if ($r.Plan.Reason -or [datetime]::UtcNow -lt $r.NextLook) { return }
-    $r.NextLook = [datetime]::UtcNow.AddSeconds(1)
-    if (Test-IncidentPlan) { Show-Incident }
+    # Whether the plan still holds goes before the tables below it
+    if (-not $r.Plan.Reason -and [datetime]::UtcNow -ge $r.NextLook) {
+        $r.NextLook = [datetime]::UtcNow.AddSeconds(1)
+        if (Test-IncidentPlan) { Show-Incident }
+        return
+    }
+    if ($r.Behind) { $next, $rest = $r.Behind; $r.Behind = @($rest | Where-Object { $_ }); & $next }
 }
 
 function Show-PlanView {
@@ -334,6 +342,7 @@ function Show-IncidentPlan {
         if ($p.Fact.interrupted) { 'The search was stopped before its end' }
         if ($c.notRead) { "$(Format-Count $c.notRead mailbox) could not be checked: the message may be there too" }
         if ($c.heldBack) { "$(Format-Count $c.heldBack message) held back: only the beginning of the MessageId is known" }
+        if ($c.recoverable) { "$(Format-Count $c.recoverable message) in Recoverable Items not in the plan: this version leaves them there" }
         if ("$($p.Fact.doubt)") { "$($p.Fact.doubt)" }
         if ($r.Warning) { $r.Warning }
         if ($other) { 'The ticks are not those of this plan. A plan is never changed: press Make new plan' }
@@ -420,7 +429,7 @@ function Open-ChosenIncident {
     try {
         $lock = Lock-Incident -Path $path -Tries 4
         $script:App.Incident.Opening = New-IncidentHandle -Path $path -Lock $lock
-        $null = Start-Request -Request (New-IncidentRequest -Path $path) -OnComplete {
+        $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows) -OnComplete {
             param($result)
             Complete-IncidentOpen -Answer (@($result) | Select-Object -First 1)
         } -OnError {
@@ -462,7 +471,7 @@ function Complete-IncidentOpen {
     $s.Phase = 'Ended'; $s.Condition = $Answer.Condition; $s.Mailbox = $Answer.Mailbox; $s.Progress = $Answer.Progress; $s.Map = $Answer.Map
     $s.Connection = @{ Uri = [uri]"https://$($intent.ews)/" }
     $s.Unit = "$($intent.condition.unit)"; $s.Target = "$($intent.target)"; $s.Where = "$($intent.where)"; $s.Doubt = "$($intent.doubt)"; $s.Server = "$($intent.server)"
-    $s.Control = New-SearchControl -Mailbox @() -Progress $s.Progress -MeetingKey ([string[]]@($before.known))
+    $s.Control = $Answer.Control
     $s.Control.Stop = $true
     $s.Control.Told = $true
     $s.Interrupted = -not $done -or $done.interrupted -eq $true
@@ -532,5 +541,7 @@ function Show-IncidentArea {
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }
     # The conditions of a plan are fixed
-    $ui.AreaFields.IsEnabled = $ui.AreaScope.IsEnabled = -not $plan
+    $ui.AreaFields.IsEnabled = -not $plan
+    # It tells of the next search, and the table needs the room
+    $ui.AreaScope.Visibility = if ($plan) { 'Collapsed' } else { 'Visible' }
 }

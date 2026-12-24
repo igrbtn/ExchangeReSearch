@@ -244,14 +244,41 @@ Describe 'The page of a plan' {
 
     It 'Plan ready: text, colour, buttons, both tables, and the conditions are fixed' {
         & $script:Planned
-        & $script:State | Should -Be '3 messages in 2 mailboxes. Valid until T|Working|Back to the search,New search'
+        & $script:State | Should -Be '3 messages in 2 mailboxes. Valid until T|Warning|Back to the search,New search'
         & $script:Areas | Should -Be 'AreaPlan'
-        "$($script:Tab.AreaFields.IsEnabled) $($script:Tab.AreaScope.IsEnabled)" | Should -Be 'False False'
+        "$($script:Tab.AreaFields.IsEnabled) $($script:Tab.AreaScope.Visibility)" | Should -Be 'False Collapsed'
         (@($script:Tab.GridPlan.Items | ForEach-Object { "$($_['Include']) $($_['Mailbox']) $($_['Messages']) $($_['Hold'])" }) -join ', ') | Should -Be 'True a@x.test 2 yes: litigation hold, True b@x.test 1 no'
         $n = @{}; foreach ($r in $script:Tab.GridNumbers.Items) { $n[$r['Name']] = $r['Value'] }
         "$($n['Messages'])/$($n['Mailboxes with them'])/$($n['On hold'])/$($n['Could not be checked'])/$($n['Similar, not in the plan'])" | Should -Be '3/2/1, the hold copy stays/1/1'
         $script:Tab.LblDetail.Text | Should -BeLike '*1 mailbox could not be checked*'
         $script:Tab.LblPlan.Text | Should -BeLike 'Plan 1 of INC-*'
+    }
+
+    It 'what the search found and the plan leaves out is told: Recoverable Items' {
+        & $script:Searched
+        $script:App.Search.Incident.Progress['b@x.test'].Found[0].InRecoverable = $true
+        & $script:Click 'BtnPlan'; & $script:RunPlan
+        & $script:State | Should -BeLike '2 messages in 1 mailbox*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*1 message in Recoverable Items not in the plan*'
+    }
+
+    It 'the tables below a plan are filled in later turns, one in each, or at once on the way back' {
+        & $script:Planned
+        Mock Show-IncidentMailbox { }
+        Mock Show-IncidentDelivery { }
+        Show-IncidentTables
+        Should -Invoke Show-IncidentMailbox -Times 0 -Exactly
+        $script:App.Incident.Record.NextLook = [datetime]::UtcNow.AddHours(1)
+        Update-IncidentPlan
+        Should -Invoke Show-IncidentMailbox -Times 1 -Exactly
+        Should -Invoke Show-IncidentDelivery -Times 0 -Exactly
+        Update-IncidentPlan; Update-IncidentPlan
+        Should -Invoke Show-IncidentMailbox -Times 1 -Exactly
+        Should -Invoke Show-IncidentDelivery -Times 1 -Exactly
+        Show-IncidentTables
+        & $script:Click 'BtnBack'
+        Should -Invoke Show-IncidentMailbox -Times 2 -Exactly
+        Should -Invoke Show-IncidentDelivery -Times 2 -Exactly
     }
 
     It 'other ticks change nothing of the plan: a new one with the next number, and the old file stays' {
@@ -260,7 +287,7 @@ Describe 'The page of a plan' {
         $sum = (Get-FileHash $old).Hash
         $script:Tab.GridPlan.Items[1]['Include'] = $false
         & $script:App.Tabs[0].Tick
-        & $script:State | Should -Be '3 messages in 2 mailboxes. Valid until T|Working|Make new plan,Back to the search,New search'
+        & $script:State | Should -Be '3 messages in 2 mailboxes. Valid until T|Warning|Make new plan,Back to the search,New search'
         $script:Tab.LblDetail.Text | Should -BeLike '*A plan is never changed*'
         $script:Tab.GridPlan.Items[1]['Include'] = $true
         & $script:App.Tabs[0].Tick
@@ -291,6 +318,7 @@ Describe 'The page of a plan' {
         & $script:App.Tabs[0].Tick
         & $script:State | Should -BeLike "The plan is out of date: $Say. Search again|Warning|Search again,Back to the search,New search"
         @(& $script:Journal)[-1].type | Should -Be 'EXPIRED'
+        $script:App.Ui.Shell.LblStatus.Text | Should -BeLike 'Incident: The plan is out of date: *'
         # And it stays so
         $count = @(& $script:Journal).Count
         $script:AppState.Server = 'EX1'
@@ -315,7 +343,7 @@ Describe 'The page of a plan' {
     It 'other conditions on the page make it out of date' {
         & $script:Planned
         & $script:Click 'BtnBack'
-        "$(& $script:Areas) $($script:Tab.AreaFields.IsEnabled)" | Should -Be 'AreaSearch True'
+        "$(& $script:Areas) $($script:Tab.AreaFields.IsEnabled) $($script:Tab.AreaScope.Visibility)" | Should -Be 'AreaSearch True Visible'
         & $script:State | Should -BeLike '*Show plan*'
         & $script:Click 'BtnShowPlan'
         & $script:State | Should -BeLike '3 messages in 2 mailboxes*'
@@ -374,7 +402,7 @@ Describe 'After a restart' {
         $script:Tab.LblUnfinished.Text | Should -Be 'Not finished (1)'
         $script:Tab.GridUnfinished.Items[0]['State'] -replace '\d\d:\d\d', 'T' | Should -Be '3 messages in 2 mailboxes. Valid until T'
         & $script:Open
-        & $script:State | Should -BeLike '3 messages in 2 mailboxes. Valid until T|Working|*'
+        & $script:State | Should -BeLike '3 messages in 2 mailboxes. Valid until T|Warning|*'
         $script:Tab.TxtMessageId.Text | Should -Be '<a@x.test>'
         (@($script:Started | ForEach-Object { $_.Request.Slot }) -join ',') | Should -Be 'IncidentList,IncidentOpen'
         Should -Invoke Send-EwsBytes -Times 0 -Exactly
@@ -414,6 +442,26 @@ Describe 'After a restart' {
         # An invitation or a second run does not make the conditions other ones
         & $script:Click 'BtnBack'; & $script:Click 'BtnShowPlan'
         & $script:State | Should -BeLike '3 messages in 2 mailboxes*'
+    }
+
+    It 'an opened incident brings its table along, and one that changed since is not shown from it' {
+        & $script:Planned; & $script:Restart; & $script:Open
+        & $script:Click 'BtnBack'
+        $script:Rows = { @($script:Tab.GridMailboxes.Items | ForEach-Object { "$($_['Mailbox'])" }) -join ',' }
+        $from = & $script:Rows
+        $from | Should -Be 'a@x.test,b@x.test'
+        $script:Tab.LblMailboxes.Text | Should -Be 'With the message (2)'
+        Mock Get-MailboxRow { [PSCustomObject]@{ Rows = @(); Total = 0 } }
+        Show-IncidentMailbox
+        Should -Invoke Get-MailboxRow -Times 0 -Exactly
+        & $script:Rows | Should -Be $from
+        $script:App.Search.Incident.Control.Changes++
+        Show-IncidentMailbox
+        Should -Invoke Get-MailboxRow -Times 1 -Exactly
+        $script:App.Search.Incident.Control.Changes--
+        $script:Tab.CmbShow.SelectedItem = 'Similar messages'
+        Show-IncidentMailbox
+        Should -Invoke Get-MailboxRow -Times 2 -Exactly
     }
 
     It 'killed while it searched: opened as not finished, never as nothing found' {

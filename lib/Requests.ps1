@@ -257,9 +257,9 @@ function New-IncidentListRequest {
 }
 
 function New-IncidentRequest {
-    # One incident from its folder. Answers with Read-Incident; asks no server
+    # One incident from its folder. Answers with Read-Incident; asks no server. Most: rows the page shows
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000)
 
     @{
         Name          = "Open $(Split-Path $Path -Leaf)"
@@ -267,10 +267,10 @@ function New-IncidentRequest {
         AnyConnection = $true
         NoExchange    = $true
         ScriptBlock   = {
-            param($Path)
-            Read-Incident -Path $Path
+            param($Path, $Most)
+            Read-Incident -Path $Path -Most $Most
         }
-        Parameters    = @{ Path = $Path }
+        Parameters    = @{ Path = $Path; Most = $Most }
     }
 }
 

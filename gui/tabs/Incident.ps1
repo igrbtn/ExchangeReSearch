@@ -48,7 +48,7 @@ function Initialize-IncidentTab {
     $ui.BtnNewPlan.Add_Click({ Start-IncidentPlan -Exclude @(Get-PlanLeftOut) })
     $ui.BtnSearchAgain.Add_Click({ Start-Incident })
     $ui.BtnShowPlan.Add_Click({ Show-PlanView })
-    $ui.BtnBack.Add_Click({ $script:App.Incident.Record.View = 'Search'; Show-IncidentTables })
+    $ui.BtnBack.Add_Click({ $script:App.Incident.Record.View = 'Search'; if ($script:App.Incident.Record.Behind) { Show-IncidentTables } else { Show-Incident } })
     $ui.BtnExportPlan.Add_Click({ Export-IncidentPlan })
     $ui.BtnOpen.Add_Click({ Open-ChosenIncident })
     $ui.GridUnfinished.Add_MouseDoubleClick({ Open-ChosenIncident })
@@ -387,10 +387,15 @@ function Show-IncidentTables {
     param()
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     Show-Incident
+    $r = $script:App.Incident.Record
+    $s = $script:App.Search.Incident
+    # Below a plan nobody sees them: one after the other in later turns, or thousands of
+    # messages would hold the window
+    if ($r.View -eq 'Plan' -and $r.Plan) { $r.Behind = @('Show-IncidentMailbox', 'Show-IncidentDelivery'); $s.Drawn = $s.Control.Changes; return }
+    $r.Behind = @()
     Show-IncidentMailbox
     Show-IncidentDelivery
     # Both tables count: the next drawing waits longer when this one was slow
-    $s = $script:App.Search.Incident
     if ($s.Phase -ne 'Draft') { Set-TabSearchDrawn -Search $s -Changes $s.Drawn -Ms $watch.ElapsedMilliseconds }
 }
 
@@ -415,11 +420,14 @@ function Show-IncidentMailbox {
     # Only the mailboxes that have such a row: looking at all of them takes too long while it runs
     $set = if ($show -eq 'NotChecked') { if ($s.Phase -eq 'Running') { 'Failed' } } elseif ($show -ne 'All') { 'Hits' }
     if ($set) { $of.Address = [string[]]@(Get-ControlAddress -Control $s.Control -List $set) }
-    $answer = Get-MailboxRow @of
-    Set-GridTable -Grid $ui.GridMailboxes -Table (ConvertTo-DataTable @($answer.Rows))
-    $ui.LblMailboxes.Text = "$choice ($($answer.Total))"
-    $ui.LblMailboxesInfo.Text = if ($answer.Total -gt $answer.Rows.Count) { "Only the first $($answer.Rows.Count) rows are shown, the exported file has all" } else { '' }
-    $ui.LblNoMailboxes.Text = if ($answer.Total) { '' } elseif ($s.Phase -eq 'Running') { 'Nothing so far' } else { switch ($show) { 'Found' { 'No message was found in the mailboxes that were checked' } 'NotChecked' { 'All mailboxes were checked' } default { 'None' } } }
+    # An incident that was just opened brings its table along. A search that goes on has another control
+    $ready = $s.Control.Ready
+    if ($ready -and $ready.Show -ceq $show -and $ready.Changes -eq $changes -and $s.Phase -eq 'Ended') { $total = $ready.Total; $count = $ready.Count; $table = $ready.Table }
+    else { $answer = Get-MailboxRow @of; $total = $answer.Total; $count = $answer.Rows.Count; $table = ConvertTo-DataTable @($answer.Rows) }
+    Set-GridTable -Grid $ui.GridMailboxes -Table $table
+    $ui.LblMailboxes.Text = "$choice ($total)"
+    $ui.LblMailboxesInfo.Text = if ($total -gt $count) { "Only the first $count rows are shown, the exported file has all" } else { '' }
+    $ui.LblNoMailboxes.Text = if ($total) { '' } elseif ($s.Phase -eq 'Running') { 'Nothing so far' } else { switch ($show) { 'Found' { 'No message was found in the mailboxes that were checked' } 'NotChecked' { 'All mailboxes were checked' } default { 'None' } } }
     Set-TabSearchDrawn -Search $s -Changes $changes -Ms $watch.ElapsedMilliseconds
 }
 

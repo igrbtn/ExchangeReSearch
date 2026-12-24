@@ -101,7 +101,9 @@ function Get-PlanState {
     param([Parameter(Mandatory)]$Fact, [string]$Reason)
     if ($Reason) { return [PSCustomObject]@{ State = 'Plan expired'; Text = "The plan is out of date: $Reason. Search again"; Level = 'Warning' } }
     $until = (ConvertTo-UtcTime $Fact.until).ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture)
-    [PSCustomObject]@{ State = 'Plan ready'; Text = "$(Format-Count $Fact.counts.messages message) in $(Format-Count $Fact.counts.mailboxes mailbox). Valid until $until"; Level = 'Working' }
+    # What was not read or is held back may be the message too: not all is well
+    $open = $Fact.counts.notRead -or $Fact.counts.heldBack
+    [PSCustomObject]@{ State = 'Plan ready'; Text = "$(Format-Count $Fact.counts.messages message) in $(Format-Count $Fact.counts.mailboxes mailbox). Valid until $until"; Level = $(if ($open) { 'Warning' } else { 'Working' }) }
 }
 
 # --- Mailboxes ---------------------------------------------------------------
@@ -405,7 +407,7 @@ function Read-DeletionPlan {
             RowKey = "$($r.address)"; Include = $r.state -cne 'left out'; Planned = $r.state -cne 'left out'; Mailbox = "$($r.address)"; Messages = [int]$r.messages
             Folder = $(if ($names.Count -gt 1) { "$($names[0]) and $($names.Count - 1) more" } elseif ($names) { $names[0] } else { '' }); Received = (Format-LocalTime (ConvertTo-UtcTime $r.last))
             Type = "$($r.type)"; Hold = $(if ($r.hold -ceq 'yes') { "yes: $($r.holdKind)" } elseif ($r.hold -ceq 'no') { 'no' } else { "not known$(if ($r.why) { ": $($r.why)" })" }); Archive = "$($r.archive)"
-            Read = $(if ($r.read) { 'yes' } else { "not all: $($r.reason)" }); RowLevel = $(if (-not $r.read -or $r.hold -cne 'no') { 'Warning' } else { '' })
+            Read = $(if ($r.read) { 'yes' } else { "not all: $($r.reason)" }); RowLevel = $(if ($r.hold -cne 'no') { 'Warning' } else { '' }); ReadLevel = $(if (-not $r.read) { 'Warning' } else { '' })
         }
     })
     [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows) }
@@ -423,7 +425,7 @@ function Get-PlanNumber {
     & $row 'Mailboxes searched' $c.scope
     & $row 'On hold' $(if ($c.onHold) { "$($c.onHold), the hold copy stays" } else { 0 }) ($c.onHold -gt 0)
     if ($c.holdNotKnown) { & $row 'Hold not known' $c.holdNotKnown $true }
-    & $row 'Hold of the whole organization' 'not known, the role of the operator does not show it'
+    & $row 'Hold of the whole organization' 'not known: your role does not show it'
     & $row 'Could not be checked' $c.notRead ($c.notRead -gt 0)
     & $row 'Left out by you' $(if ($c.leftOut) { "$(Format-Count $c.leftOut mailbox), $(Format-Count $c.leftOutMessages message)" } else { 0 })
     & $row 'Similar, not in the plan' $c.similar ($c.similar -gt 0)
@@ -494,7 +496,9 @@ function ConvertTo-SearchText {
     $lines = New-Object System.Collections.ArrayList $Progress.Count
     $plain = New-Object regex '^[ !#-\[\]-~]*$'
     foreach ($r in $Progress.Values) {
-        $text = foreach ($v in $r.Address, $r.State, $r.Kind, $r.Reason, $r.NextKind, $r.NextReason) { if ($plain.IsMatch("$v")) { "`"$v`"" } else { ConvertTo-Json -InputObject "$v" -Compress } }
+        $text = $r.Address, $r.State, $r.Kind, $r.Reason, $r.NextKind, $r.NextReason
+        # One look at all six: most of them have nothing that JSON would write in another way
+        $text = if ($plain.IsMatch([string]::Concat([object[]]$text))) { foreach ($v in $text) { "`"$v`"" } } else { foreach ($v in $text) { ConvertTo-Json -InputObject "$v" -Compress } }
         $null = $lines.Add("{`"t`":`"mailbox`",`"address`":$($text[0]),`"state`":$($text[1]),`"kind`":$($text[2]),`"reason`":$($text[3]),`"nextKind`":$($text[4]),`"nextReason`":$($text[5]),`"late`":$([int]$r.Late)}")
         foreach ($i in $r.Found) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
         foreach ($i in $r.NotExact) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
@@ -605,14 +609,15 @@ function Read-Incident {
     <#
     .SYNOPSIS
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
-        Progress, Condition and Plan (Read-DeletionPlan) or PlanError. Asks no server.
+        Progress, Control, Condition and Plan (Read-DeletionPlan) or PlanError. Asks no server.
+        Control.Ready is the table of the messages that were found, filled here and not in the window.
         Throws when the search cannot be shown.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000)
     $story = Get-IncidentStory -Path $Path
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
-    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Condition = $null; Plan = $null; PlanError = '' }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = '' }
     $intent = $story.Search.Intent
     $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
     $r.Condition = ConvertFrom-ConditionFact $intent.condition
@@ -629,7 +634,10 @@ function Read-Incident {
     if ($done) {
         $found = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
         $n = 0
-        foreach ($row in (Read-IncidentFile -Path (& $file $done.file) -Kind 'search' -Sha256 $done.sha256).Rows) {
+        $k = -1
+        $result = Read-IncidentFile -Path (& $file $done.file) -Kind 'search' -Sha256 $done.sha256
+        foreach ($row in $result.Rows) {
+            $k++
             if ($row.t -ceq 'mailbox') {
                 $one = $r.Progress["$($row.address)"]
                 if (-not $one) { throw "$($story.Number): the result has a mailbox that was not searched" }
@@ -638,6 +646,8 @@ function Read-Incident {
                 $one.NextKind = "$($row.nextKind)"; $one.NextReason = "$($row.nextReason)"; $one.Late = [int]$row.late
             } else {
                 $i = ConvertFrom-ItemText -Row $row
+                # As it stands there: making thousands of lines anew takes seconds
+                $i.Json = $result.Text[$k]
                 if (-not $found.ContainsKey($i.Mailbox)) { $found[$i.Mailbox] = @{ Found = @(); NotExact = @() } }
                 $found[$i.Mailbox][$(if ($i.Exact) { 'Found' } else { 'NotExact' })] += $i
             }
@@ -646,10 +656,13 @@ function Read-Incident {
         foreach ($address in $found.Keys) {
             $one = $r.Progress[$address]
             $one.Found = $found[$address].Found; $one.NotExact = $found[$address].NotExact
-            Add-ItemText -Result $one
             Set-ResultRow -Result $one -Condition $r.Condition
         }
     }
+    # Counted here: in the window it would take too long
+    $r.Control = New-SearchControl -Mailbox @() -Progress $r.Progress -MeetingKey ([string[]]@($done.known))
+    $rows = Get-MailboxRow -Progress $r.Progress -Show Found -Most $Most -Address ([string[]]@($r.Control.Hits.Keys))
+    $r.Control.Ready = @{ Show = 'Found'; Changes = $r.Control.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
     if ($story.Plan) {
         try { $r.Plan = Read-DeletionPlan -Path (& $file $story.Plan.file) -Sha256 $story.Plan.sha256 } catch { $r.PlanError = "$_" }
     }

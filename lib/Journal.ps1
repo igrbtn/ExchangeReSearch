@@ -228,9 +228,11 @@ function Read-IncidentJournal {
 # --- The other files ---------------------------------------------------------
 
 function Get-Sha256Text {
+    # Bytes is not Mandatory: PowerShell would look at each of them, half a second for 5 MB
     [CmdletBinding()]
-    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes, [int]$From = 0)
-    $h = [System.Security.Cryptography.SHA256]::Create()
+    param([byte[]]$Bytes, [int]$From = 0)
+    # Not SHA256.Create(): .NET Framework refuses its class where Windows demands FIPS
+    $h = New-Object System.Security.Cryptography.SHA256CryptoServiceProvider
     try { [BitConverter]::ToString($h.ComputeHash($Bytes, $From, $Bytes.Length - $From)).Replace('-', '').ToLowerInvariant() } finally { $h.Dispose() }
 }
 
@@ -284,7 +286,7 @@ function Test-IncidentFile {
 }
 
 function Read-IncidentFile {
-    # Fact and Rows of a file. Throws with the reason when it must not be used
+    # Fact, Rows and Text (the lines of the rows) of a file. Throws with the reason when it must not be used
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Kind, [string]$Sha256)
     $content = @{}
@@ -294,7 +296,7 @@ function Read-IncidentFile {
     $rows = try { @($content.Text.TrimEnd("`n") -split "`n" | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ }) } catch { @() }
     if ($rows.Count -eq 0 -or $rows.Count -ne $content.Lines -or $content.Kind -cne $Kind -or $rows[0].kind -cne $Kind) { throw "$(Split-Path $Path -Leaf) is not a whole file of the kind $Kind" }
     if ($rows[0].version -isnot [ValueType] -or $rows[0].version -gt $script:IncidentFormat) { throw "$(Split-Path $Path -Leaf) was written by a newer version of the program (format $($rows[0].version), this version knows $script:IncidentFormat)" }
-    [PSCustomObject]@{ Fact = $rows[0]; Rows = @($rows | Select-Object -Skip 1); Sha256 = $content.Sha256 }
+    [PSCustomObject]@{ Fact = $rows[0]; Rows = @($rows | Select-Object -Skip 1); Text = @($content.Text.TrimEnd("`n") -split "`n" | Select-Object -Skip 1); Sha256 = $content.Sha256 }
 }
 
 function Get-NextFileNumber {

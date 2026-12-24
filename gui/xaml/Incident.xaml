@@ -17,6 +17,20 @@
         <DataTrigger Binding="{Binding RowLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
       </Style.Triggers>
     </Style>
+    <!-- The numbers of a plan are read whole, not cut -->
+    <Style x:Key="CellWrap" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextTrimming" Value="None"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="CellStateWrap" TargetType="TextBlock" BasedOn="{StaticResource CellState}">
+      <Setter Property="TextTrimming" Value="None"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="CellRead" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding ReadLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
   </UserControl.Resources>
 
   <DockPanel Margin="12,6,12,8">
@@ -134,7 +148,7 @@
             <DockPanel>
               <Button x:Name="BtnExportPlan" Content="Export list..." DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Every message of the plan, and what is not in it with the reason" Style="{DynamicResource Btn}"/>
               <TextBlock x:Name="LblPlan" Text="Plan" Style="{DynamicResource BarTitle}"/>
-              <TextBlock x:Name="LblPlanInfo" Style="{DynamicResource StateText}"/>
+              <TextBlock x:Name="LblPlanInfo" Margin="10,0,0,0" Style="{DynamicResource StateText}"/>
             </DockPanel>
           </Border>
           <DataGrid x:Name="GridPlan" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes of the plan">
@@ -151,7 +165,7 @@
               <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="100" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Hold" Binding="{Binding Hold}" Width="1.1*" MinWidth="80" ElementStyle="{StaticResource CellState}"/>
               <DataGridTextColumn Header="Archive" Binding="{Binding Archive}" Width="70" MinWidth="65" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Read" Binding="{Binding Read}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="Read" Binding="{Binding Read}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellRead}"/>
             </DataGrid.Columns>
           </DataGrid>
         </DockPanel>
@@ -159,10 +173,10 @@
       <Border Grid.Column="2" Style="{DynamicResource Panel}">
         <DockPanel>
           <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}"><TextBlock Text="Numbers of the plan" Style="{DynamicResource BarTitle}"/></Border>
-          <DataGrid x:Name="GridNumbers" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Numbers of the plan">
+          <DataGrid x:Name="GridNumbers" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource TableWrapped}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Numbers of the plan">
             <DataGrid.Columns>
-              <DataGridTextColumn Header="What" Binding="{Binding Name}" Width="1*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Number" Binding="{Binding Value}" Width="1.1*" MinWidth="80" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="What" Binding="{Binding Name}" Width="1*" MinWidth="120" ElementStyle="{StaticResource CellWrap}"/>
+              <DataGridTextColumn Header="Number" Binding="{Binding Value}" Width="1.1*" MinWidth="80" ElementStyle="{StaticResource CellStateWrap}"/>
             </DataGrid.Columns>
           </DataGrid>
         </DockPanel>

@@ -106,11 +106,17 @@ Describe 'Folders and the lock' {
     }
 
     It 'on Windows the folder is made for these three only, and a wider one is told' -Skip:(-not $script:OnWindows) {
-        $i = & $script:Fresh
+        # Below a folder that everybody may read
+        $script:AppDataPath = Join-Path $TestDrive 'open'
+        $acl = Get-Acl -LiteralPath ([System.IO.Directory]::CreateDirectory($script:AppDataPath).FullName)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule (New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545'), 'Read', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        Set-Acl -LiteralPath $script:AppDataPath -AclObject $acl
+        $i = New-Incident
         Close-Incident -Incident $i
         @(Get-FolderRule -Path $i.Path | ForEach-Object Sid | Sort-Object -Unique) | Should -Be @(@([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object)
         Get-FolderWarning -Path $i.Path | Should -BeNullOrEmpty
         $acl = Get-Acl -LiteralPath $i.Path
+        $acl.AreAccessRulesProtected | Should -BeTrue -Because 'rights given later to the folder above must not come down'
         $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule (New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545'), 'Read', 'ObjectInherit', 'None', 'Allow'))
         Set-Acl -LiteralPath $i.Path -AclObject $acl
         Get-FolderWarning -Path $i.Path | Should -BeLike "*can be read by others than you, SYSTEM and the administrators: $((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([System.Security.Principal.NTAccount]).Value)"

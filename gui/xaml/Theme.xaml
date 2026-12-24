@@ -401,6 +401,11 @@
     <Setter Property="SelectionUnit" Value="FullRow"/>
     <Setter Property="ClipboardCopyMode" Value="IncludeHeader"/>
   </Style>
+  <!-- Rows as high as their text -->
+  <Style x:Key="TableWrapped" TargetType="DataGrid" BasedOn="{StaticResource Table}">
+    <Setter Property="RowHeight" Value="Auto"/>
+    <Setter Property="MinRowHeight" Value="28"/>
+  </Style>
   <Style x:Key="TableCell" TargetType="DataGridCell">
     <Setter Property="Template">
       <Setter.Value>

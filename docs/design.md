@@ -48,7 +48,7 @@
 | Nothing found | Все ящики прочитаны, писем нет | `Not found in 5000 mailboxes` | серый | New search |
 | Nothing found, incomplete | Писем нет, часть ящиков не прочитана | `Not found in 4997 mailboxes, 3 could not be checked` | жёлтый | Retry unchecked |
 | Nothing found, similar only | Все ящики прочитаны, писем с этим MessageId нет, но есть похожие (`NotExact`) | `Not found, but 1 message in 1 mailbox has a MessageId that contains this one` | жёлтый | Show similar, New search |
-| Plan ready | План создан и действует | `11 messages in 9 mailboxes. Valid until 14:20` | синий | Copy and delete, Export list |
+| Plan ready | План создан и действует | `11 messages in 9 mailboxes. Valid until 14:20` | синий; жёлтый, если есть непрочитанные ящики или отложенные письма | Copy and delete, Export list |
 | Plan expired | Срок вышел, сменились сервер, оператор или условия | `The plan is out of date: <причина>. Search again` | жёлтый | Search again |
 | Copying | Идёт копирование | `Copied and checked 5 of 11` | синий | Stop |
 | Copy incomplete | Есть недоказанные копии | `2 messages have no proven copy and will not be deleted` | красный | Retry copy, Delete the other 9 |

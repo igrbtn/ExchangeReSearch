@@ -248,6 +248,13 @@ Describe 'The rows of section 3 that a plan has' {
     BeforeAll { $script:F = [PSCustomObject]@{ until = '2026-12-24T09:15:00.000Z'; counts = [PSCustomObject]@{ messages = 11; mailboxes = 9 } }; $script:At = ([datetime]::SpecifyKind([datetime]'2026-12-24T09:15:00', 'Utc')).ToLocalTime().ToString('HH:mm') }
     It 'Plan ready' { $v = Get-PlanState -Fact $script:F; "$($v.State)|$($v.Text)|$($v.Level)" | Should -BeExactly "Plan ready|11 messages in 9 mailboxes. Valid until $($script:At)|Working" }
     It 'Plan ready, one' { (Get-PlanState -Fact ([PSCustomObject]@{ until = $script:F.until; counts = [PSCustomObject]@{ messages = 1; mailboxes = 1 } })).Text | Should -BeExactly "1 message in 1 mailbox. Valid until $($script:At)" }
+    It 'Plan ready is yellow when something is open: <Name>' -TestCases @(
+        @{ Name = 'a mailbox was not read'; NotRead = 1; HeldBack = 0; Want = 'Warning' }
+        @{ Name = 'a message is held back'; NotRead = 0; HeldBack = 1; Want = 'Warning' }
+        @{ Name = 'nothing is open'; NotRead = 0; HeldBack = 0; Want = 'Working' }
+    ) {
+        (Get-PlanState -Fact ([PSCustomObject]@{ until = $script:F.until; counts = [PSCustomObject]@{ messages = 1; mailboxes = 1; notRead = $NotRead; heldBack = $HeldBack } })).Level | Should -Be $Want
+    }
     It 'Plan expired' { $v = Get-PlanState -Fact $script:F -Reason 'the reason'; "$($v.State)|$($v.Text)|$($v.Level)" | Should -BeExactly 'Plan expired|The plan is out of date: the reason. Search again|Warning' }
 }
 
@@ -262,8 +269,16 @@ Describe 'The file of a plan' {
 
     It 'the table has the mailboxes with a message, and the ticks of the plan' {
         $p = Read-DeletionPlan -Path $script:File -Sha256 $script:Sha
-        (@($p.Table.Rows | ForEach-Object { "$($_['Include'])/$($_['Mailbox'])/$($_['Messages'])/$($_['Folder'])/$($_['Hold'])/$($_['Read'])/$($_['RowLevel'])" }) -join ' ') | Should -Be 'True/a@x.test/2/\Inbox and 1 more/yes: litigation hold/yes/Warning False/b@x.test/1/\Inbox/no/yes/'
+        (@($p.Table.Rows | ForEach-Object { "$($_['Include'])/$($_['Mailbox'])/$($_['Messages'])/$($_['Folder'])/$($_['Hold'])/$($_['Read'])/$($_['RowLevel'])/$($_['ReadLevel'])" }) -join ' ') | Should -Be 'True/a@x.test/2/\Inbox and 1 more/yes: litigation hold/yes/Warning/ False/b@x.test/1/\Inbox/no/yes//'
         $p.Table.Columns['Include'].DataType | Should -Be ([bool])
+    }
+
+    It 'a mailbox that was not read whole says so in its row, apart from its hold' {
+        & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1'); Bad = 'archive: refused' } })
+        $p = & $script:Content
+        $file = Join-Path $script:Dir 'plan-003.jsonl'
+        $row = (Read-DeletionPlan -Path $file -Sha256 (Write-IncidentFile -Path $file -Kind 'plan' -Fact $p.Fact -Line $p.Line)).Table.Rows[0]
+        "$($row['Hold'])|$($row['RowLevel'])|$($row['Read'])|$($row['ReadLevel'])" | Should -Be 'no||not all: archive: refused|Warning'
     }
 
     It 'the numbers beside it have all that the table of section 4 names' {
@@ -343,13 +358,14 @@ Describe 'What the folders tell after a restart' {
         $r = Read-Incident -Path $script:Inc.Path
         $i = $r.Progress['a@x.test'].Found[0]
         foreach ($name in 'Mailbox', 'Type', 'FolderPath', 'FolderId', 'ItemId', 'ItemClass', 'Exact', 'MessageId', 'Cut', 'SearchKey', 'Subject', 'SenderName', 'SenderAddress', 'Received', 'Size', 'HasAttachment') { $i.$name | Should -BeExactly $script:Progress['a@x.test'].Found[0].$name -Because $name }
+        $i.Json | Should -BeExactly (ConvertTo-ItemText -Item $script:Progress['a@x.test'].Found[0] -First ([ordered]@{ t = 'item' }))
         "$($r.Progress['a@x.test'].NotExact[0].Exact)|$($r.Progress['b@x.test'].State)|$($r.Progress['b@x.test'].Reason)|$($r.Condition.MessageId)|$($r.Mailbox[0].Fact.Guid)|$($r.Progress['a@x.test'].Rows.Count)" | Should -Be 'False|NotChecked|say "no"|a@x.test|g1|1'
     }
 
     It 'a plan that is valid, and the same one when its time is over' {
         & $script:End (& $script:Begin) $false
         & $script:MakePlan
-        & $script:Told | Should -BeLike '1 message in 1 mailbox. Valid until ??:??||Working'
+        & $script:Told | Should -BeLike '1 message in 1 mailbox. Valid until ??:??||Warning'
         (Read-Incident -Path $script:Inc.Path).Plan.Fact.counts.messages | Should -Be 1
     }
 
