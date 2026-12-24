@@ -1,5 +1,13 @@
 # EXRESearcher
 
+> [!CAUTION]
+> **v1.4.0: do not press WhatIf in the Org-Wide Delete confirmation dialog, nor in the Show Script window it opens. It does not simulate, it runs the real deletion.**
+>
+> The button adds `-WhatIf` only to commands that do not start with `Get-` or `Test-`. The organization-wide command starts with `Get-Mailbox ... | Search-Mailbox ... -DeleteContent -Force`, so it runs without `-WhatIf`, for every mailbox, without the confirmation checkbox.
+>
+> - To see what would be affected, close the dialog and use **Estimate All**.
+> - Do not use v1.4.0 for deletion in production. There is no fixed version yet; the tool is going to be reworked.
+
 PowerShell GUI for Exchange mailbox content search, eDiscovery, and organization-wide message cleanup. Built for Exchange 2019 SE.
 
 ## Features
