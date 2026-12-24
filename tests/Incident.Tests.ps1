@@ -189,6 +189,8 @@ Describe 'Message tracking' {
         $row = [PSCustomObject]@{ Recipient = $To; MessageId = '<a@x.test>' }
         $r = Get-DeliveryState -Row $row -Map $map -Progress $p -Running
         "$($r.Text)|$($r.Missing)" | Should -Be $Want
+        # After a stop its turn does not come any more, but nothing was tried either
+        if ($Name -eq 'waiting') { (Get-DeliveryState -Row $row -Map $map -Progress $p).Text | Should -Be 'the mailbox was not searched' }
         if ($Name -eq 'found') { $row.MessageId = '<other@x.test>'; (Get-DeliveryState -Row $row -Map $map -Progress $p).Missing | Should -BeTrue }
     }
 }

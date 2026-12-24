@@ -145,6 +145,7 @@ function Get-DeliveryState {
     if ($there) { [PSCustomObject]@{ Text = 'found'; Level = ''; Missing = $false } }
     elseif (-not $address -or ($Progress -and -not $r)) { [PSCustomObject]@{ Text = 'not among the searched mailboxes'; Level = 'Warning'; Missing = $false } }
     elseif (-not $r -or ($Running -and $r.Kind -eq 'Waiting')) { [PSCustomObject]@{ Text = 'not searched yet'; Level = ''; Missing = $false } }
+    elseif ($r.Kind -eq 'Waiting') { [PSCustomObject]@{ Text = 'the mailbox was not searched'; Level = 'Warning'; Missing = $false } }
     elseif ($r.State -ne 'Checked') { [PSCustomObject]@{ Text = 'the mailbox could not be checked'; Level = 'Warning'; Missing = $false } }
     else { [PSCustomObject]@{ Text = 'delivered, but not found in the mailbox'; Level = 'Warning'; Missing = $true } }
 }
