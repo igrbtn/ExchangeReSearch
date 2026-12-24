@@ -36,6 +36,13 @@ AfterAll {
 }
 
 Describe 'What this version must not do' {
+    It 'takes these commands from Exchange and no others: each new one is a decision' {
+        $script:ExchangeCommands | Should -Be @('Get-ExchangeServer', 'Get-Mailbox')
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Remote.ps1'))
+        @([regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')).Count | Should -Be 2
+        foreach ($m in [regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')) { $m.Value | Should -Match '-CommandName \$CommandName ' }
+    }
+
     It 'no command of the program searches, copies, deletes or changes mail, or creates an object' {
         # The three names a session is asked for: only the first is called
         $allowed = 'Get-ExchangeServer'
@@ -256,6 +263,32 @@ Describe 'An action that cannot be logged' {
     }
 }
 
+Describe 'What is typed as a server' {
+    BeforeEach { & $script:Reset }
+
+    It 'something else than a name is refused before it gets into a file' {
+        $script:Ui.CmbServer.Text = 'user:secret@ex1'
+        & $script:Click 'BtnConnect'
+        $script:Boxes | Should -BeLike "Warning|Connect|*is not a server name*"
+        "$($script:OpLog.Count) $($script:Started.Count)" | Should -Be '0 0'
+        Mock Save-AppSettings { $script:Saved = $Settings }
+        Save-ShellSettings
+        $script:Saved.ContainsKey('LastServer') | Should -BeFalse
+        $script:Ui.CmbServer.Text = 'ex1'
+        Save-ShellSettings
+        $script:Saved.LastServer | Should -Be 'ex1'
+    }
+
+    It 'a Connect cut off by closing the window has its outcome in the log' {
+        & $script:Click 'BtnConnect'
+        [void]$script:AsyncJobs.Add(@{ Name = 'Connect'; Status = 'Running'; State = $script:Started[-1].State; PowerShell = $null; Runspace = $null })
+        Stop-AppJobs
+        $script:OpLog[-1] | Should -Be 'Connect|EX1|FAILED|the window was closed before the answer'
+        Stop-AppJobs
+        $script:OpLog.Count | Should -Be 2
+    }
+}
+
 Describe 'Settings tab' {
     BeforeEach {
         & $script:OpenTab 'Settings'
@@ -313,6 +346,40 @@ Describe 'Settings tab' {
         & $script:Told 'Settings' 'Settings' | Should -BeNullOrEmpty
         $now = [System.IO.File]::ReadAllText((Join-Path $script:AppDataPath 'settings.json')) | ConvertFrom-Json
         "$($now.PlanValidMinutes) $($now.Theme)" | Should -Be '15 Light'
+    }
+
+    It 'saving one field leaves alone what another window has saved meanwhile' {
+        Save-AppSettings -Settings @{ QuarantineMailbox = 'q@x.test' }
+        $script:Tab.TxtAtOnce.Text = '6'
+        & $script:Click 'BtnSave'
+        "$((Get-AppSettings).QuarantineMailbox) $((Get-AppSettings).MailboxesAtOnce) $($script:Tab.TxtQuarantine.Text)" | Should -Be 'q@x.test 6 q@x.test'
+        $script:OpLog[-1] | Should -Be "Settings|settings.json|OK|MailboxesAtOnce: '4' -> '6'"
+    }
+
+    It 'opened while the file could not be read: the defaults it shows are not written over the values' {
+        Save-AppSettings -Settings @{ QuarantineMailbox = 'q@x.test'; PlanValidMinutes = 30 }
+        $script:Held = $true
+        $script:RealRead = ${function:Read-SettingsFile}
+        Mock Read-SettingsFile { if ($script:Held) { throw (New-Object System.IO.IOException 'in use') }; & $script:RealRead }
+        & $script:App.Tabs[0].Shown
+        $script:Tab.TxtPlanValid.Text | Should -Be '15'
+        $script:Tab.TxtAtOnce.Text = '6'
+        & $script:Click 'BtnSave'
+        & $script:Say | Should -Be 'Error|Not saved. settings.json cannot be read: in use'
+        $script:OpLog.Count | Should -Be 0
+        $script:Held = $false
+        & $script:Click 'BtnSave'
+        "$((Get-AppSettings).QuarantineMailbox) $((Get-AppSettings).PlanValidMinutes) $((Get-AppSettings).MailboxesAtOnce)" | Should -Be 'q@x.test 30 6'
+    }
+
+    It 'only the value that could not be used is replaced' {
+        $null = [System.IO.Directory]::CreateDirectory($script:AppDataPath)
+        $file = Join-Path $script:AppDataPath 'settings.json'
+        [System.IO.File]::WriteAllText($file, '{"PlanValidMinutes":0}')
+        & $script:App.Tabs[0].Shown
+        [System.IO.File]::WriteAllText($file, '{"PlanValidMinutes":0,"QuarantineMailbox":"q@x.test"}')
+        & $script:Click 'BtnSave'
+        "$((Get-AppSettings).QuarantineMailbox) $((Get-AppSettings).PlanValidMinutes)" | Should -Be 'q@x.test 15'
     }
 
     It 'what was typed stays when the tab is opened again' {

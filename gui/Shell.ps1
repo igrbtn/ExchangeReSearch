@@ -244,6 +244,9 @@ function Connect-Shell {
         Show-Message -Text 'Enter an Exchange server name.' -Title 'Connect' -Icon Warning
         return
     }
+    # Before the log: something else pasted here, a password too, must not stay in a file
+    try { Assert-ExchangeServerName -Server $server }
+    catch { Show-Message -Text "$_" -Title 'Connect' -Icon Warning; return }
     Start-Connect -Server $server -Log {
         param($to, $result, $details)
         Write-ShellLog -Action 'Connect' -Target $to -Result $result -Details $details
@@ -457,7 +460,10 @@ function Save-ShellSettings {
     [CmdletBinding()]
     param()
     $w = $script:App.Window
-    $settings = @{ LastServer = "$($script:App.Ui.Shell.CmbServer.Text)".Trim() }
+    $settings = @{}
+    $server = "$($script:App.Ui.Shell.CmbServer.Text)".Trim()
+    # Not whatever was typed or pasted
+    try { if ($server) { Assert-ExchangeServerName -Server $server }; $settings.LastServer = $server } catch {}
     # Of a maximized or minimized window: the size it goes back to
     $b = if ("$($w.WindowState)" -eq 'Normal') { $w } else { $w.RestoreBounds }
     # A window that was never shown has no bounds; Infinity would spoil the JSON file

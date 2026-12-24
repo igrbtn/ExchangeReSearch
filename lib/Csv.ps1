@@ -52,5 +52,5 @@ function Export-CsvFile {
     # The only way to a CSV file but for the operator log (Write-OperatorLog)
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Data, [Parameter(Mandatory)][string]$Path)
-    Protect-CsvText -Data $Data | Export-Csv -Path $Path -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+    Protect-CsvText -Data $Data | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
 }

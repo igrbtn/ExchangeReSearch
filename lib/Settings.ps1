@@ -17,6 +17,9 @@ $script:AppDataPath = Join-Path ([System.Environment]::GetFolderPath('Applicatio
 
 # Why Get-AppSettings had to use a default, one text each
 $script:SettingsNotes = @()
+# Names of the values that were not possible, and why the file could not be read at all
+$script:SettingsRejected = @()
+$script:SettingsUnread = ''
 
 # --- Settings ----------------------------------------------------------------
 
@@ -119,10 +122,15 @@ function Get-AppSettings {
     param()
 
     $script:SettingsNotes = @()
+    $script:SettingsRejected = @()
+    $script:SettingsUnread = ''
     $settings = Get-DefaultSettings
     try { $json = Invoke-SettingsLocked { Read-SettingsFile } }
     catch {
         $script:SettingsNotes = @("The defaults are used: $(Get-PlainError $_)")
+        # Nothing of a damaged file is left; one that is only held has its values still
+        if ($_.Exception -is [System.FormatException]) { $script:SettingsRejected = @($settings.Keys) }
+        else { $script:SettingsUnread = Get-PlainError $_ }
         return $settings
     }
     if (-not $json) { return $settings }
@@ -134,6 +142,7 @@ function Get-AppSettings {
         $wrong = Get-SettingError -Name $key -Value $raw
         if ($wrong) {
             $script:SettingsNotes += "$wrong. The default is used: '$($settings[$key])'"
+            $script:SettingsRejected += $key
             continue
         }
         $settings[$key] = if ($raw -is [System.Management.Automation.PSCustomObject]) {
@@ -188,8 +197,13 @@ function Update-RecentServers {
     # The server just connected to is the first of ten
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Server)
-    $list = @($Server) + @((Get-AppSettings).RecentServers | Where-Object { $_ -and $_ -ne $Server })
-    Save-AppSettings -Settings @{ RecentServers = @($list | Select-Object -First 10); LastServer = $Server }
+    # One lock for both: between them another window may add its server
+    Invoke-SettingsLocked {
+        $known = (Get-AppSettings).RecentServers
+        if ($script:SettingsUnread) { throw "The settings were not saved: $script:SettingsUnread" }
+        $list = @($Server) + @($known | Where-Object { $_ -and $_ -ne $Server })
+        Save-AppSettings -Settings @{ RecentServers = @($list | Select-Object -First 10); LastServer = $Server }
+    }
 }
 
 # --- Operator log ------------------------------------------------------------

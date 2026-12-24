@@ -220,6 +220,7 @@ function Stop-AppJobs {
         The window closes: stop the jobs, without waiting for them: a job may be inside a call to a server that is silent. The
         window must have stopped its polling before. Wait-AppJobs does the rest when the
         window is gone.
+        An action whose outcome is now not known to anybody gets its last entry in the log.
     #>
     [CmdletBinding()]
     param()
@@ -227,6 +228,9 @@ function Stop-AppJobs {
     foreach ($job in @($script:AsyncJobs)) {
         if ($job.Status -ne 'Running') { continue }
         $job.Status = 'Stopped'
+        if ($job.State -and $job.State.Log) {
+            try { & $job.State.Log $job.State.Server 'FAILED' 'the window was closed before the answer' } catch { try { Write-AsyncLog ERROR "$_" } catch {} }
+        }
         try { Start-AsyncCleanup -PowerShell $job.PowerShell -Runspace $job.Runspace -Stop $job.PowerShell.BeginStop($null, $null) } catch {}
     }
 }

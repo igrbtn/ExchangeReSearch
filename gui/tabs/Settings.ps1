@@ -79,13 +79,17 @@ function Save-SettingsTab {
     if ($wrong) { Show-SettingsResult -Text "Not saved. $($wrong -join '. ')" -Level Error; return }
 
     $now = Get-AppSettings
-    # A value of the file that could not be used is replaced, although its field shows the default
-    $repair = @($script:SettingsNotes).Count -gt 0
+    if ($script:SettingsUnread) { Show-SettingsResult -Text "Not saved. settings.json cannot be read: $script:SettingsUnread" -Level Error; return }
     $new = @{}
+    $repair = $false
     $told = @(foreach ($name in $fields.Keys) {
         $value = "$($fields[$name].Text)".Trim()
-        $changed = $value -cne "$($now[$name])"
-        if ($changed -or $repair) { $new[$name] = if ($now[$name] -is [int]) { [int]$value } else { $value } }
+        # What the operator has changed here. Another window may have saved the other fields
+        $changed = $value -cne $script:App.SettingsLoaded[$name]
+        # A value of the file that could not be used is replaced, although its field shows the default
+        $bad = $name -in $script:SettingsRejected
+        if ($bad) { $repair = $true }
+        if ($changed -or $bad) { $new[$name] = if ($now[$name] -is [int]) { [int]$value } else { $value } }
         if ($changed) { "${name}: '$($now[$name])' -> '$value'" }
     })
     if ($new.Count -eq 0) { Show-SettingsTab; Show-SettingsResult -Text 'Nothing has changed'; return }

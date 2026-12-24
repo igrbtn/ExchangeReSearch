@@ -35,6 +35,18 @@ Describe 'CSV files and formulas' {
         @($back[0].PSObject.Properties.Name) | Should -Be @($script:Rows[0].PSObject.Properties.Name)
     }
 
+    It 'a name with brackets is this file and no pattern for another one' {
+        $other = Join-Path $TestDrive 'log1.csv'
+        [System.IO.File]::WriteAllText($other, 'precious')
+        $folder = Join-Path $TestDrive 'x[1]'
+        $null = [System.IO.Directory]::CreateDirectory($folder)
+        foreach ($file in (Join-Path $TestDrive 'log[1].csv'), (Join-Path $folder 'n.csv')) {
+            Export-CsvFile -Data ([PSCustomObject]@{ a = 'one' }) -Path $file
+            [System.IO.File]::ReadAllText($file) | Should -Match 'one'
+        }
+        [System.IO.File]::ReadAllText($other) | Should -Be 'precious'
+    }
+
     It 'every cell is protected as if each had been looked at, whatever stands in the others' {
         $values = '=', '=1; b==2', '; b=-', '@{b=-1}', "`t", 'x', '', $null, -1, [char]'-', "line`r`n=two", '; c', ('=a', 'b' | Write-Output -NoEnumerate)
         $rows = @(foreach ($a in $values) { foreach ($b in $values) { [PSCustomObject]@{ a = $a; b = $b; 'c-d e' = $a } } })

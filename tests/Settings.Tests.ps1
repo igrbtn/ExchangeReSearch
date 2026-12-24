@@ -102,6 +102,14 @@ Describe 'Settings' {
         "$($script:File).bad" | Should -Not -Exist
     }
 
+    It 'the server list is not shortened to one when the file could not be read for a moment' {
+        & $script:NewFolder $script:Old
+        Mock Read-SettingsFile { throw (New-Object System.IO.IOException 'in use') }
+        Mock Save-AppSettings {}
+        { Update-RecentServers -Server 'new' } | Should -Throw 'The settings were not saved: in use'
+        Should -Invoke Save-AppSettings -Times 0
+    }
+
     It 'two processes that save different values at the same time lose none' {
         Save-AppSettings -Settings @{ LastServer = 'keep' }
         $loop = {
