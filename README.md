@@ -40,9 +40,10 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Where**: before the search the page says how many mailboxes it covers, which server listed them and when. When that list was not read to its end, there is no search.
 - **A mailbox counts as checked** only when two readings in a row have given the same folders and messages, with the archive and Recoverable Items: a message can move while it is read. All others are counted as "could not be checked", with the reason. "Not found" without this addition means that every mailbox of the list was read.
 - **Exact or not**: a message whose MessageId only contains the one searched for is listed apart. Exchange shows only the first 255 characters of a MessageId; such a message is marked "not proven".
-- **Stop** works at any time. **Continue** and **Retry unchecked** read only the mailboxes that are not checked. A lost connection ends as a stopped search, never as "not found".
-- **Delivered to** comes from message tracking on every Exchange server. A server that does not answer is named and the list is marked INCOMPLETE. The search does not depend on it; it shows who got the message and does not have it any more.
-- Every search is in the operator log with its conditions, the number of mailboxes and the outcome (OK, INCOMPLETE, STOPPED or FAILED). Without the first entry it does not start.
+- **Stop** works at any time. **Continue** and **Retry unchecked** read only the mailboxes that are not checked. A lost connection ends as a stopped search, never as "not found". Continue takes the mailboxes first that were not tried yet.
+- **Delivered to** comes from message tracking on every Exchange server. A server that does not answer is named and the list is marked INCOMPLETE. The search does not depend on it; it shows who got the message and does not have it any more. **Ask again** asks the servers without reading the mailboxes. With a sender, a subject or dates beside the MessageId the text is "not found with all conditions": tracking compares them in its own way.
+- **Files**: also those of "With the message" have the mailboxes that were not read, with the reason. Times on the page are in the zone of this computer, named once beside the fields; in a file each time has its offset.
+- Every search is in the operator log with its conditions, the number of mailboxes and the outcome (OK, INCOMPLETE, STOPPED or FAILED). Without the first entry it does not start. OK stands only where the page is not yellow.
 
 ## Requirements
 
