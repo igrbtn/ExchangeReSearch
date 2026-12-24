@@ -740,6 +740,13 @@ function Resolve-UnknownCopy {
     if ($silent) { $Run.Control.Lost = "the quarantine did not answer: $silent" }
 }
 
+function Clear-CopyMemory {
+    # A large message leaves hundreds of MB behind with each request. .NET would keep them until the next ones are there too
+    [CmdletBinding()]
+    param([long]$Bytes)
+    if ($Bytes -gt $script:CopyUsualSize) { [System.GC]::Collect() }
+}
+
 function Copy-PlanItem {
     <#
     .SYNOPSIS
@@ -765,6 +772,7 @@ function Copy-PlanItem {
         if ($f.Kind -in $script:SilentKinds) { & $tell 'NOT STARTED' $f.Kind "not read: $($f.Text)"; return $f.Text }
         & $tell 'FAILED' $(if ($f.Code) { $f.Code } else { $f.Kind }) (Get-CopyErrorText -Failure $f -Step 'the message could not be read' -Bytes $Item.size); return
     }
+    Clear-CopyMemory -Bytes $source.Length
     if ($source.FolderId -cne "$($Item.folderId)") { & $tell 'MOVED OR GONE' 'Moved' 'it lies in another folder than in the plan'; return }
     # Of a calendar entry only the beginning may be in the plan
     $same = if ($Item.cut -eq $false) { $source.MessageId -ceq "$($Item.messageId)" } else { $source.MessageId.StartsWith("$($Item.messageId)", [System.StringComparison]::Ordinal) }
@@ -799,12 +807,14 @@ function Copy-PlanItem {
         if ($f.Kind -in $script:SilentKinds) { & $tell 'NOT STARTED' $f.Kind "not copied: $($f.Text)"; return $f.Text }
         & $tell 'FAILED' $(if ($f.Code) { $f.Code } else { $f.Kind }) (Get-CopyErrorText -Failure $f -Step 'the message could not be exported' -Bytes $Item.size); return
     }
+    Clear-CopyMemory -Bytes $source.Length
     $entry = Add-CopyIntent -Run $Run -Item $Item -Action Copy -Outcome $new
     $made = ''
     $f = $null
     try { $made = Import-EwsItem -Connection $from -Mailbox $Run.Quarantine -FolderId $Run.Folder.Entry[$no].Id -Data $data }
     catch { $f = Get-EwsFailure $_ }
     $data = $null
+    Clear-CopyMemory -Bytes $source.Length
     $before = @($new.bad)
     try {
         # Whatever was answered, the folder says what is there: nothing, one, or two of one request
@@ -835,6 +845,7 @@ function Copy-PlanItem {
         }
     }
     if ($new.outcome -ceq 'OK') { $Run.Mute = 0 }
+    Clear-CopyMemory -Bytes $source.Length
     # The next one would fare the same
     if ($f -and $new.outcome -cne 'OK' -and ($f.Kind -cin 'NotAllowed', 'Refused', 'NoMailbox' -or $f.Code -cmatch 'Quota|MailboxFull|StoreUnavailable')) { $Run.Control.Lost = "the quarantine does not take a copy: $($f.Text)" }
     if ($f -and $f.Kind -in $script:SilentKinds -and $new.outcome -cne 'OK') { $silent = $f.Text }

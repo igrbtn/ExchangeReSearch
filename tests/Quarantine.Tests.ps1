@@ -867,6 +867,17 @@ Describe 'An answer that is lost, and a program that dies' {
         & $script:Kinds | Should -BeLike '*COPIES OK'
     }
 
+    It 'what a large message leaves in memory is cleared after each request, small ones are not worth it' {
+        $script:CopyUsualSize = 10MB
+        $n = [GC]::CollectionCount(2); & $script:Run; $small = [GC]::CollectionCount(2) - $n
+        & $script:NewCase
+        $script:CopyUsualSize = 1
+        try { $n = [GC]::CollectionCount(2); & $script:Run; $large = [GC]::CollectionCount(2) - $n } finally { $script:CopyUsualSize = 10MB }
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        # Four times for each of three messages
+        $large - $small | Should -BeGreaterOrEqual 10
+    }
+
     It 'a bad copy that is known is known after a restart too, when the program died with the next one' {
         $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 0) { 'mime:spoilt' } }
         & $script:Run
