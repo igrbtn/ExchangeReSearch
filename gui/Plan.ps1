@@ -499,7 +499,7 @@ function Open-ChosenIncident {
         $lock = Lock-Incident -Path $path -Tries 4
         $script:App.Incident.Opening = New-IncidentHandle -Path $path -Lock $lock
         # The job cuts off a line that a power cut has left without its end. No server is asked
-        $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows -Incident $script:App.Incident.Opening) -OnComplete {
+        $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows -MostCopies $script:CopyMostRows -Incident $script:App.Incident.Opening) -OnComplete {
             param($result)
             Complete-IncidentOpen -Answer (@($result) | Select-Object -First 1)
         } -OnError {

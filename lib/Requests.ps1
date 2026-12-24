@@ -257,10 +257,10 @@ function New-IncidentListRequest {
 }
 
 function New-IncidentRequest {
-    # One incident from its folder. Answers with Read-Incident; asks no server. Most: rows the page
-    # shows. Incident: the open handle, to cut off a line without its end
+    # One incident from its folder. Answers with Read-Incident; asks no server. Most, MostCopies: rows
+    # the page shows. Incident: the open handle, to cut off a line without its end
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [hashtable]$Incident)
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [int]$MostCopies = 300, [hashtable]$Incident)
 
     @{
         Name          = "Open $(Split-Path $Path -Leaf)"
@@ -268,10 +268,10 @@ function New-IncidentRequest {
         AnyConnection = $true
         NoExchange    = $true
         ScriptBlock   = {
-            param($Path, $Most, $Incident)
-            Read-Incident -Path $Path -Most $Most -Incident $Incident
+            param($Path, $Most, $MostCopies, $Incident)
+            Read-Incident -Path $Path -Most $Most -MostCopies $MostCopies -Incident $Incident
         }
-        Parameters    = @{ Path = $Path; Most = $Most; Incident = $Incident }
+        Parameters    = @{ Path = $Path; Most = $Most; MostCopies = $MostCopies; Incident = $Incident }
     }
 }
 

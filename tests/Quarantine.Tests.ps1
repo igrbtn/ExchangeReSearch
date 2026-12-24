@@ -953,6 +953,37 @@ Describe 'What the journal tells of copies' {
     }
 }
 
+Describe 'What the thread of the window does for 5000 messages' {
+    It 'the control of the next run has all that the last one has left, and is one of its own' {
+        $old = New-CopyControl -Total 6 -Outcome @{}
+        $n = 0
+        foreach ($what in 'OK', 'FAILED', 'UNKNOWN', 'MOVED OR GONE', 'OK') { $n++; $o = New-CopyOutcome -No $n -Outcome $what; if ($n -eq 5) { $o.proof = 'one header more' }; if ($n -eq 2) { $o.bad = @('x') }; Set-CopyOutcome -Control $old -Outcome $o }
+        $new = Copy-CopyControl -Control $old
+        $old.File = 'copies-001.jsonl'
+        # The way it is counted when an incident is opened
+        $count = New-CopyControl -Total 6 -Outcome $old.Outcome
+        foreach ($c in $new, $count) {
+            (Get-CopyCount -Control $c | ConvertTo-Json -Compress) | Should -Be (Get-CopyCount -Control $old | ConvertTo-Json -Compress)
+            (@($c.Odd.Keys | Sort-Object) -join ',') | Should -Be '2,3,4'
+        }
+        Set-CopyOutcome -Control $new -Outcome (New-CopyOutcome -No 2 -Outcome OK)
+        "$($old.Failed)|$($old.Outcome[2].outcome)|$($old.Odd.ContainsKey(2))|$($new.Failed)|$($new.File)" | Should -Be '1|FAILED|True|0|'
+    }
+
+    It 'none of it takes long' {
+        $c = New-CopyControl -Total 5000
+        $c.Rows = @(foreach ($i in 1..5000) { [PSCustomObject]@{ no = $i; mailbox = "u$i@x.test"; folder = 'Inbox'; archive = $false } })
+        foreach ($i in 1..5000) { $c.Outcome[$i] = New-CopyOutcome -No $i -Outcome FAILED; $c.Odd[$i] = $true }
+        $null = Copy-CopyControl -Control $c; $null = Get-CopyRow -Control $c -Most 2
+        # The least of five: another program may take the processor meanwhile
+        $least = { param($Do) (1..5 | ForEach-Object { (Measure-Command $Do).TotalMilliseconds } | Measure-Object -Minimum).Minimum }
+        & $least { Copy-CopyControl -Control $c } | Should -BeLessThan 40
+        # A quarter of a second for 5000 numbers on Windows PowerShell 5.1
+        Mock Sort-Object { throw 'too slow here' }
+        @((Get-CopyRow -Control $c -Most 2).Rows | ForEach-Object No) -join ',' | Should -Be '1,2'
+    }
+}
+
 Describe 'States of the copies' {
     BeforeAll {
         $script:State = {

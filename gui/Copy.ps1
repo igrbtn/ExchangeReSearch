@@ -12,8 +12,10 @@
 # What the message at hand has left when the window is to be closed
 $script:CopyCloseSec = 100
 
-# Rows of the table of the copies: 1000 of them hold the window longer than half a second the first time
-$script:CopyMostRows = 500
+# Rows of the table of the copies: 500 of them hold the window for almost half a second
+$script:CopyMostRows = 300
+# While it runs they are drawn again and again
+$script:CopyMostRunning = 100
 
 function New-CopyRecord {
     # What the tab holds of the copies of its plan. Control: New-CopyControl
@@ -25,7 +27,7 @@ function New-CopyRecord {
         Ended = $false
         Target = ''; Reason = ''; Note = ''
         # What the tables show already, and when they may be filled again
-        Drawn = -1; NextDraw = [datetime]::MinValue; Later = $false
+        Drawn = -1; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
     }
 }
 
@@ -174,7 +176,7 @@ function Start-PlanCopy {
         $folder = Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256
         Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check -and -not $r.Copy.Control.Unknown) { 'looking at the copies' } elseif ($Check) { "looking for $(Format-Count $r.Copy.Control.Unknown message) without a known outcome" } else { "$(Format-Count $Messages message), $(Format-Size $Bytes)" }) in $Quarantine, folder $folder; SHA-256 of the plan $($r.Plan.Sha256)"
         $said = $target
-        $control = New-CopyControl -Total ([int]$r.Plan.Fact.counts.messages) -Outcome $(if ($r.Copy) { $r.Copy.Control.Outcome } else { @{} })
+        $control = if ($r.Copy) { Copy-CopyControl -Control $r.Copy.Control } else { New-CopyControl -Total ([int]$r.Plan.Fact.counts.messages) }
         $control.Rows = $r.Plan.Items
         $new = New-CopyRecord -Control $control -Run $run
         $new.Phase = 'Running'; $new.Checking = [bool]$Check; $new.Target = $target
@@ -233,9 +235,10 @@ function Complete-CopyRun {
     $Copy.Phase = 'Ended'
     $Copy.Ended = -not $Failure -and [bool]$c.File
     $Copy.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
+    $changed = 0; foreach ($o in $c.Outcome.Values) { if ($o.changed) { $changed++ } }
     $view = Get-CopyState -Count (Get-CopyCount -Control $c) -Ended:$Copy.Ended -InFolder $c.InFolder -InList $c.InList
     $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $(@($c.Outcome.Values | Where-Object { $_.changed }).Count)$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
+    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $changed$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
     catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
     $Copy.Drawn = -1
@@ -310,14 +313,27 @@ function Show-PlanCopy {
     $ui.BtnNew.Visibility = $ui.BtnBack.Visibility = if ($runs) { 'Collapsed' } else { 'Visible' }
     $ui.LblPlan.Text = "Copies of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
     if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
-    # Not together with what has just been pressed or has just ended
-    if (-not $c.Later -and $c.Control.Total -gt $script:CopyMostRows) { $c.Later = $true; return }
+    # Not together with what has just been pressed or has just ended. A tick that was posted
+    # meanwhile would follow at once, before the window has answered anybody
+    if (-not $c.Later -and $c.Control.Total -gt $script:CopyMostRows) { $c.Later = $true; $c.NextDraw = [datetime]::UtcNow.AddMilliseconds(400); return }
     $c.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $changes = $c.Control.Changes
-    $answer = Get-CopyRow -Control $c.Control -Most $script:CopyMostRows
-    Set-GridTable -Grid $ui.GridCopies -Table (ConvertTo-DataTable @($answer.Rows))
-    $ui.LblPlanInfo.Text = if ($answer.Total -gt $answer.Rows.Count) { "Only $($answer.Rows.Count) of $($answer.Total) are shown, the exported list has all" } else { '' }
+    # An incident that was just opened brings its table along
+    $ready = $c.Control.Ready
+    if (-not $ready -or $ready.Changes -ne $changes) {
+        $answer = Get-CopyRow -Control $c.Control -Most $(if ($runs) { $script:CopyMostRunning } else { $script:CopyMostRows })
+        $ready = @{ Total = $answer.Total; Count = $answer.Rows.Count; Rows = $answer.Rows }
+    }
+    # Drawing is what holds the window, and while thousands are copied the first rows stay the same
+    $same = if ($runs -and $ready.Rows) { @(foreach ($x in $ready.Rows) { "$($x.No)|$($x.Outcome)|$($x.Bytes)|$($x.Sha256)|$($x.CopySha256)|$($x.Reason)" }) -join "`n" } else { '' }
+    if (-not $same -or $same -cne $c.Same) {
+        $table = $ready.Table
+        if ($null -eq $table) { $table = ConvertTo-DataTable @($ready.Rows) }
+        Set-GridTable -Grid $ui.GridCopies -Table $table
+    }
+    $c.Same = $same
+    $ui.LblPlanInfo.Text = if ($ready.Total -gt $ready.Count) { "Only $($ready.Count) of $($ready.Total) are shown, the exported list has all" } else { '' }
     Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-CopyNumber -Control $c.Control -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))
     $c.Drawn = $changes
     if ($runs) { $c.NextDraw = [datetime]::UtcNow.AddMilliseconds([math]::Max(2000, 20 * $watch.ElapsedMilliseconds)) }

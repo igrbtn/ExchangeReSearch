@@ -24,6 +24,9 @@ $script:AsyncCleaner = $null
 # With so many of them no read and no action is started any more (Start-Request)
 $script:AsyncCleanupLimit = 30
 
+# A job has handed over its answer since the caller last set this to false
+$script:AsyncAnswered = $false
+
 # How the window shows log lines and the number of running jobs (Set-AsyncUi)
 $script:AsyncWriteLog = $null
 $script:AsyncShowRunning = $null
@@ -390,6 +393,7 @@ function Complete-AsyncJob {
         $Argument
     )
 
+    $script:AsyncAnswered = $true
     if ($script:AsyncJobEnded) {
         try { $null = & $script:AsyncJobEnded $Job (Get-ServerLink -Link $Job.Link) }
         catch { Write-AsyncLog ERROR "#$($Job.Id) $($Job.Name) connection: $_" }

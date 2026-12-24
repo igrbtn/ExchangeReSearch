@@ -551,7 +551,7 @@ function New-CopyControl {
     # What the job shares with the window: the messages, their outcomes and the numbers of both
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$Total, [hashtable]$Outcome = @{})
-    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; Odd = @{} })
+    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; Odd = @{}; Ready = $null })
     # Not one by one with Set-CopyOutcome: with thousands of them the window would wait
     $of = @{ Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = 0 }
     foreach ($o in $Outcome.Values) {
@@ -563,6 +563,19 @@ function New-CopyControl {
     }
     $of.NotStarted += $Total - $Outcome.Count
     foreach ($name in $of.Keys) { $c[$name] = $of[$name] }
+    $c
+}
+
+function Copy-CopyControl {
+    # A control of its own for the next run, with what the last one has left. Nothing is counted
+    # again: this runs in the thread of the window
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Control)
+    $c = New-CopyControl -Total $Control.Total
+    Invoke-SearchLocked $Control {
+        foreach ($name in 'Ok', 'Failed', 'Unknown', 'Gone', 'NotStarted', 'Bad', 'Marked') { $c[$name] = $Control[$name] }
+        $c.Outcome = $Control.Outcome.Clone(); $c.Odd = $Control.Odd.Clone()
+    }
     $c
 }
 
@@ -875,7 +888,8 @@ function Invoke-PlanCopy {
     if ("$($file.Fact.quarantine)" -ne $With.Quarantine) { throw "The plan names the quarantine $($file.Fact.quarantine), not $($With.Quarantine)" }
     $items = @($file.Rows | Where-Object { $_.t -ceq 'item' })
     if ($items.Count -ne $Control.Total) { throw 'The plan has another number of messages than was confirmed' }
-    $Control.Rows = $items
+    # The window has put its own there, without what it does not show
+    if (-not $Control.Rows) { $Control.Rows = $items }
     $run = @{
         Connection = $to; Incident = $With.Incident; Control = $Control; Quarantine = $With.Quarantine; Plan = $With.Plan; Number = $With.Number; Batch = 0; Mute = 0
         Total = $items.Count; Name = (Get-CopyFolderName -Incident $file.Fact.incident -Plan $With.Plan -Sha256 $With.Sha256); FolderId = ''; Folder = $null
@@ -1103,10 +1117,13 @@ function Get-CopyRow {
     $by = Get-CopyOutcome -Control $Control
     # Not through all of them: this runs in the thread of the window
     $odd = Invoke-SearchLocked $Control { $Control.Odd.Clone() }
-    $first = @($odd.Keys | Sort-Object | Select-Object -First $Most)
+    # Sort-Object takes a quarter of a second for 5000 numbers
+    $first = New-Object 'int[]' $odd.Count
+    $odd.Keys.CopyTo($first, 0)
+    [Array]::Sort($first)
     $pick = New-Object System.Collections.ArrayList
     # The number of a message is its place in the plan
-    foreach ($no in $first) { if ($no -le $all.Count) { $null = $pick.Add($all[$no - 1]) } }
+    foreach ($no in $first) { if ($pick.Count -ge $Most) { break }; if ($no -le $all.Count) { $null = $pick.Add($all[$no - 1]) } }
     foreach ($i in $all) { if ($pick.Count -ge $Most) { break }; if (-not $odd.ContainsKey([int]$i.no)) { $null = $pick.Add($i) } }
     $rows = foreach ($i in $pick) {
         $o = $by[[int]$i.no]

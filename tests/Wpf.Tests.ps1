@@ -310,6 +310,17 @@ Describe 'Polling' {
         $script:Got | Should -Be 'one'
     }
 
+    It 'the answer of a job and the tick of the page have a turn each' {
+        $script:Turns = @()
+        Mock Invoke-ShellTab { $script:Turns += "$Action" }
+        $null = Start-AsyncJob -Name 'a' -ScriptBlock { 'one' } -OnComplete { $script:Turns += 'answer' }
+        $until = (Get-Date).AddSeconds(30); while (-not $script:AsyncJobs[-1].AsyncResult.IsCompleted -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 50 }
+        Invoke-ShellTick
+        $script:Turns -join ',' | Should -Be 'answer'
+        Invoke-ShellTick
+        $script:Turns -join ',' | Should -Be 'answer,Tick'
+    }
+
     It 'a failed poll is reported once and the next tick runs' {
         Mock Update-AsyncJobs { throw 'boom' }
         Invoke-ShellTick; Invoke-ShellTick

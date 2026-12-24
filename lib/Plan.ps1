@@ -543,7 +543,7 @@ function Read-DeletionPlan {
             Read = $(if ($r.read) { 'yes' } else { "not all: $($r.reason)" }); RowLevel = $(if ($r.hold -cne 'no') { 'Warning' } else { '' }); ReadLevel = $(if (-not $r.read) { 'Warning' } else { '' })
         }
     })
-    [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows); Items = @($file.Rows | Where-Object { $_.t -ceq 'item' }) }
+    [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows); Items = @(foreach ($i in $file.Rows) { if ($i.t -ceq 'item') { [PSCustomObject]@{ no = [int]$i.no; mailbox = "$($i.mailbox)"; folder = "$($i.folder)"; archive = [bool]$i.archive } } }) }
 }
 
 function Get-PlanNumber {
@@ -657,10 +657,12 @@ function Get-IncidentStory {
         What the journal of an incident tells: Search (the last one with its outcome), Plan (the
         last one, when no search came after it), Copy (Add-CopyStory), Ended, Damage and Torn.
         Reads the journal only.
+    .PARAMETER Journal
+        Read-IncidentJournal of the same folder, when the caller has it.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
-    $journal = Read-IncidentJournal -Path $Path
+    param([Parameter(Mandatory)][string]$Path, $Journal)
+    $journal = if ($Journal) { $Journal } else { Read-IncidentJournal -Path $Path }
     $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
     $results = @{}
     foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
@@ -711,11 +713,16 @@ function Get-IncidentStory {
 
 function Repair-Incident {
     # Repair-IncidentJournal, but nothing is written into an incident that can only be looked at:
-    # a copy of a folder or a wrong chain is seen only in the whole journal
+    # a copy of a folder or a wrong chain is seen only in the whole journal.
+    # PassThru: the story of the journal as it stands now
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Incident)
-    $damage = (Get-IncidentStory -Path $Incident.Path).Damage
-    if ($damage) { $Incident.Damage = $damage } else { Repair-IncidentJournal -Incident $Incident }
+    param([Parameter(Mandatory)][hashtable]$Incident, [switch]$PassThru)
+    $journal = Read-IncidentJournal -Path $Incident.Path
+    $story = Get-IncidentStory -Path $Incident.Path -Journal $journal
+    if ($story.Damage) { $Incident.Damage = $story.Damage } else { Repair-IncidentJournal -Incident $Incident -Journal $journal }
+    if (-not $PassThru) { return }
+    # Ten thousand entries take half a minute to read: again only when something was written
+    if ($story.Damage -or (-not $journal.Torn -and $Incident.Next -eq $story.Next)) { $story } else { Get-IncidentStory -Path $Incident.Path }
 }
 
 function Get-StoryView {
@@ -802,15 +809,15 @@ function Read-Incident {
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
         Progress, Control, Condition, Plan (Read-DeletionPlan) or PlanError, and Copy, the control
         of the copies when some were begun. Asks no server.
-        Control.Ready is the table of the messages that were found, filled here and not in the window.
+        Control.Ready is the table of the messages that were found, filled here and not in the window,
+        Copy.Ready that of the copies.
         Throws when the search cannot be shown.
     .PARAMETER Incident
         The open handle: a last line without its end is cut off first (Repair-Incident).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [hashtable]$Incident)
-    if ($Incident) { Repair-Incident -Incident $Incident }
-    $story = Get-IncidentStory -Path $Path
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [int]$MostCopies = 300, [hashtable]$Incident)
+    $story = if ($Incident) { Repair-Incident -Incident $Incident -PassThru } else { Get-IncidentStory -Path $Path }
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
     $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Parts = @{}; Age = $null }
     $intent = $story.Search.Intent
@@ -871,6 +878,9 @@ function Read-Incident {
         $end = $story.Copy.End
         if ($end) { $r.Copy.InFolder = $end.inFolder; $r.Copy.InList = [int]$end.inList; $r.Copy.File = "$($end.file)"; $r.Copy.Sha256 = "$($end.sha256)"; $r.Copy.Reason = "$($end.reason)" }
         else { $r.Copy.Reason = 'the program ended while it copied' }
+        # Drawn here and not in the window, as the table of the messages that were found
+        $rows = Get-CopyRow -Control $r.Copy -Most $MostCopies
+        $r.Copy.Ready = @{ Changes = $r.Copy.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
     }
     $r
 }

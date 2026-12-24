@@ -612,6 +612,26 @@ Describe 'What the folders tell after a restart' {
         @((Read-IncidentJournal -Path $script:Inc.Path).Entries | Where-Object type -EQ 'CUT').Count | Should -Be 1
     }
 
+    It 'the window keeps of a message of the plan only what it shows' {
+        & $script:End (& $script:Begin) $true
+        & $script:MakePlan
+        $r = Read-Incident -Path $script:Inc.Path
+        $r.Plan.Items.Count | Should -BeGreaterThan 0
+        (@($r.Plan.Items[0].PSObject.Properties | ForEach-Object Name) -join ',') | Should -Be 'no,mailbox,folder,archive'
+    }
+
+    It 'opening reads the journal once, and again only when a line was cut off' {
+        & $script:End (& $script:Begin) $true
+        $script:RealRead = ${function:Read-IncidentJournal}
+        Mock Read-IncidentJournal { & $script:RealRead -Path $Path }
+        $null = Read-Incident -Path $script:Inc.Path -Incident $script:Inc
+        Should -Invoke Read-IncidentJournal -Times 1 -Exactly
+        [System.IO.File]::AppendAllText((Join-Path $script:Inc.Path 'journal.jsonl'), '{"v":1,"n":5')
+        $r = Read-Incident -Path $script:Inc.Path -Incident $script:Inc
+        Should -Invoke Read-IncidentJournal -Times 3 -Exactly
+        "$($r.Story.Torn)|$($r.Story.Next)" | Should -Be "|$($script:Inc.Next)"
+    }
+
     It 'nothing is written into an incident that can only be looked at' {
         & $script:End (& $script:Begin) $false
         & $script:MakePlan -Of 1

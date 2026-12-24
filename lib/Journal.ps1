@@ -263,9 +263,10 @@ function Repair-IncidentJournal {
         the entry CUT is missing after such a crash, it is written now.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Incident)
+    param([Parameter(Mandatory)][hashtable]$Incident, $Journal)
     if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
-    $journal = Read-IncidentJournal -Path $Incident.Path
+    # Journal: read a moment ago by the caller that holds the lock
+    $journal = if ($Journal) { $Journal } else { Read-IncidentJournal -Path $Incident.Path }
     $Incident.Next = $journal.Next
     $Incident.Damage = $journal.Damage
     $torn = $journal.Torn

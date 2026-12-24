@@ -305,7 +305,10 @@ function Invoke-ShellTick {
     [CmdletBinding()]
     param()
     if ($script:App.Closing) { return }
+    $script:AsyncAnswered = $false
     Invoke-AsyncPoll
+    # The answer of a job has had this turn: both together would hold the window too long
+    if ($script:AsyncAnswered) { return }
     try { Invoke-ShellTab -Action Tick; $script:App.TickError = '' }
     catch { if ("$_" -ne $script:App.TickError) { $script:App.TickError = "$_"; Write-AsyncLog ERROR "progress: $_" } }
 }

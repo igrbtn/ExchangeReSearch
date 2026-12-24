@@ -211,10 +211,28 @@ Describe 'While it copies and after it' {
             $script:Tab.GridCopies.Items = @()
             Show-PlanCopy
             $script:Tab.GridCopies.Items.Count | Should -Be 0
+            # A tick that was waiting already
+            & $script:App.Tabs[0].Tick
+            $script:Tab.GridCopies.Items.Count | Should -Be 0
+            $c.NextDraw | Should -BeLessThan ([datetime]::UtcNow.AddSeconds(1))
+            $c.NextDraw = [datetime]::MinValue
             & $script:App.Tabs[0].Tick
             $script:Tab.GridCopies.Items.Count | Should -Be 2
             $script:Tab.LblPlanInfo.Text | Should -Be 'Only 2 of 3 are shown, the exported list has all'
-        } finally { $script:CopyMostRows = $most }
+            # Fewer while it runs: they are drawn every two seconds then
+            $running = $script:CopyMostRunning; $script:CopyMostRunning = 1
+            $c.Phase = 'Running'; $c.Drawn = -1; $c.NextDraw = [datetime]::MinValue
+            & $script:App.Tabs[0].Tick
+            $c.NextDraw = [datetime]::MinValue
+            & $script:App.Tabs[0].Tick
+            $script:Tab.GridCopies.Items.Count | Should -Be 1
+            # The same rows are not drawn again, others are
+            $script:Tab.GridCopies.Items = @()
+            $again = { $c.Drawn = -1; $c.Later = $true; $c.NextDraw = [datetime]::MinValue; & $script:App.Tabs[0].Tick; $script:Tab.GridCopies.Items.Count }
+            & $again | Should -Be 0
+            Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 1 -Outcome FAILED -Reason 'x')
+            & $again | Should -Be 1
+        } finally { $script:CopyMostRows = $most; $script:CopyMostRunning = $running; $c.Phase = 'Ended' }
     }
 
     It 'Copy incomplete: named, red, and Retry copy asks for the rest only' {
@@ -442,6 +460,7 @@ Describe 'Closing the window and the next start' {
     }
 
     It 'after a kill it opens as Interrupted, asks no server, and Continue makes no second copy' {
+        $script:RealRow = ${function:Get-CopyRow}
         & $script:Ready
         & $script:Ask
         $script:Hook.ExportItems = { & $script:Click 'BtnStopCopy' }
@@ -459,6 +478,16 @@ Describe 'Closing the window and the next start' {
         & $script:Open
         & $script:Look | Should -BeLike 'Interrupted: 1 copied, 2 not started, 0 unknown|Warning|Continue,*'
         $script:Tab.LblDetail.Text | Should -BeLike '*the program ended while it copied*'
+        # Its table was made by the job that has read the folder
+        Mock Get-CopyRow { throw 'not in the window' }
+        $script:App.Incident.Record.Copy.Drawn = -1
+        Show-PlanCopy
+        (@($script:Tab.GridCopies.Items | ForEach-Object { "$($_['No']) $($_['Outcome'])" }) -join ', ') | Should -Be '1 copied and checked, 2 not started, 3 not started'
+        # What has changed since is not in that table
+        $script:App.Incident.Record.Copy.Control.Changes++
+        { Show-PlanCopy } | Should -Throw 'not in the window'
+        $script:App.Incident.Record.Copy.Control.Changes--
+        Mock Get-CopyRow { & $script:RealRow @PesterBoundParameters }
         # Without a connection nothing goes on
         & $script:Click 'BtnContinueCopy'
         $script:Tab.LblHint.Text | Should -BeLike 'Nothing was copied. Connect to a server first'
