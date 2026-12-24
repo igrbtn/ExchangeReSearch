@@ -1,7 +1,7 @@
 # Copied from ExchangeRetry 0.11.2 and cut to what this program has
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    $script:AllScripts = @('ExchangeReSearch.ps1') + @(foreach ($d in 'lib', 'gui') {
+    $script:AllScripts = @('ExchangeReSearch.ps1') + @(foreach ($d in 'lib', 'gui', 'scripts') {
         Get-ChildItem (Join-Path $script:RepoRoot $d) -Recurse -File -Filter '*.ps1' | ForEach-Object { $_.FullName.Substring($script:RepoRoot.Length + 1).Replace('\', '/') }
     })
 }

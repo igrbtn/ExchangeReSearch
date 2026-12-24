@@ -51,6 +51,7 @@ function Start-Request {
     if ($script:StartFails) { throw $script:StartFails }
     $script:Order += $Request.Name
     $script:Started += [PSCustomObject]@{ Request = $Request; OnComplete = $OnComplete; OnError = $OnError; OnStale = $OnStale; State = $State; Stamp = $Stamp }
+    @{ Id = $script:Started.Count; Name = $Request.Name; Status = 'Running'; StartTime = Get-Date; PowerShell = $null; Runspace = $null }
 }
 function Show-Message { param($Text, $Title, $Icon) $script:Boxes += "$Icon|$Title|$Text" }
 function Write-OperatorLog { param($Action, $Target, $Result, $Details) if ($script:LogFails -and $Result -in $script:LogFails) { throw 'The operator log cannot be written: in use' }; $script:Order += "log $Action $Target $Result"; $script:OpLog += "$Action|$Target|$Result|$Details" }

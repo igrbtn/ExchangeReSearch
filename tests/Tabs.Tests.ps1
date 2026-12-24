@@ -7,7 +7,7 @@ BeforeDiscovery {
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Views', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
@@ -37,31 +37,37 @@ AfterAll {
 
 Describe 'What this version must not do' {
     It 'takes these commands from Exchange and no others: each new one is a decision' {
-        $script:ExchangeCommands | Should -Be @('Get-ExchangeServer', 'Get-Mailbox')
+        $script:ExchangeCommands | Should -Be @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog')
         $text = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Remote.ps1'))
         @([regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')).Count | Should -Be 2
         foreach ($m in [regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')) { $m.Value | Should -Match '-CommandName \$CommandName ' }
     }
 
     It 'no command of the program searches, copies, deletes or changes mail, or creates an object' {
-        # The three names a session is asked for: only the first is called
-        $allowed = 'Get-ExchangeServer'
+        $allowed = 'Get-ExchangeServer', 'Get-Mailbox'
         $exchange = '^(Get|Set|New|Remove|Search|Start|Stop|Add|Enable|Disable|Restore|Suspend|Resume)-(Mailbox|MailboxSearch|MailboxFolder\w*|Mailbox\w*|Message\w*|Compliance\w*|RecoverableItems|Role\w*|Management\w*|Recipient|User|InboxRule|MoveRequest|Exchange\w*)$'
         $own = foreach ($f in $script:Program) { [regex]::Matches([System.IO.File]::ReadAllText($f.FullName), '(?m)^function (?:script:)?([\w-]+)') | ForEach-Object { $_.Groups[1].Value } }
         $called = foreach ($f in $script:Program) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) { $c.GetCommandName() }
         }
-        @($called | Where-Object { $_ -match $exchange -and $_ -notin $own } | Select-Object -Unique) | Should -Be $allowed
+        @($called | Where-Object { $_ -match $exchange -and $_ -notin $own } | Sort-Object -Unique) | Should -Be $allowed
     }
 
-    It 'no EWS, no snap-in' {
+    It 'one way to EWS, no operation that changes anything by name, no snap-in, no check of certificates that is off for all' {
         foreach ($f in $script:Program) {
             $code = @([System.IO.File]::ReadAllLines($f.FullName) | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
             $code = $code -replace '(?s)<#.*?#>'
-            $code | Should -Not -Match 'Exchange\.asmx|ExchangeService|WebServices|Invoke-WebRequest|WebRequest|HttpClient' -Because $f.Name
+            if ($f.Name -ne 'Ews.ps1') { $code | Should -Not -Match 'WebRequest|HttpClient|WebClient|TcpClient|Send-EwsBytes' -Because $f.Name }
+            $code | Should -Not -Match 'ExchangeService|WebServices|Invoke-RestMethod|Invoke-WebRequest' -Because $f.Name
+            $code | Should -Not -Match '(Delete|Move|Copy|Create|Update|Send|Upload|Export|Archive|Mark)(Item|Items|Folder|AllItemsAsRead|AsJunk)\b|EmptyFolder' -Because $f.Name
+            $code | Should -Not -Match 'ServicePointManager\]::(ServerCertificateValidationCallback|CertificatePolicy)|SkipCertificateCheck' -Because $f.Name
             $code | Should -Not -Match 'PSSnapin|Exchange\.Management\.PowerShell|RemoteExchange\.ps1|ExInstall' -Because $f.Name
         }
+        # Inside the client bytes leave by one function, and that is called behind the check
+        $client = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Ews.ps1'))
+        [regex]::Matches($client, '= Send-EwsBytes ').Count | Should -Be 1
+        $client.IndexOf('Assert-EwsReadOnly -Document $Request.Document') | Should -BeLessThan $client.IndexOf('= Send-EwsBytes ')
     }
 
     It 'a job loads no snap-in, on a computer that has it either' {
@@ -82,6 +88,15 @@ Describe 'What this version must not do' {
         { Open-ExchangeRemoteModule -Server 'no-such-server.invalid' } | Should -Throw "There is no computer with the name 'no-such-server.invalid' in DNS. Check the server name."
         { Open-ExchangeRemoteModule -Server 'http://ex1' } | Should -Throw "*is not a server name*"
         Should -Invoke New-PSSession -Times 0 -Exactly
+    }
+
+    It 'an account without any of the commands is told so, and what to do' {
+        Mock New-PSSession { [PSCustomObject]@{ Name = 's' } }
+        Mock Remove-PSSession {} -RemoveParameterType Session
+        Mock Import-PSSession { throw (New-Object System.Management.Automation.ErrorRecord (New-Object System.ArgumentException 'Running the Get-Command command in a remote session returned no results.'), 'ErrorNoResultsFromRemoteEnd', 'InvalidResult', $null) } -RemoveParameterType Session
+        { Connect-ExchangeRemote -Server 'ex1' } | Should -Throw "*the logon has worked, but this account has no right to any command this program uses (Get-ExchangeServer, Get-Mailbox, Get-MessageTrackingLog)*New-OperatorRoleGroup.ps1*"
+        Mock Import-PSSession { throw 'something else' } -RemoveParameterType Session
+        { Connect-ExchangeRemote -Server 'ex1' } | Should -Throw '*something else'
     }
 
     It 'an operator without the right to list the servers is connected all the same, with the reason' {
@@ -287,6 +302,13 @@ Describe 'What is typed as a server' {
         Stop-AppJobs
         $script:OpLog.Count | Should -Be 2
     }
+
+    It 'a Connect that Disconnect had cancelled before the window closed is logged as that' {
+        & $script:Click 'BtnConnect'
+        [void]$script:AsyncJobs.Add(@{ Name = 'Connect'; Status = 'Running'; State = $script:Started[-1].State; StaleReason = { param($s) 'disconnected meanwhile' }; PowerShell = $null; Runspace = $null })
+        Stop-AppJobs
+        $script:OpLog[-1] | Should -Be 'Connect|EX1|FAILED|disconnected meanwhile'
+    }
 }
 
 Describe 'Settings tab' {
@@ -389,6 +411,15 @@ Describe 'Settings tab' {
         "$($script:Tab.TxtQuarantine.Text) $($script:Tab.TxtLastServer.Text)" | Should -Be 'typed EX7'
     }
 
+    It 'the EWS address is saved like the others; what is no address is not' {
+        $script:Tab.TxtEws.Text = 'http://x/EWS/Exchange.asmx'
+        & $script:Click 'BtnSave'
+        & $script:Say | Should -BeLike 'Error|Not saved. EWS address:*'
+        $script:Tab.TxtEws.Text = 'https://mail.x.test/EWS/Exchange.asmx'
+        & $script:Click 'BtnSave'
+        (Get-AppSettings).EwsAddress | Should -Be 'https://mail.x.test/EWS/Exchange.asmx'
+    }
+
     It 'every control that does nothing is off, and what is only saved says so' {
         $xml = [xml][System.IO.File]::ReadAllText((Join-Path $script:GuiRoot 'xaml/Settings.xaml'))
         foreach ($c in $xml.SelectNodes("//*[local-name()='Button' or local-name()='TextBox' or local-name()='CheckBox' or local-name()='ListBox']")) {
@@ -400,5 +431,132 @@ Describe 'Settings tab' {
             $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$name']")
             $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -Match 'Saved, but not used yet' -Because $name
         }
+    }
+}
+
+Describe 'The EWS address in Settings' {
+    BeforeEach {
+        & $script:OpenTab 'Settings'
+        $script:Ews = { "$($script:Tab.LblEws.Tag)|$($script:Tab.LblEws.Text)|$($script:Tab.BtnEwsTest.Content)|$($script:Tab.BtnEwsTrust.Visibility)" -replace '\d\d:\d\d:\d\d', 'T' }
+        $script:Found = { param([hashtable]$With = @{}) $r = @{ Address = 'https://ex1.x.test/EWS/Exchange.asmx'; Ok = $true; Kind = ''; Code = ''; Text = ''; Ms = 12; ByPin = $false; Thumbprint = 'AB'; Sha256 = 'C' * 64; Tried = @() }; foreach ($k in $With.Keys) { $r[$k] = $With[$k] }; [PSCustomObject]$r }
+        $script:Refusal = @{ Ok = $false; Kind = 'Certificate'; Text = 'The certificate is not trusted' }
+    }
+
+    It 'is looked for after a Connect and shown; Disconnect takes it away' {
+        & $script:Ews | Should -Be '|Not checked yet|Test|Collapsed'
+        & $script:Connected
+        & $script:Ews | Should -Be 'Busy|Looking for the address|Stop|Collapsed'
+        $p = (& $script:LastJob 'EwsCheck').Request
+        "$($p.Parameters.Server) '$($p.Parameters.Address)' $($p.AnyConnection)" | Should -Be "EX1 '' False"
+        & $script:Bring 'EwsCheck' (& $script:Found @{ Tried = @('ex0: no') })
+        & $script:Ews | Should -Be "Ok|Works: https://ex1.x.test/EWS/Exchange.asmx, 12 ms, checked at T`nTried before: ex0: no|Test|Collapsed"
+        & $script:Click 'BtnDisconnect'
+        & $script:Ews | Should -Be '|Not checked yet. Disconnected|Test|Collapsed'
+        $script:App.Ews.Answer | Should -BeNullOrEmpty
+    }
+
+    It 'a typed one is checked without a connection, a wrong one is not sent anywhere' {
+        & $script:Click 'BtnEwsTest'
+        & $script:Ews | Should -Be '|Connect to a server to find the address, or type it here|Test|Collapsed'
+        $script:Tab.TxtEws.Text = 'https://a/b'
+        & $script:Click 'BtnEwsTest'
+        & $script:Ews | Should -BeLike 'Error|EWS address:*'
+        & $script:JobCount 'EwsCheck' | Should -Be 0
+        $script:Tab.TxtEws.Text = ' https://mail.x.test/EWS/Exchange.asmx '
+        & $script:Click 'BtnEwsTest'
+        (& $script:LastJob 'EwsCheck').Request.Parameters.Address | Should -Be 'https://mail.x.test/EWS/Exchange.asmx'
+        & $script:Fail 'EwsCheck' 'broken'
+        & $script:Ews | Should -Be 'Error|Not checked: broken|Test|Collapsed'
+    }
+
+    It 'another address in the field: the last answer does not count any more, not for Check rights either' {
+        $script:Tab.TxtEws.Text = 'https://mail.x.test/EWS/Exchange.asmx'
+        & $script:Click 'BtnEwsTest'
+        & $script:Bring 'EwsCheck' (& $script:Found @{ Address = 'https://mail.x.test/EWS/Exchange.asmx'; ByPin = $true })
+        # A space is no other address
+        $script:Tab.TxtEws.Text = 'https://mail.x.test/EWS/Exchange.asmx '
+        $script:App.Ews.Answer | Should -Not -BeNullOrEmpty
+        $script:Tab.TxtEws.Text = 'https://other.x.test/EWS/Exchange.asmx'
+        & $script:Ews | Should -Be '|Not checked yet: the address was changed|Test|Collapsed'
+        & $script:Click 'BtnRights'
+        (& $script:LastJob 'Rights').Request.Parameters.EwsAddress | Should -Be ''
+        # A check that still runs is for the former address
+        & $script:Click 'BtnEwsTest'
+        $script:Tab.TxtEws.Text = 'https://third.x.test/EWS/Exchange.asmx'
+        & $script:Ews | Should -Be '|Not checked yet: the address was changed|Test|Collapsed'
+    }
+
+    It 'the button stops a running check' {
+        & $script:Connected
+        & $script:Click 'BtnEwsTest'
+        & $script:Ews | Should -Be 'Warning|The check was stopped|Test|Collapsed'
+        & $script:JobCount 'EwsCheck' | Should -Be 1
+    }
+
+    It 'trust: only after a refusal, with both entries in the log, and it can be taken back' {
+        & $script:Connected
+        & $script:Bring 'EwsCheck' (& $script:Found $script:Refusal)
+        & $script:Ews | Should -Be 'Error|Does not work: https://ex1.x.test/EWS/Exchange.asmx. The certificate is not trusted|Test|Visible'
+        $script:OpLog = @()
+        & $script:Click 'BtnEwsTrust'
+        (Get-AppSettings).TrustedCertificates | Should -Be "ex1.x.test|$('C' * 64)"
+        $script:OpLog | Should -Be @(foreach ($r in 'STARTED', 'OK') { "Trust certificate|ex1.x.test|$r|SHA-256 $('C' * 64), thumbprint AB" })
+        (& $script:LastJob 'EwsCheck').Request.Parameters.Trusted | Should -Be "ex1.x.test|$('C' * 64)"
+        & $script:Bring 'EwsCheck' (& $script:Found @{ ByPin = $true })
+        & $script:Ews | Should -BeLike 'Warning|Works:*Windows does not trust the certificate of this server, you do. Thumbprint AB|Test|Visible'
+        $script:Tab.BtnEwsTrust.Content | Should -Be 'Stop trusting this certificate'
+        & $script:Click 'BtnEwsTrust'
+        @((Get-AppSettings).TrustedCertificates).Count | Should -Be 0
+    }
+
+    It 'no trust without its entry in the log' {
+        & $script:Connected
+        & $script:Bring 'EwsCheck' (& $script:Found $script:Refusal)
+        $script:LogFails = 'STARTED'
+        & $script:Click 'BtnEwsTrust'
+        & $script:Ews | Should -BeLike 'Error|Not saved. The operator log cannot be written*'
+        @((Get-AppSettings).TrustedCertificates).Count | Should -Be 0
+    }
+
+    It 'another server that is trusted already stays so' {
+        Save-AppSettings -Settings @{ TrustedCertificates = @("ex2.x.test|$('D' * 64)", "ex1.x.test|$('E' * 64)") }
+        & $script:Connected
+        & $script:Bring 'EwsCheck' (& $script:Found $script:Refusal)
+        & $script:Click 'BtnEwsTrust'
+        (Get-AppSettings).TrustedCertificates | Should -Be "ex2.x.test|$('D' * 64)", "ex1.x.test|$('C' * 64)"
+    }
+}
+
+Describe 'Check rights in Settings' {
+    BeforeEach {
+        & $script:OpenTab 'Settings'
+        $script:Rights = { "$($script:Tab.LblRights.Tag)|$($script:Tab.LblRights.Text)|$($script:Tab.BtnRights.Content)" -replace '\d\d:\d\d:\d\d', 'T' }
+        $script:RightLines = { @(foreach ($i in 1..4) { $l = $script:Tab["LblRight$i"]; if ("$($l.Visibility)" -eq 'Visible') { "$($l.Tag)|$($l.Text)" } }) -join '; ' }
+    }
+
+    It 'asks with the address that works and shows a line for each right' {
+        & $script:Connected
+        & $script:Click 'BtnRights'
+        & $script:Rights | Should -Be 'Warning|Rights not checked: the EWS address is still being checked|Check rights'
+        & $script:Bring 'EwsCheck' ([PSCustomObject]@{ Address = 'https://ex1/EWS/Exchange.asmx'; Ok = $true; ByPin = $false; Tried = @() })
+        $script:Tab.TxtQuarantine.Text = 'q@x.test'
+        & $script:Click 'BtnRights'
+        & $script:Rights | Should -Be 'Busy|Checking rights|Stop'
+        $p = (& $script:LastJob 'Rights').Request.Parameters
+        "$($p.Connected) $($p.Quarantine) $($p.EwsAddress)" | Should -Be 'True q@x.test https://ex1/EWS/Exchange.asmx'
+        & $script:Bring 'Rights' @((New-RightRow 'A' Ok 'x'), (New-RightRow 'B' Missing "y`nz"))
+        & $script:Rights | Should -Be '|Checked at T|Check rights'
+        & $script:RightLines | Should -Be 'Ok|OK - A: x; Error|MISSING - B: y z'
+        & $script:Click 'BtnDisconnect'
+        & $script:Rights | Should -Be '|Rights: not checked yet. Disconnected|Check rights'
+        & $script:RightLines | Should -Be ''
+    }
+
+    It 'can be stopped, and a failure is no result' {
+        & $script:Click 'BtnRights'; & $script:Click 'BtnRights'
+        & $script:Rights | Should -Be 'Warning|Rights: the check was stopped|Check rights'
+        & $script:Click 'BtnRights'
+        & $script:Fail 'Rights' 'broken'
+        & $script:Rights | Should -Be 'Error|Rights not checked: broken|Check rights'
     }
 }

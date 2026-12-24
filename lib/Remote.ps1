@@ -8,13 +8,14 @@
 .NOTES
     Copied from ExchangeRetry 0.11.2 (lib/Core.ps1, the connection)
     Changed: the list of commands and the name of the module folder are parameters, the
-    name of the server is looked up before the logon, the job reads the Exchange servers.
+    name of the server is looked up before the logon, the job reads the Exchange servers,
+    an account without any of the commands is told so.
 #>
 
 # First part of the name of the module folders in %TEMP%
 $script:RemoteModulePrefix = 'ExchangeReSearchRemote'
 # What the program may call. An account that lacks some of them still connects
-$script:ExchangeCommands = @('Get-ExchangeServer', 'Get-Mailbox')
+$script:ExchangeCommands = @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog')
 
 function Assert-ExchangeServerName {
     <#
@@ -72,7 +73,11 @@ function Connect-ExchangeRemote {
 
         $session = New-PSSession @sessionParams
 
-        $module = Import-PSSession -Session $session -CommandName $CommandName -DisableNameChecking -AllowClobber -ErrorAction Stop
+        try { $module = Import-PSSession -Session $session -CommandName $CommandName -DisableNameChecking -AllowClobber -ErrorAction Stop }
+        catch {
+            if ($_.FullyQualifiedErrorId -notlike 'ErrorNoResultsFromRemoteEnd*') { throw }
+            throw "the logon has worked, but this account has no right to any command this program uses ($($CommandName -join ', ')). Add it to the role group of the operators; scripts/New-OperatorRoleGroup.ps1 creates one"
+        }
 
         # Export an implicit-remoting module for async runspaces: the session
         # imported above only exists in this runspace. The exported module reconnects on demand.

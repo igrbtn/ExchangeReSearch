@@ -101,3 +101,56 @@ function New-AuditRequest {
         Parameters    = @{ Folder = $Folder; Last = $Last }
     }
 }
+
+function New-EwsCheckRequest {
+    # Check this address, or without one find it from the connected server. Answers with
+    # Test-EwsAddress and Tried
+    [CmdletBinding()]
+    param([string]$Address, [string]$Server, [string[]]$Trusted = @())
+
+    @{
+        Name          = if ($Address) { "Check $Address" } else { 'Find the EWS address' }
+        Slot          = 'EwsCheck'
+        # A found address belongs to the server it was found from
+        AnyConnection = [bool]$Address
+        ScriptBlock   = {
+            param($Address, $Server, $Trusted)
+            if ($Address) { Test-EwsAddress -Address $Address -Trusted $Trusted | Add-Member -NotePropertyName Tried -NotePropertyValue @() -PassThru }
+            else { Find-EwsAddress -Server $Server -Trusted $Trusted }
+        }
+        Parameters    = @{ Address = $Address; Server = $Server; Trusted = $Trusted }
+    }
+}
+
+function New-RightsRequest {
+    # What this account can do. Answers with the rows of Get-OperatorRight
+    [CmdletBinding()]
+    param([bool]$Connected, [string]$Quarantine, [string]$EwsAddress, [string[]]$Trusted = @())
+
+    @{
+        Name        = 'Check rights'
+        Slot        = 'Rights'
+        ScriptBlock = {
+            param($Connected, $Quarantine, $EwsAddress, $Trusted)
+            Get-OperatorRight -Connected $Connected -Quarantine $Quarantine -EwsAddress $EwsAddress -Trusted $Trusted
+        }
+        Parameters  = @{ Connected = $Connected; Quarantine = $Quarantine; EwsAddress = $EwsAddress; Trusted = $Trusted }
+    }
+}
+
+function New-MailboxSearchRequest {
+    # Look for messages in these mailboxes. Progress (New-SearchProgress) has the answer, also
+    # when the job is stopped: then the rest is still NotChecked
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Progress)
+
+    @{
+        Name        = "Search $($Mailbox.Count) mailboxes"
+        Slot        = 'Search'
+        ScriptBlock = {
+            param($Connection, $Mailbox, $Condition, $Progress)
+            Search-EwsMailboxList -Connection $Connection -Mailbox $Mailbox -Condition $Condition -Progress $Progress
+        }
+        Parameters  = @{ Connection = $Connection; Mailbox = $Mailbox; Condition = $Condition; Progress = $Progress }
+    }
+}

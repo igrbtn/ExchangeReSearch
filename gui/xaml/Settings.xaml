@@ -20,10 +20,9 @@
               <StackPanel Margin="10,6">
                 <DockPanel>
                   <TextBlock Text="Quarantine mailbox:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
-                  <Button DockPanel.Dock="Right" Content="Check" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
                   <TextBox x:Name="TxtQuarantine" Style="{DynamicResource TextField}" AutomationProperties.Name="Quarantine mailbox"/>
                 </DockPanel>
-                <TextBlock Text="Saved, but not used yet: this version copies nothing to quarantine. The address is not checked." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="Saved, but not used yet: this version copies nothing to quarantine. Check rights reads this mailbox." Style="{DynamicResource LaterText}"/>
                 <CheckBox Content="Warn when less than 5 GB is free" Margin="0,4" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
                 <TextBlock Text="Not available in this version." Style="{DynamicResource LaterText}"/>
               </StackPanel>
@@ -39,10 +38,12 @@
                 </DockPanel>
                 <DockPanel>
                   <TextBlock Text="EWS address:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
-                  <Button DockPanel.Dock="Right" Content="Test" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
-                  <TextBox Text="Found automatically" Style="{DynamicResource TextField}" AutomationProperties.Name="EWS address" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+                  <Button x:Name="BtnEwsTest" DockPanel.Dock="Right" Content="Test" Margin="0,3,0,3" Style="{DynamicResource Btn}"/>
+                  <TextBox x:Name="TxtEws" Style="{DynamicResource TextField}" AutomationProperties.Name="EWS address"/>
                 </DockPanel>
-                <TextBlock Text="Not available in this version: it makes no EWS call." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="Empty: found automatically after Connect." Style="{DynamicResource LaterText}"/>
+                <TextBlock x:Name="LblEws" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Margin="0,0,0,4"/>
+                <Button x:Name="BtnEwsTrust" Content="Trust this certificate" HorizontalAlignment="Left" Margin="0,0,0,6" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
                 <DockPanel>
                   <TextBlock Text="Mailboxes checked at once:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <TextBox x:Name="TxtAtOnce" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Mailboxes checked at once"/>
@@ -100,8 +101,14 @@
         </Grid>
         <Border Style="{DynamicResource Panel}" Padding="10,2">
           <DockPanel>
-            <Button DockPanel.Dock="Right" Content="Check rights" Margin="0,3,0,3" Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
-            <TextBlock Text="Rights are not checked in this version." Style="{DynamicResource LabelText}"/>
+            <Button x:Name="BtnRights" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Check rights" Margin="0,3,0,3" Style="{DynamicResource Btn}"/>
+            <StackPanel Margin="0,6,12,6">
+              <TextBlock x:Name="LblRights" TextWrapping="Wrap" Style="{DynamicResource LevelText}"/>
+              <TextBlock x:Name="LblRight1" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight2" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight3" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight4" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+            </StackPanel>
           </DockPanel>
         </Border>
         <TextBlock x:Name="LblOldValues" Style="{DynamicResource PlainText}" Margin="0,8,0,0"/>
