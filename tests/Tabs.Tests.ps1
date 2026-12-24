@@ -162,6 +162,18 @@ Describe 'Audit tab' {
         & $script:JobCount 'Audit' | Should -Be 4
         (& $script:LastJob 'Audit').Request.Parameters.Folder | Should -Be $script:AppDataPath
         $script:Tab.TxtSource.Text | Should -Be "Source: $(Get-OperatorLogPath)"
+        Mock Test-Path { "$LiteralPath" -like '*search-audit.csv' }
+        & $script:Click 'BtnRefresh'
+        $script:Tab.TxtSource.Text | Should -Be "Source: $(Get-OperatorLogPath), and of version 1.4.0 search-audit.csv"
+    }
+
+    It 'the time and the computer are never cut, and all columns fit the smallest window' {
+        $xml = [xml][System.IO.File]::ReadAllText((Join-Path $script:GuiRoot 'xaml/Audit.xaml'))
+        $least = @{}
+        foreach ($c in $xml.SelectNodes("//*[local-name()='DataGridTextColumn']")) { $least[$c.Header] = [int]$c.MinWidth }
+        $least.Time | Should -BeGreaterThan 140
+        $least.Computer | Should -BeGreaterThan 109
+        ($least.Values | Measure-Object -Sum).Sum | Should -BeLessThan 890
     }
 
     It 'shows the rows, and a filter without another read' {

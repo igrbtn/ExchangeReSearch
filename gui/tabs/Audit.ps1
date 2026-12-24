@@ -46,7 +46,8 @@ function Initialize-AuditTab {
 function Update-AuditTab {
     [CmdletBinding()]
     param()
-    $script:App.Ui.Audit.TxtSource.Text = "Source: $(Get-OperatorLogPath)"
+    $old = @('operator-log.csv', 'search-audit.csv' | Where-Object { Test-Path -LiteralPath (Join-Path $script:AppDataPath $_) })
+    $script:App.Ui.Audit.TxtSource.Text = "Source: $(Get-OperatorLogPath)$(if ($old) { ", and of version 1.4.0 $($old -join ', ')" })"
     $null = Start-Request -Request (New-AuditRequest -Folder $script:AppDataPath) -OnComplete {
         param($result)
         $answer = @($result)[0]

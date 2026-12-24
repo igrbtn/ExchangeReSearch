@@ -53,7 +53,7 @@ Describe 'XAML files' {
             $used = @($used | Select-Object -Unique)
             $used.Count | Should -BeGreaterThan 2 -Because $p.Area
             @($used | Where-Object { $names -cnotcontains $_ }) | Should -BeNullOrEmpty -Because "$($p.Code) asks for it"
-            # The code goes through the three lists of filters by name; BtnJobs shows and hide something by a binding
+            # The code goes through the three lists of filters by name; BtnJobs works by a binding
             @($names | Where-Object { $used -cnotcontains $_ -and $_ -notin 'BtnJobs', 'CmbOperator', 'CmbAction', 'CmbResult' }) | Should -BeNullOrEmpty -Because "nothing uses it in $($p.Xaml)"
         }
     }

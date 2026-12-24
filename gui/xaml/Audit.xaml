@@ -63,14 +63,14 @@
             <DataGrid x:Name="GridAudit" SelectionMode="Single" BorderThickness="0,1,0,0"
                       Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Operator log">
             <DataGrid.Columns>
-              <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="150" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Operator" Binding="{Binding Operator}" Width="190" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Computer" Binding="{Binding Computer}" Width="120" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="150" MinWidth="142" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Operator" Binding="{Binding Operator}" Width="190" MinWidth="145" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Computer" Binding="{Binding Computer}" Width="120" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="130" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Target" Binding="{Binding Target}" Width="200" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Target" Binding="{Binding Target}" Width="200" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="90" MinWidth="80" ElementStyle="{StaticResource CellResult}"/>
-              <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*" MinWidth="160" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Version" Binding="{Binding Source}" Width="120" MinWidth="80" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="*" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Version" Binding="{Binding Source}" Width="120" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
             </DataGrid.Columns>
             </DataGrid>
             <TextBlock Text="{Binding DataContext.Empty, ElementName=HeadAudit}" Style="{DynamicResource EmptyNote}"/>
