@@ -126,6 +126,19 @@ $script:AnswerBox = {
     param([byte[]]$Bytes)
     $ask = [xml][System.Text.Encoding]::UTF8.GetString($Bytes)
     $op = @(Get-EwsNode $ask '/s:Envelope/s:Body/*')[0]
+    if ($op.LocalName -eq 'GetItem') {
+        # Whole headers: Head of an item, or its Mid
+        $script:Box.Asked += "GetItem $(@(Get-EwsNode $op 'm:ItemIds/*').Count)"
+        $script:Box.Mailbox += Get-EwsText $ask '//t:SmtpAddress'
+        $answers = foreach ($p in Get-EwsNode $op 'm:ItemIds/*') {
+            $i = @($script:Box.Items | Where-Object { $_.Id -ceq $p.Id })[0]
+            if (-not $i -or $i.Head -eq 'gone') { '<m:GetItemResponseMessage ResponseClass="Error"><m:MessageText>text</m:MessageText><m:ResponseCode>ErrorItemNotFound</m:ResponseCode><m:Items/></m:GetItemResponseMessage>'; continue }
+            "<m:GetItemResponseMessage ResponseClass=`"Success`"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id=`"$($i.Id)`"/><t:InternetMessageId>$([System.Security.SecurityElement]::Escape($(if ($i.Head) { $i.Head } else { $i.Mid })))</t:InternetMessageId></t:Message></m:Items></m:GetItemResponseMessage>"
+        }
+        $text = & $script:Envelope "<m:GetItemResponse><m:ResponseMessages>$($answers -join '')</m:ResponseMessages></m:GetItemResponse>"
+        if ($script:Box.Tamper) { $text = & $script:Box.Tamper $text }
+        return [PSCustomObject]@{ Status = 200; Type = 'text/xml'; Body = [System.Text.Encoding]::UTF8.GetBytes($text); Certificate = $null }
+    }
     $view = @(Get-EwsNode $op 'm:IndexedPageFolderView | m:IndexedPageItemView')[0]
     $offset = [int]$view.Offset
     $size = [math]::Min([int]$view.MaxEntriesReturned, $script:Box.Limit)

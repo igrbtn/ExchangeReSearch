@@ -223,7 +223,7 @@ function Set-DeliveryState {
 function Read-MailboxList {
     <#
     .SYNOPSIS
-        The mailboxes to search: Rows (Address, HasArchive), Map (their address by each of
+        The mailboxes to search: Rows (Address, HasArchive, Fact, and Json, their line of a file), Map (their address by each of
         their addresses) and Warnings. Throws when the list was not read to its end.
     .PARAMETER Unit
         Only this organizational unit and those below it.
@@ -243,7 +243,9 @@ function Read-MailboxList {
         if ($m -is [System.Management.Automation.WarningRecord]) { $warned += "$m"; continue }
         # One without an address is in the list all the same, and cannot be checked
         $address = if ("$($m.PrimarySmtpAddress)") { "$($m.PrimarySmtpAddress)" } else { "$($m.Guid)" }
-        $null = $rows.Add([PSCustomObject]@{ Address = $address; HasArchive = "$($m.ArchiveGuid)" -ne [guid]::Empty.ToString() })
+        $row = [PSCustomObject]@{ Address = $address; HasArchive = "$($m.ArchiveGuid)" -ne [guid]::Empty.ToString(); Fact = (ConvertTo-MailboxFact -Mailbox $m); Json = '' }
+        $row.Json = "$(ConvertTo-ScopeText -Mailbox @($row))"
+        $null = $rows.Add($row)
         foreach ($a in $m.EmailAddresses) { if ("$a" -match '^smtp:(.+)$') { $map[$Matches[1]] = $address } }
         $map[$address] = $address
     }

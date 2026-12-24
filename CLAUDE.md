@@ -55,4 +55,4 @@ Invoke-Pester -Path ./tests/
 - `tests/WpfStandIns.ps1` - замены элементов окна; настоящее окно открывают только тесты на Windows.
 
 ## Versioning
-- Текущая версия: 2.0.0-alpha3 (`ExchangeReSearch.ps1`, заголовок в `gui/xaml/MainWindow.xaml`, `README.md`, этот файл)
+- Текущая версия: 2.0.0-alpha4 (`ExchangeReSearch.ps1`, заголовок в `gui/xaml/MainWindow.xaml`, `README.md`, этот файл)

@@ -3,9 +3,9 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
     $script:OpenTab = {
         param([string]$Name)
@@ -715,7 +715,7 @@ Describe 'The tab Mailbox' {
 }
 
 Describe 'What the pages do not have yet' {
-    It 'no green, the steps 3 to 6 and the later buttons are off and say so' {
+    It 'no green, the steps 4 to 6 and the later buttons are off and say so' {
         foreach ($name in 'Incident', 'Mailbox') {
             $text = [System.IO.File]::ReadAllText((Join-Path $script:GuiRoot "xaml/$name.xaml"))
             $text | Should -Not -Match 'Green|Success|BrushTextGood|Active'
@@ -724,7 +724,7 @@ Describe 'What the pages do not have yet' {
         }
         $steps = $xml = [xml][System.IO.File]::ReadAllText((Join-Path $script:GuiRoot 'xaml/Incident.xaml'))
         $steps = @($xml.SelectNodes("//*[local-name()='UniformGrid']/*"))
-        @($steps | ForEach-Object { "$(($_.InnerXml -replace '(?s).*?Text="(\d)".*', '$1'))$($_.GetAttribute('IsEnabled'))" }) -join ',' | Should -Be '1,2,3False,4False,5False,6False'
-        @($steps | Select-Object -Last 4 | Where-Object { $_.OuterXml -notmatch 'not in this version' }).Count | Should -Be 0
+        @($steps | ForEach-Object { "$(($_.InnerXml -replace '(?s).*?Text="(\d)".*', '$1'))$($_.GetAttribute('IsEnabled'))" }) -join ',' | Should -Be '1,2,3,4False,5False,6False'
+        @($steps | Select-Object -Last 3 | Where-Object { $_.OuterXml -notmatch 'not in this version' }).Count | Should -Be 0
     }
 }

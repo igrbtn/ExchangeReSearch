@@ -18,7 +18,7 @@ function New-TabSearch {
         # Rows of all mailboxes that were asked for, and their results by address
         Mailbox = @(); Progress = $null; Control = $null
         # For the operator log and for the page; what was typed on the tab Mailbox
-        Target = ''; Where = ''; Identity = ''; Doubt = ''
+        Target = ''; Where = ''; Identity = ''; Doubt = ''; Unit = ''
         # Mailboxes by each of their addresses, as they were when it began
         Map = @{}
         # Server the window was connected to
@@ -68,6 +68,14 @@ function Get-TabSearchView {
     Get-SearchState -Phase $Search.Phase -Total @($Search.Mailbox).Count -Count $Search.Control -Interrupted:$Search.Interrupted -Doubt:([bool]$Search.Doubt) -Unproven:([bool]($Search.Control -and $Search.Condition.MessageId -and $Search.Control.Cut))
 }
 
+function Get-ForwardHint {
+    # Beside the result of a search by MessageId: what such a search cannot find
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Tab, [Parameter(Mandatory)][hashtable]$Search)
+    if ($Search.Phase -ne 'Ended' -or -not $Search.Condition.MessageId) { return '' }
+    "A message forwarded or redirected by a rule has a new MessageId and is not found here. $(if ($Tab -eq 'Incident') { 'Use Find similar.' } else { 'Search for its sender and subject.' })"
+}
+
 function Show-TabSearch {
     # The state on the page
     [CmdletBinding()]
@@ -83,6 +91,8 @@ function Show-TabSearch {
     }
     $ui.LblDetail.Text = @($detail, $s.Doubt, $s.Note | Where-Object { $_ }) -join "`n"
     $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
+    $ui.LblForwarded.Text = Get-ForwardHint -Tab $Tab -Search $s
+    $ui.LblForwarded.Visibility = if ($ui.LblForwarded.Text) { 'Visible' } else { 'Collapsed' }
     $ui.BtnStop.Visibility = if ($view.CanStop) { 'Visible' } else { 'Collapsed' }
     $ui.BtnContinue.Visibility = if ($view.CanContinue) { 'Visible' } else { 'Collapsed' }
     $ui.BtnContinue.Content = $view.ContinueText
@@ -100,9 +110,9 @@ function Start-TabSearch {
         One mailbox by a name; its properties are looked up by the job.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Tab, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][string]$Target, [string]$Where, [string]$Identity, [string]$Doubt, [hashtable]$Map = @{})
+    param([Parameter(Mandatory)][string]$Tab, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][string]$Target, [string]$Where, [string]$Identity, [string]$Doubt, [string]$Unit, [hashtable]$Map = @{})
     $s = New-TabSearch -Tab $Tab
-    $s.Condition = $Condition; $s.Connection = $Connection; $s.Mailbox = $Mailbox; $s.Target = $Target; $s.Where = $Where; $s.Identity = $Identity; $s.Doubt = $Doubt; $s.Map = $Map
+    $s.Condition = $Condition; $s.Connection = $Connection; $s.Mailbox = $Mailbox; $s.Target = $Target; $s.Where = $Where; $s.Identity = $Identity; $s.Doubt = $Doubt; $s.Unit = $Unit; $s.Map = $Map
     $s.Server = $script:AppState.Server
     $s.Progress = New-SearchProgress -Mailbox $Mailbox
     Invoke-TabSearch -Search $s -Pending $Mailbox
@@ -136,6 +146,8 @@ function Invoke-TabSearch {
     try { Write-ShellLog -Action 'Search' -Target $s.Target -Result STARTED -Details $details }
     catch { Show-SearchHint -Tab $tab -Text "Not searched. $_"; return $false }
     try {
+        # In the folder of the incident before anything is asked
+        if ($tab -eq 'Incident') { Start-IncidentRecord -Search $s -Again:$Again }
         if ($Again) { $Pending = @(Reset-UncheckedMailbox -Mailbox $Pending -Progress $s.Progress) }
         $s.Control = New-SearchControl -Mailbox $Pending -Progress $s.Progress -MeetingKey $s.Condition.MeetingKey
         $s.Control.Asked = $s.Condition
@@ -152,6 +164,7 @@ function Invoke-TabSearch {
         }
     } catch {
         $why = "$_"
+        if ($tab -eq 'Incident') { try { Undo-IncidentRecord -Reason $why } catch { $why = "$why $_" } }
         try { Write-ShellLog -Action 'Search' -Target $s.Target -Result FAILED -Details $why } catch { $why = "$why $_" }
         Show-SearchHint -Tab $tab -Text "Not searched. $why"
         return $false
@@ -200,6 +213,10 @@ function Complete-TabSearch {
     $details = "$($view.Text); found $($c.Messages); checked $($c.Checked) of $(@($s.Mailbox).Count), not checked $left; similar $($c.Similar)$(if ($c.Cut) { "; MessageId cut $($c.Cut)" })$(if ($Reason) { "; $Reason" })"
     try { Write-ShellLog -Action 'Search' -Target $s.Target -Result $result -Details $details }
     catch { $s.Note = "The outcome of this search is not in the operator log. $_" }
+    if ($Tab -eq 'Incident') {
+        try { Complete-IncidentRecord -Search $s -Result $result -Text $view.Text }
+        catch { $s.Note = "$($s.Note) What was found is not in the folder of the incident and will be gone with the window. $_".Trim() }
+    }
     # Who was asked: the address of EWS stands for all servers behind it
     $told = @(Get-UncheckedProblem -Progress $s.Progress -Server $s.Connection.Uri.Host -Reason $(if ($left -gt 0) { $Reason } else { $Failure }))
     Set-ShellProblem -Tab $Tab -Table 'Mailboxes' -State @{ Problems = $told }

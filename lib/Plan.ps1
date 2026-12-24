@@ -1,0 +1,657 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    The plan of a deletion: exactly these messages, and until when it may be used. And what
+    the folders of incidents tell after a restart.
+.DESCRIPTION
+    docs/design.md, section 4. A plan is made once and never changed: another choice makes
+    another plan. Nothing here copies or deletes anything.
+    The SHA-256 of a plan finds a damaged or an edited file. It is no proof of who wrote it:
+    whoever can write the folder can write a new sum too.
+#>
+
+$script:ProgramVersion = '2.0.0-alpha4'
+# Properties of this many mailboxes are read one by one, of more with the whole list
+$script:PlanSingleReads = 50
+# The clock may be corrected a little while a plan is valid
+$script:PlanClockSec = 60
+
+function Get-OperatorName {
+    # Of the logon, not of the environment, which anybody can set
+    [CmdletBinding()]
+    param()
+    "$([Environment]::UserDomainName)\$([Environment]::UserName)"
+}
+
+function Get-UptimeSec {
+    # Runs on when the clock is set back, and starts anew with the computer
+    [CmdletBinding()]
+    param()
+    [math]::Round([System.Diagnostics.Stopwatch]::GetTimestamp() / [System.Diagnostics.Stopwatch]::Frequency, 1)
+}
+
+# --- Conditions in a file ----------------------------------------------------
+
+function ConvertTo-ConditionFact {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Condition, [string]$Unit)
+    [ordered]@{
+        messageId = "$($Condition.MessageId)"; sender = "$($Condition.Sender)"; subject = "$($Condition.Subject)"
+        from = "$(Format-UtcTime $Condition.From)"; before = "$(Format-UtcTime $Condition.Before)"
+        attachment = $(if ($null -eq $Condition.HasAttachment) { '' } else { "$([bool]$Condition.HasAttachment)" }); unit = $Unit
+    }
+}
+
+function ConvertFrom-ConditionFact {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Fact)
+    $c = @{ MessageId = "$($Fact.messageId)"; Sender = "$($Fact.sender)"; Subject = "$($Fact.subject)"; From = $null; Before = $null; HasAttachment = $null; MeetingKey = @() }
+    if ("$($Fact.from)") { $c.From = ConvertTo-UtcTime $Fact.from }
+    if ("$($Fact.before)") { $c.Before = ConvertTo-UtcTime $Fact.before }
+    if ("$($Fact.attachment)") { $c.HasAttachment = "$($Fact.attachment)" -eq 'True' }
+    $c
+}
+
+function Get-ConditionKey {
+    # The same text for the same conditions, to compare them
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Fact)
+    @(foreach ($name in 'messageId', 'sender', 'subject', 'from', 'before', 'attachment', 'unit') { $v = $Fact.$name; "$name=$(if ($v -is [datetime]) { Format-UtcTime $v } else { $v })" }) -join "`n"
+}
+
+# --- May it be used ----------------------------------------------------------
+
+function Get-PlanReason {
+    <#
+    .SYNOPSIS
+        Why a plan is out of date, or nothing. The file itself is checked by Test-IncidentFile.
+    .PARAMETER Fact
+        Facts of the plan.
+    .PARAMETER Uptime
+        Get-UptimeSec of now. The longer one of the two times counts, so a clock that was set
+        back gives no more time.
+    .PARAMETER Server
+        The server the window is connected to; empty without a connection.
+    .PARAMETER Condition
+        Get-ConditionKey of what is asked for now; empty when that is not known.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Fact, [Parameter(Mandatory)][datetime]$Now, [Parameter(Mandatory)][double]$Uptime,
+        [Parameter(Mandatory)][string]$Computer, [Parameter(Mandatory)][string]$Operator, [string]$Server, [string]$Ews, [string]$Condition
+    )
+    $made = ConvertTo-UtcTime $Fact.made
+    $until = ConvertTo-UtcTime $Fact.until
+    if ($null -eq $made -or $null -eq $until -or $until -le $made -or $Fact.uptime -isnot [ValueType]) { return 'it does not say until when it is valid' }
+    if ($Operator -ne "$($Fact.operator)") { return "it was made by $($Fact.operator), and you are $Operator" }
+    if ($Computer -ne "$($Fact.computer)") { return "it was made on the computer $($Fact.computer), and this is $Computer" }
+    $byClock = ($Now.ToUniversalTime() - $made).TotalSeconds
+    $byUptime = $Uptime - [double]$Fact.uptime
+    if ([math]::Max($byClock, $byUptime) -ge ($until - $made).TotalSeconds) { return "it was valid until $($until.ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture))" }
+    if ($byUptime -lt 0) { return 'the computer was started again since it was made' }
+    if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { return 'the clock of this computer was changed since it was made' }
+    if ($Server -and $Server -ne "$($Fact.server)") { return "the window is connected to $Server, and it was made on $($Fact.server)" }
+    if ($Ews -and $Ews -ne "$($Fact.ews)") { return "mailboxes are read through $Ews now, and it was made through $($Fact.ews)" }
+    if ($Condition -and $Condition -cne (Get-ConditionKey $Fact.condition)) { return 'the conditions of the search were changed' }
+}
+
+function Get-PlanState {
+    # Rows Plan ready and Plan expired of docs/design.md, section 3
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Fact, [string]$Reason)
+    if ($Reason) { return [PSCustomObject]@{ State = 'Plan expired'; Text = "The plan is out of date: $Reason. Search again"; Level = 'Warning' } }
+    $until = (ConvertTo-UtcTime $Fact.until).ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture)
+    [PSCustomObject]@{ State = 'Plan ready'; Text = "$(Format-Count $Fact.counts.messages message) in $(Format-Count $Fact.counts.mailboxes mailbox). Valid until $until"; Level = 'Working' }
+}
+
+# --- Mailboxes ---------------------------------------------------------------
+
+function ConvertTo-MailboxFact {
+    <#
+    .SYNOPSIS
+        What the plan says of a mailbox, from an object of Get-Mailbox: Guid, Type, Hold (yes,
+        no or not known), HoldKind, Archive, Dn, Alias. A property that did not come is not
+        known, never no.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Mailbox)
+    $p = $Mailbox.PSObject.Properties
+    $get = { param($Name) if ($p[$Name]) { , $p[$Name].Value } }
+    $kinds = @()
+    $unknown = @()
+    foreach ($one in @{ N = 'LitigationHoldEnabled'; T = 'litigation hold' }, @{ N = 'ComplianceTagHoldApplied'; T = 'retention label' }, @{ N = 'DelayHoldApplied'; T = 'delay hold' }) {
+        $v = & $get $one.N
+        if ("$v" -eq 'True') { $kinds += $one.T } elseif ("$v" -ne 'False') { $unknown += $one.N }
+    }
+    $places = & $get 'InPlaceHolds'
+    # One with a minus before it takes the mailbox out of a hold of the organization
+    if ($null -eq $places) { $unknown += 'InPlaceHolds' } elseif (@($places | Where-Object { "$_" -and "$_" -notlike '-*' }).Count -gt 0) { $kinds += 'in-place hold' }
+    # Into a variable first: a loop over the call itself would get the whole list as one value
+    $addresses = & $get 'EmailAddresses'
+    $archive = "$(& $get 'ArchiveGuid')"
+    $guid = "$(& $get 'ExchangeGuid')"
+    $type = "$(& $get 'RecipientTypeDetails')"
+    [PSCustomObject]@{
+        Guid = $(if ($guid) { $guid } else { 'not known' }); Type = $(if ($type) { $type } else { 'not known' })
+        Hold = $(if ($kinds) { 'yes' } elseif ($unknown) { 'not known' } else { 'no' }); HoldKind = $kinds -join ', '
+        Archive = $(if (-not $archive) { 'not known' } elseif ($archive -eq [guid]::Empty.ToString()) { 'no' } else { 'yes' })
+        Dn = "$(& $get 'DistinguishedName')"; Why = $(if ($unknown -and -not $kinds) { "Exchange did not give $($unknown -join ', ')" } else { '' })
+        Alias = @(foreach ($a in $addresses) { if ("$a" -match '^smtp:(.+)$') { $Matches[1] } })
+    }
+}
+
+function New-UnknownFact {
+    # Nothing could be read now. What cannot change, the GUID and the type, stays from the list
+    [CmdletBinding()]
+    param($Former, [Parameter(Mandatory)][string]$Why)
+    [PSCustomObject]@{
+        Guid = $(if ("$($Former.Guid)") { "$($Former.Guid)" } else { 'not known' }); Type = $(if ("$($Former.Type)") { "$($Former.Type)" } else { 'not known' })
+        Hold = 'not known'; HoldKind = ''; Archive = 'not known'; Dn = "$($Former.Dn)"; Why = $Why; Alias = @($Former.Alias)
+    }
+}
+
+function Read-PlanMailbox {
+    <#
+    .SYNOPSIS
+        The properties of these mailboxes as they are now, by address. One that cannot be read
+        is not known, with the reason. Throws when an address belongs to another mailbox now.
+    .PARAMETER Mailbox
+        Rows of the search: Address and Fact.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Mailbox)
+    $facts = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    $all = $null
+    $lost = ''
+    if (-not (Get-Command Get-Mailbox -ErrorAction SilentlyContinue)) { $lost = 'this account has no right to Get-Mailbox' }
+    elseif ($Mailbox.Count -gt $script:PlanSingleReads) {
+        try { $all = @{}; foreach ($m in Get-Mailbox -ResultSize Unlimited -IgnoreDefaultScope -ErrorAction Stop -WarningAction SilentlyContinue) { $all["$($m.ExchangeGuid)"] = ConvertTo-MailboxFact -Mailbox $m } }
+        catch { $lost = "$_" }
+    }
+    foreach ($m in $Mailbox) {
+        $old = $m.Fact
+        $new = $null
+        $why = $lost
+        if (-not $why) {
+            if ($all) { $new = $all["$($old.Guid)"]; if (-not $new) { $why = 'the mailbox is not in the list of Exchange any more' } }
+            else {
+                try {
+                    # Only a distinguished name reaches the other domains of the forest
+                    $who = if ("$($old.Dn)") { @{ Identity = "$($old.Dn)"; IgnoreDefaultScope = $true } } else { @{ Identity = $m.Address } }
+                    $found = @(Get-Mailbox @who -ErrorAction Stop -WarningAction SilentlyContinue)
+                    if ($found.Count -ne 1) { throw "Exchange answered with $($found.Count) mailboxes" }
+                    $new = ConvertTo-MailboxFact -Mailbox $found[0]
+                } catch {
+                    $why = "$_"
+                    # The next ones would wait as long
+                    if (Test-ConnectionCut $_) { $lost = $why }
+                }
+            }
+        }
+        if ($why) { $facts[$m.Address] = New-UnknownFact -Former $old -Why $why; continue }
+        if ("$($old.Guid)" -and "$($old.Guid)" -ne 'not known' -and $new.Guid -ne 'not known' -and $new.Guid -ne $old.Guid) { throw "$($m.Address) is another mailbox now than the one that was searched. Search again" }
+        $facts[$m.Address] = $new
+    }
+    Write-Output -InputObject $facts -NoEnumerate
+}
+
+# --- Messages of which only the beginning of the MessageId is known ----------
+
+function Confirm-CutMessage {
+    <#
+    .SYNOPSIS
+        Read the whole header of the messages whose MessageId was cut, and compare it. One that
+        fits is proven, one that does not is similar from now on. What cannot be read stays as
+        it is. Returns the reasons by ItemId.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Condition, [string[]]$Address = @())
+    $why = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+    foreach ($a in $Address) {
+        $r = $Progress[$a]
+        $cut = @($r.Found | Where-Object { $_.Cut -and $_.ItemId })
+        if ($cut.Count -eq 0) { continue }
+        $heads = Read-EwsMessageId -Connection $Connection -Mailbox $a -ItemId @($cut | ForEach-Object { $_.ItemId })
+        $stay = @(); $other = @()
+        foreach ($i in $r.Found) {
+            $head = if ($i.Cut -and $i.ItemId) { $heads[$i.ItemId] }
+            if (-not $head) { $stay += $i; continue }
+            if ($head.Error -or -not $head.Text.StartsWith($i.MessageId.TrimEnd(), [System.StringComparison]::Ordinal)) {
+                $why[$i.ItemId] = if ($head.Error) { $head.Error } else { 'the server gave another header than before' }
+                $stay += $i; continue
+            }
+            $new = $i.PSObject.Copy()
+            $new.MessageId = $head.Text
+            $new.Cut = $false
+            # Without a MessageId in the conditions, and for a calendar entry, there is nothing to compare
+            if ($Condition.MessageId -and $i.Type -ne 'Meeting' -and -not (Test-FullMessageId -Text $head.Text -Id $Condition.MessageId)) { $new.Exact = $false; $other += $new } else { $stay += $new }
+        }
+        $result = $r.PSObject.Copy()
+        $result.Found = $stay
+        $result.NotExact = @($r.NotExact) + $other
+        if ($result.State -eq 'Checked' -and $result.NotExact.Count -gt 0) { $result.Kind = 'NotExact' }
+        Add-ItemText -Result $result
+        Invoke-SearchLocked $Control {
+            Set-ResultRow -Result $result -Condition $Condition
+            Add-SearchCount -Control $Control -Result $r -Sign -1
+            Add-SearchCount -Control $Control -Result $result -Sign 1
+            $Progress[$a] = $result
+            $Control.Changes++
+        }
+    }
+    Write-Output -InputObject $why -NoEnumerate
+}
+
+# --- What is written ---------------------------------------------------------
+
+function ConvertTo-ItemText {
+    # A message as a line of a file
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][System.Collections.IDictionary]$First)
+    $line = $First
+    $line.mailbox = $Item.Mailbox; $line.itemId = $Item.ItemId; $line.folderId = $Item.FolderId; $line.folder = $Item.FolderPath
+    $line.archive = [bool]$Item.InArchive; $line.recoverable = [bool]$Item.InRecoverable
+    $line.type = $Item.Type; $line.class = $Item.ItemClass; $line.exact = [bool]$Item.Exact; $line.cut = [bool]$Item.Cut
+    $line.messageId = $Item.MessageId; $line.searchKey = $Item.SearchKey; $line.meetingKey = $Item.MeetingKey
+    $line.subject = $Item.Subject; $line.sender = $Item.SenderAddress; $line.senderName = $Item.SenderName
+    $line.received = "$(Format-UtcTime $Item.Received)"; $line.size = $Item.Size; $line.attachment = [bool]$Item.HasAttachment
+    ConvertTo-Json -InputObject $line -Compress
+}
+
+function ConvertFrom-ItemText {
+    # The message of such a line, as a search gives it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Row)
+    [PSCustomObject]@{
+        Mailbox = "$($Row.mailbox)"; Type = "$($Row.type)"; InArchive = [bool]$Row.archive; InRecoverable = [bool]$Row.recoverable
+        FolderPath = "$($Row.folder)"; FolderId = "$($Row.folderId)"; ItemId = "$($Row.itemId)"; ItemClass = "$($Row.class)"
+        Exact = $Row.exact -eq $true; MessageId = "$($Row.messageId)"; Cut = $Row.cut -ne $false; SearchKey = "$($Row.searchKey)"; MeetingKey = "$($Row.meetingKey)"
+        Subject = "$($Row.subject)"; SenderName = "$($Row.senderName)"; SenderAddress = "$($Row.sender)"
+        Received = (ConvertTo-UtcTime $Row.received); HasAttachment = [bool]$Row.attachment; Size = [long]$Row.size; Json = $null
+    }
+}
+
+function New-PlanContent {
+    <#
+    .SYNOPSIS
+        A plan from the results of a search: Fact, Line (for Write-IncidentFile). Throws with
+        the reason when there can be none.
+    .PARAMETER Progress
+        Results by address.
+    .PARAMETER Fact
+        Properties by address (Read-PlanMailbox), for the mailboxes with a message.
+    .PARAMETER Exclude
+        Addresses that the operator has left out.
+    .PARAMETER HeldWhy
+        Reasons by ItemId of the messages whose whole MessageId is not known.
+    .PARAMETER With
+        Facts that are known before: incident, plan, made, until and the like.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Fact,
+        [AllowEmptyCollection()][string[]]$Exclude = @(), [hashtable]$HeldWhy = @{}, [Parameter(Mandatory)][System.Collections.IDictionary]$With, [string]$Quarantine
+    )
+    $out = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]@($Exclude), [System.StringComparer]::OrdinalIgnoreCase)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $n = [ordered]@{ messages = 0; mailboxes = 0; onHold = 0; holdNotKnown = 0; scope = 0; read = 0; notRead = 0; leftOut = 0; leftOutMessages = 0; similar = 0; heldBack = 0; recoverable = 0; notMail = 0 }
+    $boxes = New-Object System.Collections.ArrayList
+    $items = New-Object System.Collections.ArrayList
+    $skipped = New-Object System.Collections.ArrayList
+    foreach ($m in $Mailbox | Sort-Object -Property Address) {
+        $address = "$($m.Address)"
+        $r = $Progress[$address]
+        if (-not $r) { throw "There is no result for $address. Search again" }
+        $n.scope++
+        $n.similar += @($r.NotExact).Count
+        $left = $out.Contains($address)
+        $live = 0
+        $names = [ordered]@{}
+        $last = $null
+        foreach ($i in $r.Found) {
+            if ($i.Exact -ne $true) { throw "A message in $address has another MessageId than the one that was searched for. Such a message is never deleted, so no plan was made" }
+            if (-not "$($i.ItemId)" -or -not "$($i.FolderId)") { throw "A message in $address came without its id. What exactly would be deleted is not known, so no plan was made" }
+            if (-not $seen.Add("$($i.ItemId)")) { throw "A message in $address is in the result twice. No plan was made, search again" }
+            $skip = ''
+            if ($i.Type -notin 'Message', 'Meeting') { $skip = 'not mail'; $n.notMail++ }
+            elseif ($i.InRecoverable) { $skip = 'in Recoverable Items'; $n.recoverable++ }
+            elseif ($i.Cut) { $skip = 'held back'; $n.heldBack++ }
+            if ($skip) {
+                $why = if ($skip -eq 'held back') { "only the beginning of its MessageId is known: $(if ($HeldWhy[$i.ItemId]) { $HeldWhy[$i.ItemId] } else { 'the whole header was not read' })" } else { '' }
+                $null = $skipped.Add((ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'skipped'; skip = $skip; why = $why })))
+                continue
+            }
+            $live++
+            $names["$(if ($i.InArchive) { 'Archive ' })$($i.FolderPath)"] = $true
+            if ($i.Received -and ($null -eq $last -or $i.Received -gt $last)) { $last = $i.Received }
+            if ($left) { $n.leftOutMessages++; continue }
+            $n.messages++
+            $null = $items.Add((ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item'; no = $n.messages })))
+        }
+        $f = if ($Fact[$address]) { $Fact[$address] } elseif ($m.Fact) { $m.Fact } else { New-UnknownFact -Why 'the properties were not read' }
+        if ($left) { $state = 'left out'; $n.leftOut++ }
+        elseif ($r.State -eq 'Checked') { $state = 'read'; $n.read++ }
+        else { $state = 'not read'; $n.notRead++ }
+        if ($live -and -not $left) {
+            if ($Quarantine -and $address -eq $Quarantine) { throw "$address is the quarantine mailbox. Nothing is deleted from it, search again" }
+            $n.mailboxes++
+            if ($f.Hold -eq 'yes') { $n.onHold++ } elseif ($f.Hold -ne 'no') { $n.holdNotKnown++ }
+        }
+        $null = $boxes.Add((ConvertTo-Json -Compress -InputObject ([ordered]@{
+            t = 'mailbox'; address = $address; guid = $f.Guid; type = $f.Type; hold = $f.Hold; holdKind = $f.HoldKind; archive = $f.Archive; why = $f.Why
+            state = $state; read = $r.State -eq 'Checked'; reason = $(if ($r.State -eq 'Checked') { '' } else { "$($r.Reason)" }); messages = $live; similar = @($r.NotExact).Count; folders = @($names.Keys); last = "$(Format-UtcTime $last)"
+        })))
+    }
+    if ($n.scope -ne $n.read + $n.notRead + $n.leftOut -or $n.scope -ne $Progress.Count) { throw 'The number of mailboxes does not add up. Search again' }
+    if ($n.messages -eq 0) {
+        $rest = @(
+            if ($n.leftOutMessages) { 'all mailboxes with a message are left out' }
+            if ($n.recoverable) { "$($n.recoverable) in Recoverable Items, which this version does not delete" }
+            if ($n.heldBack) { "$($n.heldBack) held back, only the beginning of the MessageId is known" }
+            if ($n.notMail) { "$($n.notMail) that is not mail" }
+        )
+        throw "There is no message for a plan$(if ($rest) { ": $($rest -join '; ')" })"
+    }
+    $facts = [ordered]@{}
+    foreach ($key in $With.Keys) { $facts[$key] = $With[$key] }
+    $facts.counts = $n
+    [PSCustomObject]@{ Fact = $facts; Line = [string[]]@(@($boxes) + @($items) + @($skipped)) }
+}
+
+function New-DeletionPlan {
+    <#
+    .SYNOPSIS
+        Job of Make plan: read what is still missing, write the file and read it again. Returns
+        Read-DeletionPlan. Everything it asks a server for only reads.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control,
+        [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Connection, [AllowEmptyCollection()][string[]]$Exclude = @(), [Parameter(Mandatory)][System.Collections.IDictionary]$With,
+        [Parameter(Mandatory)][int]$Minutes, [string]$Quarantine
+    )
+    $hits = @(Get-ControlAddress -Control $Control -List Hits)
+    $why = Confirm-CutMessage -Connection $Connection -Progress $Progress -Control $Control -Condition $Condition -Address $hits
+    $some = @($Mailbox | Where-Object { @($Progress["$($_.Address)"].Found).Count -gt 0 })
+    $facts = Read-PlanMailbox -Mailbox $some
+    $made = [datetime]::UtcNow
+    $all = [ordered]@{}
+    foreach ($key in $With.Keys) { $all[$key] = $With[$key] }
+    $all.made = Format-UtcTime $made
+    $all.until = Format-UtcTime $made.AddMinutes($Minutes)
+    $all.uptime = Get-UptimeSec
+    $all.computer = [Environment]::MachineName
+    $all.operator = Get-OperatorName
+    $all.program = $script:ProgramVersion
+    $content = New-PlanContent -Mailbox $Mailbox -Progress $Progress -Fact $facts -Exclude $Exclude -HeldWhy $why -With $all -Quarantine $Quarantine
+    $sha = Write-IncidentFile -Path $Path -Kind 'plan' -Fact $content.Fact -Line $content.Line
+    Read-DeletionPlan -Path $Path -Sha256 $sha
+}
+
+# --- What is read ------------------------------------------------------------
+
+function Read-DeletionPlan {
+    # Fact, Sha256 and the table of the mailboxes that have a message. Throws when the file must not be used
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [string]$Sha256)
+    $file = Read-IncidentFile -Path $Path -Kind 'plan' -Sha256 $Sha256
+    $n = 0
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'item') { $n++; if ($r.no -ne $n) { throw "$(Split-Path $Path -Leaf) is damaged: message $n is missing" } } }
+    if ($n -ne $file.Fact.counts.messages) { throw "$(Split-Path $Path -Leaf) is damaged: it has $n messages and says $($file.Fact.counts.messages)" }
+    $rows = @(foreach ($r in $file.Rows) {
+        if ($r.t -cne 'mailbox' -or -not $r.messages) { continue }
+        $names = @($r.folders)
+        [PSCustomObject]@{
+            RowKey = "$($r.address)"; Include = $r.state -cne 'left out'; Planned = $r.state -cne 'left out'; Mailbox = "$($r.address)"; Messages = [int]$r.messages
+            Folder = $(if ($names.Count -gt 1) { "$($names[0]) and $($names.Count - 1) more" } elseif ($names) { $names[0] } else { '' }); Received = (Format-LocalTime (ConvertTo-UtcTime $r.last))
+            Type = "$($r.type)"; Hold = $(if ($r.hold -ceq 'yes') { "yes: $($r.holdKind)" } elseif ($r.hold -ceq 'no') { 'no' } else { "not known$(if ($r.why) { ": $($r.why)" })" }); Archive = "$($r.archive)"
+            Read = $(if ($r.read) { 'yes' } else { "not all: $($r.reason)" }); RowLevel = $(if (-not $r.read -or $r.hold -cne 'no') { 'Warning' } else { '' })
+        }
+    })
+    [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows) }
+}
+
+function Get-PlanNumber {
+    # Rows for the numbers beside the table: Name, Value, RowLevel
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Fact)
+    $c = $Fact.counts
+    $row = { param($Name, $Value, [bool]$Warn) [PSCustomObject]@{ RowKey = $Name; Name = $Name; Value = "$Value"; RowLevel = $(if ($Warn) { 'Warning' } else { '' }) } }
+    & $row 'Plan' "$($Fact.plan) of $($Fact.incident)"
+    & $row 'Messages' $c.messages
+    & $row 'Mailboxes with them' $c.mailboxes
+    & $row 'Mailboxes searched' $c.scope
+    & $row 'On hold' $(if ($c.onHold) { "$($c.onHold), the hold copy stays" } else { 0 }) ($c.onHold -gt 0)
+    if ($c.holdNotKnown) { & $row 'Hold not known' $c.holdNotKnown $true }
+    & $row 'Hold of the whole organization' 'not known, the role of the operator does not show it'
+    & $row 'Could not be checked' $c.notRead ($c.notRead -gt 0)
+    & $row 'Left out by you' $(if ($c.leftOut) { "$(Format-Count $c.leftOut mailbox), $(Format-Count $c.leftOutMessages message)" } else { 0 })
+    & $row 'Similar, not in the plan' $c.similar ($c.similar -gt 0)
+    & $row 'Held back, MessageId cut' $c.heldBack ($c.heldBack -gt 0)
+    & $row 'In Recoverable Items' $(if ($c.recoverable) { "$($c.recoverable), not in the plan" } else { 0 }) ($c.recoverable -gt 0)
+    if ($c.notMail) { & $row 'Not mail' "$($c.notMail), not in the plan" }
+    & $row 'Quarantine mailbox' $(if ("$($Fact.quarantine)") { $Fact.quarantine } else { 'not set' }) (-not "$($Fact.quarantine)")
+    & $row 'Made' "$(Format-LocalTime (ConvertTo-UtcTime $Fact.made)) by $($Fact.operator)"
+    & $row 'Valid until' (Format-LocalTime (ConvertTo-UtcTime $Fact.until))
+    & $row 'Server' "$($Fact.server), read through $($Fact.ews)"
+}
+
+function ConvertTo-PlanExport {
+    # Rows of a file: every message of the plan, then everything that is not in it, with the reason
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [string]$Sha256)
+    $file = Read-IncidentFile -Path $Path -Kind 'plan' -Sha256 $Sha256
+    $boxes = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'mailbox') { $boxes[$r.address] = $r } }
+    $plan = "$($file.Fact.incident) plan $($file.Fact.plan)"
+    $until = Format-LocalTime (ConvertTo-UtcTime $file.Fact.until) -Zone
+    $row = {
+        param($What, $Why, $Box, $Item)
+        [PSCustomObject]@{
+            Plan = $plan; ValidUntil = $until; State = $What; Reason = $Why; Mailbox = $Box.address; Type = $Box.type; Hold = $(if ($Box.holdKind) { $Box.holdKind } else { $Box.hold }); Archive = $Box.archive
+            Messages = $(if ($Item) { 1 } else { $Box.messages }); Place = $(if ($Item) { if ($Item.archive) { if ($Item.recoverable) { 'Archive, Recoverable Items' } else { 'Archive' } } elseif ($Item.recoverable) { 'Recoverable Items' } else { 'Mailbox' } } else { '' })
+            Folder = $Item.folder; Received = $(if ($Item) { Format-LocalTime (ConvertTo-UtcTime $Item.received) -Zone } else { '' }); From = $Item.sender; Subject = $Item.subject; MessageId = $Item.messageId; Class = $Item.class; ItemId = $Item.itemId
+        }
+    }
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'item') { & $row 'in the plan' '' $boxes[$r.mailbox] $r } }
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'skipped') { & $row "not in the plan: $($r.skip)" $r.why $boxes[$r.mailbox] $r } }
+    foreach ($r in $file.Rows) {
+        if ($r.t -cne 'mailbox') { continue }
+        if ($r.state -ceq 'left out') { & $row 'left out by the operator' '' $r $null }
+        if (-not $r.read) { & $row 'could not be checked' $r.reason $r $null }
+        if ($r.similar) { & $row 'similar messages, not in the plan' "$($r.similar) with another MessageId that contains this one" $r $null }
+    }
+}
+
+# --- A search in the folder --------------------------------------------------
+
+function Add-ItemText {
+    # The lines of the messages of a result. Made by the thread that has read the mailbox: for
+    # thousands of them the window would stand still
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Result)
+    foreach ($i in @($Result.Found) + @($Result.NotExact)) { if ($i) { $i | Add-Member -NotePropertyName Json -NotePropertyValue (ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' })) -Force } }
+}
+
+function ConvertTo-ScopeText {
+    # The mailboxes of a search with what is known of them, one line for each
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][array]$Mailbox)
+    foreach ($m in $Mailbox) {
+        # Made by the job that has read the list
+        if ($m.Json) { $m.Json } else { ConvertTo-Json -Compress -InputObject ([ordered]@{ t = 'mailbox'; address = "$($m.Address)"; hasArchive = [bool]$m.HasArchive; guid = "$($m.Fact.Guid)"; type = "$($m.Fact.Type)"; hold = "$($m.Fact.Hold)"; holdKind = "$($m.Fact.HoldKind)"; archive = "$($m.Fact.Archive)"; dn = "$($m.Fact.Dn)"; why = "$($m.Fact.Why)"; alias = @($m.Fact.Alias | Where-Object { $_ }) }) }
+    }
+}
+
+function ConvertTo-SearchText {
+    <#
+    .SYNOPSIS
+        The results of a search as lines. In the thread of the window, also for 5000 mailboxes:
+        no call of a function for each of them.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Progress)
+    $lines = New-Object System.Collections.ArrayList $Progress.Count
+    $plain = New-Object regex '^[ !#-\[\]-~]*$'
+    foreach ($r in $Progress.Values) {
+        $text = foreach ($v in $r.Address, $r.State, $r.Kind, $r.Reason, $r.NextKind, $r.NextReason) { if ($plain.IsMatch("$v")) { "`"$v`"" } else { ConvertTo-Json -InputObject "$v" -Compress } }
+        $null = $lines.Add("{`"t`":`"mailbox`",`"address`":$($text[0]),`"state`":$($text[1]),`"kind`":$($text[2]),`"reason`":$($text[3]),`"nextKind`":$($text[4]),`"nextReason`":$($text[5]),`"late`":$([int]$r.Late)}")
+        foreach ($i in $r.Found) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
+        foreach ($i in $r.NotExact) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
+    }
+    , [string[]]$lines.ToArray()
+}
+
+function Get-IncidentStory {
+    <#
+    .SYNOPSIS
+        What the journal of an incident tells: Search (the last one with its outcome), Plan (the
+        last one, when no search came after it), Ended, and Damage. Reads the journal only.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $journal = Read-IncidentJournal -Path $Path
+    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Expired = ''; Ended = $false; Changed = $null; Operator = '' }
+    $results = @{}
+    foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
+    $last = $null
+    foreach ($e in $journal.Entries) {
+        $story.Changed = $e.Time
+        switch -CaseSensitive ("$($e.type) $($e.action)".Trim()) {
+            'INCIDENT' { $story.Operator = "$($e.operator)" }
+            'INTENT Search' {
+                $outcome = $results["$($e.n)"]
+                # A search that never began has changed nothing
+                if ($outcome -and -not $outcome.file) { break }
+                $story.Search = [PSCustomObject]@{ Intent = $e; Outcome = $outcome; Before = $(if ($e.again -eq $true) { $last } else { $null }) }
+                if ($outcome) { $last = $outcome }
+                $story.Plan = $null; $story.Expired = ''; $story.Ended = $false
+            }
+            'PLAN' { $story.Plan = $e; $story.Expired = '' ; $story.Ended = $false }
+            'EXPIRED' { if ($story.Plan -and $e.plan -eq $story.Plan.plan) { $story.Expired = "$($e.reason)" } }
+            'ENDED' { $story.Ended = $true }
+        }
+    }
+    $story
+}
+
+function Get-StoryView {
+    <#
+    .SYNOPSIS
+        State, Text and Level of an incident as the journal has it, with the texts of
+        docs/design.md, section 3; Why, and Open: whether there is something left to do.
+    .PARAMETER Check
+        Look at the file of the plan too.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
+    $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
+    if ($Story.Plan) {
+        $p = $Story.Plan
+        $why = $Story.Expired
+        if (-not $why -and $Check) { $why = Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($p.file)" -Leaf)) -Sha256 $p.sha256 }
+        if (-not $why) { $why = Get-PlanReason -Fact $p -Now $Now -Uptime $Uptime -Computer ([Environment]::MachineName) -Operator (Get-OperatorName) }
+        if (-not $why -and $Story.Damage) { $why = $Story.Damage }
+        $state = Get-PlanState -Fact $p -Reason $why
+        $view.State = $state.State; $view.Text = $state.Text; $view.Level = $state.Level
+    } elseif ($Story.Search) {
+        $s = $Story.Search
+        $o = if ($s.Outcome) { $s.Outcome } else { $s.Before }
+        $count = @{ Checked = 0; Messages = 0; With = 0; Similar = 0; SimilarWith = 0; Cut = 0; Recoverable = 0 }
+        if ($o) { foreach ($name in @($count.Keys)) { $count[$name] = [int]$o.counts.$name } }
+        $state = Get-SearchState -Phase Ended -Total ([int]$s.Intent.total) -Count $count -Interrupted:(-not $s.Outcome -or $s.Outcome.interrupted -eq $true) -Doubt:([bool]"$($s.Intent.doubt)") -Unproven:([bool]("$($s.Intent.condition.messageId)" -and $count.Cut))
+        foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
+        if (-not $view.Why) { $view.Why = if ($s.Outcome) { "$($s.Outcome.reason)" } else { 'the program ended while it searched' } }
+        if ($state.State -in 'Nothing found', 'Nothing found, similar only') { $view.Open = [bool]$Story.Damage }
+    }
+    # An incident without a search is one that never began
+    elseif (-not $Story.Damage) { $view.State = 'Draft'; $view.Text = 'Not searched yet'; $view.Level = ''; $view.Open = $false }
+    if ($Story.Damage) { $view.Level = 'Warning' } elseif ($Story.Ended) { $view.Open = $false }
+    $view
+}
+
+function Read-IncidentList {
+    # Rows of the incidents that are not finished, the newest first, and Errors
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
+    $rows = @(); $errors = @()
+    if ([System.IO.Directory]::Exists($Root)) {
+        try {
+            $folders = @([System.IO.Directory]::GetDirectories($Root, 'INC-*') | Sort-Object -Descending)
+            $wide = Get-FolderWarning -Path $Root
+            if ($wide) { $errors += $wide }
+        } catch { $folders = @(); $errors += "The folder of the incidents cannot be read: $(Get-PlainError $_)" }
+        foreach ($path in $folders) {
+            $number = Split-Path $path -Leaf
+            try {
+                $story = Get-IncidentStory -Path $path
+                $view = Get-StoryView -Story $story -Check
+                if (-not $view.Open) { continue }
+                $busy = ''
+                try { (Lock-Incident -Path $path -Tries 1).Dispose() } catch { $busy = Get-PlainError $_ }
+                $what = $story.Search.Intent
+                $rows += [PSCustomObject]@{
+                    RowKey = $number; Incident = $number; State = $view.Text; Why = $(if ($busy) { $busy } else { $view.Why }); Condition = "$($what.text)"; Server = "$($what.server)"
+                    Changed = (Format-LocalTime $story.Changed); Operator = $story.Operator; RowLevel = $view.Level
+                }
+                if ($story.Damage) { $errors += "${number}: $($story.Damage). It can be looked at, but nothing is added to it" }
+            } catch { $errors += "${number}: $(Get-PlainError $_)" }
+        }
+    }
+    [PSCustomObject]@{ Rows = $rows; Errors = $errors }
+}
+
+function Read-Incident {
+    <#
+    .SYNOPSIS
+        Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
+        Progress, Condition and Plan (Read-DeletionPlan) or PlanError. Asks no server.
+        Throws when the search cannot be shown.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $story = Get-IncidentStory -Path $Path
+    if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Condition = $null; Plan = $null; PlanError = '' }
+    $intent = $story.Search.Intent
+    $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
+    $r.Condition = ConvertFrom-ConditionFact $intent.condition
+    $scope = Read-IncidentFile -Path (& $file $intent.scope) -Kind 'scope' -Sha256 $intent.scopeSha256
+    $r.Mailbox = @(foreach ($m in $scope.Rows) {
+        $address = "$($m.address)"
+        $r.Map[$address] = $address
+        foreach ($a in $m.alias) { $r.Map["$a"] = $address }
+        [PSCustomObject]@{ Address = $address; HasArchive = [bool]$m.hasArchive; Json = $null; Fact = [PSCustomObject]@{ Guid = "$($m.guid)"; Type = "$($m.type)"; Hold = "$($m.hold)"; HoldKind = "$($m.holdKind)"; Archive = "$($m.archive)"; Dn = "$($m.dn)"; Why = "$($m.why)"; Alias = @($m.alias) } }
+    })
+    if ($r.Mailbox.Count -ne $intent.total) { throw "$($story.Number): the list of the mailboxes is not complete" }
+    $r.Progress = New-SearchProgress -Mailbox $r.Mailbox
+    $done = if ($story.Search.Outcome) { $story.Search.Outcome } else { $story.Search.Before }
+    if ($done) {
+        $found = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+        $n = 0
+        foreach ($row in (Read-IncidentFile -Path (& $file $done.file) -Kind 'search' -Sha256 $done.sha256).Rows) {
+            if ($row.t -ceq 'mailbox') {
+                $one = $r.Progress["$($row.address)"]
+                if (-not $one) { throw "$($story.Number): the result has a mailbox that was not searched" }
+                $n++
+                $one.State = $(if ($row.state -ceq 'Checked') { 'Checked' } else { 'NotChecked' }); $one.Kind = "$($row.kind)"; $one.Reason = "$($row.reason)"
+                $one.NextKind = "$($row.nextKind)"; $one.NextReason = "$($row.nextReason)"; $one.Late = [int]$row.late
+            } else {
+                $i = ConvertFrom-ItemText -Row $row
+                if (-not $found.ContainsKey($i.Mailbox)) { $found[$i.Mailbox] = @{ Found = @(); NotExact = @() } }
+                $found[$i.Mailbox][$(if ($i.Exact) { 'Found' } else { 'NotExact' })] += $i
+            }
+        }
+        if ($n -ne $r.Mailbox.Count) { throw "$($story.Number): the result has $n of $($r.Mailbox.Count) mailboxes" }
+        foreach ($address in $found.Keys) {
+            $one = $r.Progress[$address]
+            $one.Found = $found[$address].Found; $one.NotExact = $found[$address].NotExact
+            Add-ItemText -Result $one
+            Set-ResultRow -Result $one -Condition $r.Condition
+        }
+    }
+    if ($story.Plan) {
+        try { $r.Plan = Read-DeletionPlan -Path (& $file $story.Plan.file) -Sha256 $story.Plan.sha256 } catch { $r.PlanError = "$_" }
+    }
+    $r
+}

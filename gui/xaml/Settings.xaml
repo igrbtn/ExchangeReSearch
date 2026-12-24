@@ -60,7 +60,7 @@
                   <TextBlock Text="Plan is valid for, minutes:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <TextBox x:Name="TxtPlanValid" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Plan is valid for, minutes"/>
                 </DockPanel>
-                <TextBlock Text="1 to 240. Saved, but not used yet: this version makes no plan." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="1 to 240. Counts for the next plan, one that is made keeps its time." Style="{DynamicResource LaterText}"/>
                 <DockPanel>
                   <TextBlock Text="Always leave out these mailboxes:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <StackPanel DockPanel.Dock="Right">

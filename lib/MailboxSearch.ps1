@@ -77,21 +77,29 @@ function New-SearchCondition {
     @{ MessageId = $id; Sender = $who; Subject = $what; From = $from; Before = $before; HasAttachment = $(if ($null -ne $HasAttachment) { [bool]$HasAttachment }); MeetingKey = $keys }
 }
 
-function Test-MessageId {
-    # Whether this header is exactly the id. The server looks for a part of the text: a@x.test
-    # is also in <data@x.test> and in <urn:a@x.test>, which are other messages
+function Test-FullMessageId {
+    # Whether this header, which is known to its end, is exactly the id. The server looks for a
+    # part of the text: a@x.test is also in <data@x.test> and in <urn:a@x.test>, which are other messages
     [CmdletBinding()]
     param([string]$Text, [Parameter(Mandatory)][string]$Id)
-    $bare = $Text.Trim('<', '>', ' ', "`t")
     # Character by character: -eq leaves out some of them, such as U+00AD, U+200D and U+0000
     $same = [System.StringComparison]::OrdinalIgnoreCase
-    if ([string]::Equals($bare, $Id, $same)) { return $true }
+    if ([string]::Equals($Text.Trim('<', '>', ' ', "`t"), $Id, $same)) { return $true }
     # Which of several is the id of the message nobody can say: the header is a damaged or a made up one
     $one = [regex]::Matches($Text, '<[^<>]*>').Count -le 1 -and [regex]::Matches($Text, '<[^<>]+').Count -le 1
     if ($one) { foreach ($m in [regex]::Matches($Text, '<([^<>]*)>')) { if ([string]::Equals($m.Groups[1].Value.Trim(), $Id, $same)) { return $true } } }
+    $false
+}
+
+function Test-MessageId {
+    # The same for a header as FindItem gives it, which may be only its beginning
+    [CmdletBinding()]
+    param([string]$Text, [Parameter(Mandatory)][string]$Id)
+    if (Test-FullMessageId -Text $Text -Id $Id) { return $true }
     # All that can be seen of a cut header has to be the start of the id. That proves nothing about
     # the rest: Test-MessageIdCut marks the item
-    (Test-MessageIdCut -Text $Text) -and $Id.Length -gt $bare.Length -and $Id.StartsWith($bare, $same)
+    $bare = $Text.Trim('<', '>', ' ', "`t")
+    (Test-MessageIdCut -Text $Text) -and $Id.Length -gt $bare.Length -and $Id.StartsWith($bare, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Test-MessageIdCut {
@@ -262,6 +270,44 @@ function Read-EwsList {
     }
     foreach ($r in $reads) { while (-not $r.Done -and -not $r.Error) { Read-EwsPage -Connection $Connection -Ask $Ask -Read @($r) } }
     $reads
+}
+
+function Read-EwsMessageId {
+    <#
+    .SYNOPSIS
+        The whole header Message-ID of these messages, by ItemId: Text and Error. Nothing else of
+        a message is read, and reading it changes nothing. Never throws for what a server does.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string[]]$ItemId)
+    $all = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+    for ($i = 0; $i -lt $ItemId.Count; $i += $script:EwsParents) {
+        $some = @($ItemId[$i..([math]::Min($i + $script:EwsParents, $ItemId.Count) - 1)])
+        try {
+            $request = New-EwsRequest -Name 'GetItem' -Mailbox $Mailbox
+            $shape = Add-EwsNode $request.Operation 'm:ItemShape'
+            $null = Add-EwsNode $shape 't:BaseShape' -Text 'IdOnly'
+            $null = Add-EwsNode (Add-EwsNode $shape 't:AdditionalProperties') 't:FieldURI' @{ FieldURI = $script:EwsHeaderField }
+            $ids = Add-EwsNode $request.Operation 'm:ItemIds'
+            foreach ($id in $some) { $null = Add-EwsNode $ids 't:ItemId' @{ Id = $id } }
+            $doc = Invoke-EwsRequest -Connection $Connection -Request $request -Mailbox $Mailbox
+            $answers = @(Get-EwsNode $doc '//m:ResponseMessages/*')
+            if ($answers.Count -ne $some.Count) { throw (New-EwsFailure -Kind Partial -Text "The server answered for $($answers.Count) of $($some.Count) messages") }
+            for ($n = 0; $n -lt $some.Count; $n++) {
+                $code = Get-EwsText $answers[$n] './m:ResponseCode'
+                $node = @(Get-EwsNode $answers[$n] './m:Items/*/t:ItemId')
+                $text = Get-EwsText $answers[$n] './m:Items/*/t:InternetMessageId'
+                $why = if ($code -cne 'NoError') { "${code}: $(Get-EwsText $answers[$n] './m:MessageText')" }
+                elseif ($node.Count -ne 1 -or $node[0].GetAttribute('Id') -cne $some[$n]) { 'the server answered with another message' }
+                elseif (-not $text) { 'the server gave no MessageId' } else { '' }
+                $all[$some[$n]] = [PSCustomObject]@{ Text = $text; Error = $why }
+            }
+        } catch {
+            $why = (Get-EwsFailure $_).Text
+            foreach ($id in $some) { $all[$id] = [PSCustomObject]@{ Text = ''; Error = $why } }
+        }
+    }
+    Write-Output -InputObject $all -NoEnumerate
 }
 
 # --- One mailbox -------------------------------------------------------------
@@ -513,7 +559,7 @@ function New-SearchControl {
         Keys that are looked for already.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress, [string[]]$MeetingKey = @())
+    param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress, [string[]]$MeetingKey = @())
     $control = [hashtable]::Synchronized(@{
         Rows = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Queue = (New-Object System.Collections.Queue); First = (New-Object System.Collections.Queue)
         # Condition is what is asked now, Asked what the operator has asked for
@@ -658,6 +704,8 @@ function Step-MailboxSearch {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Progress)
     while ($m = Get-NextMailbox -Control $Control) {
         $r = Search-EwsMailbox -Connection $Connection -Address $m.Address -HasArchive $m.HasArchive -Condition $Control.Condition
+        # Before the lock: the window waits for that one
+        Add-ItemText -Result $r
         Save-MailboxResult -Control $Control -Progress $Progress -Key $m.Address -Result $r
     }
 }

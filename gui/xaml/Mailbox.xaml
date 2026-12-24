@@ -58,6 +58,7 @@
         <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="LblState" Text="Not searched yet" AutomationProperties.LiveSetting="Polite" Style="{DynamicResource StateTitle}"/>
           <TextBlock x:Name="LblDetail" TextWrapping="Wrap" Visibility="Collapsed"/>
+          <TextBlock x:Name="LblForwarded" TextWrapping="Wrap" Visibility="Collapsed"/>
         </StackPanel>
       </DockPanel>
     </Border>
