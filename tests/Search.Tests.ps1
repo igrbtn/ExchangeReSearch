@@ -420,6 +420,40 @@ Describe 'Delivered to' {
         $script:Tab.BtnAskAgain.Visibility | Should -Be 'Collapsed'
     }
 
+    It 'what a server has told stays until it answers again: <How>' -TestCases @(@{ How = 'BtnAskAgain' }, @{ How = 'BtnContinue' }) {
+        & $script:Ready 1
+        & $script:Go
+        if ($How -eq 'BtnAskAgain') { & $script:Has 'm1@x.test' }
+        & $script:Track 'EX1' 'm1@x.test'; & $script:Track 'EX2' @() 'no answer'
+        & $script:Bring 'Tracking' $null
+        if ($How -eq 'BtnAskAgain') { & $script:Bring 'Search' $null } else { & $script:Click 'BtnStop' }
+        & $script:Click $How
+        & $script:JobCount 'Tracking' | Should -Be 2
+        $script:Tab.GridDelivered.Items.Count | Should -Be 1
+        $c = $script:App.Incident.Tracking.Control
+        function Get-MessageTrackingLog { throw 'still no answer' }
+        Step-TrackingRead -Control $c -Ask $script:App.Incident.Tracking.Ask
+        & $script:Bring 'Tracking' $null
+        "$($script:Tab.GridDelivered.Items.Count) $($script:Tab.LblDeliveredInfo.Text)" | Should -BeLike '1 *INCOMPLETE: no answer from EX1, EX2'
+        if ($How -eq 'BtnContinue') { & $script:Click 'BtnStop' }
+        & $script:Go
+        $script:App.Incident.Tracking.Rows.Count | Should -Be 0 -Because 'another search knows nothing of these'
+    }
+
+    It 'a server that is not in the list any more is named, its deliveries stay' {
+        & $script:Ready 1
+        & $script:Go
+        & $script:Has 'm1@x.test'
+        & $script:Track 'EX1' @() 'no answer'; & $script:Track 'EX2' 'm1@x.test'
+        & $script:Bring 'Tracking' $null
+        & $script:Bring 'Search' $null
+        $script:AppState.Servers = @('EX1')
+        & $script:Click 'BtnAskAgain'
+        & $script:Track 'EX1' @()
+        & $script:Bring 'Tracking' $null
+        "$($script:Tab.GridDelivered.Items.Count) $($script:Tab.LblDeliveredInfo.Text)" | Should -BeLike '1 *INCOMPLETE: EX2 not asked to the end'
+    }
+
     It 'Ask again without an entry in the log, or without a connection, does nothing: <How>' -TestCases @(@{ How = 'log' }, @{ How = 'connection' }) {
         & $script:Ready 1
         & $script:Go

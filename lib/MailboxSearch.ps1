@@ -284,7 +284,7 @@ function New-MailboxResult {
     # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = $false }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0 }
 }
 
 function ConvertFrom-EwsItem {
@@ -518,7 +518,7 @@ function New-SearchControl {
         Rows = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Queue = (New-Object System.Collections.Queue); First = (New-Object System.Collections.Queue)
         # Condition is what is asked now, Asked what the operator has asked for
         Condition = $null; Asked = $null; Hits = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Failed = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase))
-        Known = @($MeetingKey | Where-Object { $_ }); Again = $false
+        Known = @($MeetingKey | Where-Object { $_ }); Again = $false; Told = $false
         # Could not be read before: tracking does not put them first again
         Late = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase))
         Silent = 0; Lost = ''; Stop = $false; Changes = 0
@@ -568,13 +568,15 @@ function Stop-SearchControl {
         No thread writes a result any more after this, so the numbers are the last ones.
     .PARAMETER Progress
         Of a search that has ended, in whatever way: a mailbox that was not read for the calendar
-        entry of an invitation that was found is not checked. Can be called again.
+        entry of an invitation that was found is not checked. Only the first call counts: when the
+        job comes to its own, Continue may work on the same mailboxes already.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control, [hashtable]$Progress)
     Invoke-SearchLocked $Control {
         $Control.Stop = $true
-        if (-not $Progress) { return }
+        if (-not $Progress -or $Control.Told) { return }
+        $Control.Told = $true
         $open = @(Get-InvitationKey -Result @($Progress.Values) | Where-Object { $Control.Known -cnotcontains $_ })
         if ($open.Count -eq 0) { return }
         $null = Reset-CalendarCheck -Control $Control -Progress $Progress -Key $open
@@ -635,6 +637,7 @@ function Save-MailboxResult {
             }
             if ($Result.State -eq 'Checked' -and -not $Result.Kind) { $Result.Kind = "$($old.NextKind)"; $Result.Reason = "$($old.NextReason)" }
         }
+        $Result.Late = $old.Late
         Set-ResultRow -Result $Result -Condition $(if ($Control.Asked) { $Control.Asked } else { @{} })
         Add-SearchCount -Control $Control -Result $old -Sign -1
         Add-SearchCount -Control $Control -Result $Result -Sign 1
@@ -661,7 +664,8 @@ function Get-InvitationKey {
     # Keys of the invitations among the found messages of these results
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Result)
-    @(foreach ($r in $Result) { foreach ($i in $r.Found) { if ($i.ItemClass -like 'IPM.Schedule.Meeting*' -and $i.MeetingKey) { $i.MeetingKey } } }) | Select-Object -Unique
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($r in $Result) { foreach ($i in $r.Found) { if ($i.ItemClass -like 'IPM.Schedule.Meeting*' -and $i.MeetingKey -and $seen.Add("$($i.MeetingKey)")) { "$($i.MeetingKey)" } } }
 }
 
 function Search-EwsMailboxList {
@@ -728,11 +732,17 @@ function Reset-CalendarCheck {
     foreach ($address in @($Progress.Keys)) {
         $r = $Progress[$address]
         if ($r.State -ne 'Checked') { continue }
-        $has = $false
-        foreach ($i in $r.Found) { if ($i.MeetingKey) { $has = $true; break } }
-        if ($has) {
-            $own = @(Get-InvitationKey -Result @($r))
-            if (@($Key | Where-Object { $own -cnotcontains $_ }).Count -eq 0) { continue }
+        $own = $null
+        foreach ($i in $r.Found) {
+            if ($i.MeetingKey -and $i.ItemClass -like 'IPM.Schedule.Meeting*') {
+                if (-not $own) { $own = New-Object 'System.Collections.Generic.HashSet[string]' }
+                $null = $own.Add("$($i.MeetingKey)")
+            }
+        }
+        if ($own) {
+            $open = $false
+            foreach ($k in $Key) { if (-not $own.Contains($k)) { $open = $true; break } }
+            if (-not $open) { continue }
         }
         $r.NextKind = $r.Kind
         $r.NextReason = $r.Reason
@@ -751,21 +761,23 @@ function Reset-UncheckedMailbox {
     <#
     .SYNOPSIS
         Continue and Retry unchecked: put the mailboxes that are not checked back to waiting, with
-        what was found in them. Returns their rows: first those that were not tried, or the same
-        three without an answer would end the search each time.
+        what was found in them. Returns their rows by how often they were tried without success,
+        those never tried first: or the same few without an answer would end the search each time.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress)
-    $late = New-Object System.Collections.ArrayList
+    $late = @{}
     foreach ($m in $Mailbox) {
         $old = $Progress["$($m.Address)"]
         if ($old.State -eq 'Checked') { continue }
-        $old.Late = $old.Kind -ne 'Waiting'
+        if ($old.Kind -ne 'Waiting') { $old.Late++ }
         $old.Kind = 'Waiting'
         $old.Reason = 'not read yet'
-        if ($old.Late) { $null = $late.Add($m) } else { $m }
+        if (-not $old.Late) { $m; continue }
+        if (-not $late.ContainsKey($old.Late)) { $late[$old.Late] = New-Object System.Collections.ArrayList }
+        $null = $late[$old.Late].Add($m)
     }
-    $late
+    foreach ($times in @($late.Keys | Sort-Object)) { $late[$times] }
 }
 
 function Search-OneMailbox {

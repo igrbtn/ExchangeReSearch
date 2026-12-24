@@ -177,11 +177,13 @@ function Start-Incident {
 }
 
 function Start-IncidentTracking {
-    # Ask every server at the same time as the search. What goes wrong here does not stop it
+    # Ask every server at the same time as the search. What goes wrong here does not stop it.
+    # Again: for the same message, what is known of its deliveries stays
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Condition, [string]$Target)
+    param([Parameter(Mandatory)][hashtable]$Condition, [string]$Target, [switch]$Again)
     # Each of its threads has a session, and an account has 18
     Stop-IncidentTracking -Reason 'asked again'
+    $former = if ($Again) { $script:App.Incident.Tracking.Control }
     $t = $script:App.Incident.Tracking = New-IncidentTracking
     $t.Target = $Target
     $t.Ask = Get-TrackingAsk -Condition $Condition
@@ -189,7 +191,8 @@ function Start-IncidentTracking {
     $t.ServersError = "$($script:AppState.ServersError)"
     $servers = @($script:AppState.Servers)
     if ($servers.Count -eq 0) { $servers = @($script:AppState.Server) }
-    $t.Control = New-TrackingControl -Server $servers
+    $t.Control = New-TrackingControl -Server $servers -Former $former
+    if ($former) { $t.Rows = @(Merge-TrackingRow -Control $t.Control) }
     if ($t.Ask.Why) { $t.Phase = 'Ended'; Set-ShellProblem -Tab 'Incident' -Table 'Delivered to' -State @{ Problems = @() }; return }
     $t.Phase = 'Running'
     try {
@@ -242,7 +245,7 @@ function Restart-IncidentTracking {
     if (-not $script:AppState.Connected) { Show-SearchHint -Tab 'Incident' -Text 'Connect to a server first'; return }
     try { Write-ShellLog -Action 'Message tracking' -Target $s.Target -Result STARTED -Details "$(Format-SearchCondition $s.Condition); all servers again" }
     catch { Show-SearchHint -Tab 'Incident' -Text "Not asked. $_"; return }
-    Start-IncidentTracking -Condition $s.Condition -Target $s.Target
+    Start-IncidentTracking -Condition $s.Condition -Target $s.Target -Again
     Show-IncidentDelivery
 }
 
@@ -281,7 +284,7 @@ function Resume-Incident {
     if (-not (Resume-TabSearch -Tab 'Incident')) { return }
     $t = $script:App.Incident.Tracking
     # What still runs goes on for the same message
-    if ($t.Phase -ne 'Running' -and -not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @(Get-TrackingServer -Control $t.Control | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition }
+    if ($t.Phase -ne 'Running' -and -not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @(Get-TrackingServer -Control $t.Control | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition -Again }
     Set-IncidentFirst
     Show-IncidentTables
 }

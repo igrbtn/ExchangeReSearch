@@ -43,14 +43,23 @@ function Get-TrackingAsk {
 }
 
 function New-TrackingControl {
-    # Shared by the threads and the window. By server: State (Waiting, Read or Failed), Error, Limit, Rows
+    # Shared by the threads and the window. By server: State (Waiting, Read or Failed), Error, Limit, Rows.
+    # Former is the control of an earlier try for the same message: what a server has told stays
+    # until it answers again
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string[]]$Server)
+    param([Parameter(Mandatory)][string[]]$Server, [hashtable]$Former)
     $control = [hashtable]::Synchronized(@{ Queue = (New-Object System.Collections.Queue); Servers = [ordered]@{}; Done = 0; Stop = $false; Lost = ''; Asked = $null })
     foreach ($s in $Server) {
         if ($control.Servers.Contains($s)) { continue }
         $control.Servers[$s] = [PSCustomObject]@{ Server = $s; State = 'Waiting'; Error = 'The server was not asked to the end'; Limit = $false; Rows = @() }
         $control.Queue.Enqueue($s)
+    }
+    if ($Former) {
+        foreach ($f in Get-TrackingServer -Control $Former) {
+            if (@($f.Rows).Count -eq 0) { continue }
+            if ($control.Servers.Contains($f.Server)) { $control.Servers[$f.Server].Rows = $f.Rows }
+            else { $control.Servers[$f.Server] = [PSCustomObject]@{ Server = $f.Server; State = 'Waiting'; Error = 'The server is not in the list of servers now and was not asked again'; Limit = $false; Rows = $f.Rows } }
+        }
     }
     $control
 }
@@ -103,6 +112,7 @@ function Step-TrackingRead {
         } catch {
             $r.State = 'Failed'
             $r.Error = "$_"
+            $r.Rows = Invoke-SearchLocked $Control { @($Control.Servers[$server].Rows) }
             # Tells the window, as a job that has a session of its own does
             if ($global:ExchangeReSearchLink -and $global:ExchangeReSearchLink.Lost) { $Control.Lost = "$($global:ExchangeReSearchLink.Lost)"; $Control.Asked = $global:ExchangeReSearchLink.Asked }
         }

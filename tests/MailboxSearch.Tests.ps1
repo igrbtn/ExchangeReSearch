@@ -558,6 +558,67 @@ Describe 'Many mailboxes' {
         $told -join ',' | Should -Be '0the server did not answer for three mailboxes in a row,9the server did not answer for three mailboxes in a row'
     }
 
+    It 'Continue comes to every mailbox: <Name>' -TestCases @(
+        @{ Name = 'six silent ones side by side'; Dead = 3..8; Back = @(); Tries = 3; Want = '44' }
+        @{ Name = 'three that stay silent do not hide three that answer later'; Dead = 3..5; Back = 6..8; Tries = 4; Want = '47' }
+    ) {
+        $many = @(foreach ($i in 1..50) { [PSCustomObject]@{ Address = "b$i@x.test"; HasArchive = $false } })
+        $script:Silent = @($Dead + $Back | ForEach-Object { "b$_@x.test" })
+        Mock Search-EwsMailbox { $r = New-MailboxResult -Address $Address; if ($Address -in $script:Silent) { $r.Kind = 'TimedOut' } else { $r.State = 'Checked'; $r.Kind = '' }; $r }
+        $p = New-SearchProgress -Mailbox $many
+        foreach ($try in 1..$Tries) {
+            if ($try -eq $Tries) { $script:Silent = @($Dead | ForEach-Object { "b$_@x.test" }) }
+            $rest = if ($try -eq 1) { $many } else { @(Reset-UncheckedMailbox -Mailbox $many -Progress $p) }
+            $c = New-SearchControl -Mailbox $rest -Progress $p
+            Search-EwsMailboxList -Connection $script:Connection -Mailbox $many -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        }
+        "$($c.Checked)" | Should -Be $Want
+    }
+
+    It 'a job that ends after Continue has begun changes nothing any more' {
+        $p = New-SearchProgress -Mailbox $script:List
+        $old = New-SearchControl -Mailbox $script:List -Progress $p
+        Stop-SearchControl -Control $old
+        Stop-SearchControl -Control $old -Progress $p
+        $new = New-SearchControl -Mailbox (Reset-UncheckedMailbox -Mailbox $script:List -Progress $p) -Progress $p
+        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = 'Checked'
+        $r.Found = @([PSCustomObject]@{ ItemId = 'inv'; ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = 'SK=='; Exact = $true })
+        Save-MailboxResult -Control $new -Progress $p -Key 'm1@x.test' -Result $r
+        $r = New-MailboxResult -Address 'm2@x.test'; $r.State = 'Checked'
+        Save-MailboxResult -Control $new -Progress $p -Key 'm2@x.test' -Result $r
+        Stop-SearchControl -Control $old -Progress $p
+        "$($new.Checked) $((Get-SearchSummary -Progress $p).Checked)" | Should -Be '2 2'
+    }
+
+    It 'after the calendars were read the rows still tell how well a message fits what was asked for' {
+        Mock Search-EwsMailbox {
+            $r = New-MailboxResult -Address $Address; $r.State = 'Checked'; $r.Kind = $r.Reason = ''
+            if (-not $Condition.MeetingKey) {
+                $n = $Address.Substring(1, 1)
+                $item = @{ Mailbox = $Address; ItemId = "i$n"; FolderId = 'F1'; FolderPath = 'Inbox'; Type = 'Message'; Exact = $true; Cut = $n -eq '2'; InArchive = $false; InRecoverable = $false; Received = $null; SenderName = ''; SenderAddress = 's@x.test'; Subject = 's'; Size = 1; HasAttachment = $false; MessageId = '<a@x.test>'; ItemClass = 'IPM.Note'; MeetingKey = '' }
+                if ($n -eq '6') { $item.ItemClass = 'IPM.Schedule.Meeting.Request'; $item.MeetingKey = 'SK==' }
+                $r.Found = @([PSCustomObject]$item)
+            }
+            $r
+        }
+        $p = New-SearchProgress -Mailbox $script:List
+        $c = New-SearchControl -Mailbox $script:List -Progress $p
+        Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -MessageId 'a@x.test') -Progress $p -Control $c
+        $c.Again | Should -BeTrue
+        "$($p['m1@x.test'].Rows[0].State)|$($p['m2@x.test'].Rows[0].State)" | Should -BeLike 'exact|not proven*'
+    }
+
+    It 'many invitations in many mailboxes: Stop does not hold the window' {
+        $many = @(foreach ($i in 1..1000) { [PSCustomObject]@{ Address = "b$i@x.test"; HasArchive = $false } })
+        $p = New-SearchProgress -Mailbox $many
+        foreach ($i in 1..1000) { $r = $p["b$i@x.test"]; $r.State = 'Checked'; $r.Kind = ''; $r.Found = @([PSCustomObject]@{ ItemId = "i$i"; ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = "K$i"; Exact = $true }) }
+        $c = New-SearchControl -Mailbox $many -Progress $p
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Stop-SearchControl -Control $c -Progress $p
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 1
+        "$($c.Checked) $($c.Known.Count)" | Should -Be '0 1000'
+    }
+
     It 'one thread at a time' {
         $c = New-SearchControl -Mailbox $script:List -Progress (New-SearchProgress -Mailbox $script:List)
         $other = { $ps = [powershell]::Create(); try { $ps.AddScript('param($c) $in = [System.Threading.Monitor]::TryEnter($c.SyncRoot); if ($in) { [System.Threading.Monitor]::Exit($c.SyncRoot) }; $in').AddArgument($c).Invoke()[0] } finally { $ps.Dispose() } }
