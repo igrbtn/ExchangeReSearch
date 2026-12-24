@@ -237,6 +237,16 @@ Describe 'The certificate' {
         [System.Net.ServicePointManager]::FindServicePoint([uri]$script:Address).CurrentConnections | Should -Be 0
     }
 
+    It 'each request has a group of connections of its own' {
+        $names = [System.Collections.Generic.HashSet[string]]::new()
+        foreach ($i in 1..50) { $null = $names.Add((New-EwsGroupName)) }
+        $names.Count | Should -Be 50
+        Mock New-EwsGroupName { 'x' }
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        foreach ($i in 1..2) { & $script:Say @{ Body = $script:FolderOk }; $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) }
+        Should -Invoke New-EwsGroupName -Times 2 -Exactly
+    }
+
     # Guards the result. That each request has a connection of its own is enough for it
     It 'a connection that the trust has opened does not serve a request without it' {
         & $script:Say @{ Body = $script:FolderOk }, @{ Body = $script:FolderOk }

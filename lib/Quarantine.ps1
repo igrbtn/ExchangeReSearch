@@ -24,6 +24,8 @@ $script:CopyFolders = 100
 $script:CopyAgainSec = 300
 # Copies that differ are left in the quarantine. More of them prove nothing more
 $script:CopyMostBad = 2
+# A copy that cannot be read says nothing of the next one, this many in a row do
+$script:CopyMostMute = 3
 # Limits below that are rare: the usual one of Exchange for a message, and half of a request without a reason
 $script:CopyUsualSize = 10MB
 # docs/decisions.md, D18: the one line Exchange adds to the copy of an invitation, of a cancelled
@@ -596,6 +598,8 @@ function Save-CopyOutcome {
     # The outcome of an entry INTENT: on the disk first, then for the window
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][int]$Entry, [Parameter(Mandatory)][string]$Action, [Parameter(Mandatory)]$Outcome)
+    # Only a proven copy that is there has a proof, whatever it was made of
+    if ($Outcome.outcome -cne 'OK') { $Outcome.proof = '' }
     try { $null = Add-IncidentEntry -Incident $Run.Incident -Type RESULT -With @{ of = $Entry; action = $Action; plan = $Run.Plan; run = $Run.Number; batch = $Run.Batch; items = @($Outcome) } }
     catch {
         if ($Action -ceq 'Copy') {
@@ -680,12 +684,30 @@ function Find-ProvenCopy {
     $r
 }
 
+function Test-QuarantineSilent {
+    <#
+    .SYNOPSIS
+        After a request to the quarantine without an answer: is it the whole mailbox, or only that
+        one message? Asks for the folder of the plan. Returns why it is silent, or nothing.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Run)
+    $quick = $Run.Connection.Clone()
+    $quick.TimeoutSec = [math]::Min($quick.TimeoutSec, 30)
+    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Run.Quarantine
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderShape') 't:BaseShape' -Text 'IdOnly'
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:FolderId' @{ Id = $Run.FolderId }
+    try { $null = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $quick -Request $request -Mailbox $Run.Quarantine) }
+    catch { $f = Get-EwsFailure $_; if ($f.Kind -in $script:SilentKinds) { $f.Text } }
+}
+
 function Resolve-UnknownCopy {
     <#
     .SYNOPSIS
         Whether a copy without an outcome was made after all: a look into its folder. Reads only.
         Not there means NOT STARTED only at the second look, five minutes after the first: a
-        server may carry out a lost request late. A quarantine that does not answer ends the run.
+        server may carry out a lost request late. A quarantine that does not answer ends the run,
+        one copy that cannot be read does not.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)]$Item, [Parameter(Mandatory)]$Former)
@@ -709,7 +731,7 @@ function Resolve-UnknownCopy {
         $silent = ''
     } catch {
         $f = Get-EwsFailure $_
-        $silent = if ($f.Kind -in $script:SilentKinds) { $f.Text }
+        $silent = if ($f.Kind -in $script:SilentKinds) { Test-QuarantineSilent -Run $Run }
         $new = $Former.PSObject.Copy()
         $new.reason = "the quarantine could not be looked into: $($f.Text)"
     }
@@ -766,8 +788,9 @@ function Copy-PlanItem {
         # Not the mailbox of the message: the quarantine, and that is the same one for all
         $f = Get-EwsFailure $_
         $quiet = $f.Kind -in $script:SilentKinds
+        $all = if ($quiet) { Test-QuarantineSilent -Run $Run }
         & $tell $(if ($quiet) { 'NOT STARTED' } else { 'FAILED' }) $(if ($f.Code) { $f.Code } else { $f.Kind }) "its folder in the quarantine could not be looked into: $($f.Text)"
-        if ($quiet) { $Run.Control.Lost = "the quarantine did not answer: $($f.Text)" }
+        if ($all) { $Run.Control.Lost = "the quarantine did not answer: $all" }
         return
     }
     try { $data = Export-EwsItem -Connection $from -Mailbox $Item.mailbox -ItemId $Item.itemId }
@@ -803,8 +826,15 @@ function Copy-PlanItem {
         $g = Get-EwsFailure $_
         $new.outcome = 'UNKNOWN'; $new.code = $g.Kind; $new.copyId = "$(@($made)[0])"
         $new.reason = "$(if ($f) { "$($f.Text). " })The copy could not be looked at: $($g.Text)"
-        if ($g.Kind -in $script:SilentKinds) { $Run.Control.Lost = "the quarantine did not answer: $($g.Text)" }
+        if ($g.Kind -in $script:SilentKinds) {
+            $Run.Mute++
+            $all = Test-QuarantineSilent -Run $Run
+            if ($all) { $Run.Control.Lost = "the quarantine did not answer: $all" }
+            # Each of them is a new message there that nobody can prove
+            elseif ($Run.Mute -ge $script:CopyMostMute) { $Run.Control.Lost = "$($Run.Mute) copies in a row could not be read back: $($g.Text)" }
+        }
     }
+    if ($new.outcome -ceq 'OK') { $Run.Mute = 0 }
     # The next one would fare the same
     if ($f -and $new.outcome -cne 'OK' -and ($f.Kind -cin 'NotAllowed', 'Refused', 'NoMailbox' -or $f.Code -cmatch 'Quota|MailboxFull|StoreUnavailable')) { $Run.Control.Lost = "the quarantine does not take a copy: $($f.Text)" }
     if ($f -and $f.Kind -in $script:SilentKinds -and $new.outcome -cne 'OK') { $silent = $f.Text }
@@ -836,10 +866,12 @@ function Invoke-PlanCopy {
     if ($items.Count -ne $Control.Total) { throw 'The plan has another number of messages than was confirmed' }
     $Control.Rows = $items
     $run = @{
-        Connection = $to; Incident = $With.Incident; Control = $Control; Quarantine = $With.Quarantine; Plan = $With.Plan; Number = $With.Number; Batch = 0
+        Connection = $to; Incident = $With.Incident; Control = $Control; Quarantine = $With.Quarantine; Plan = $With.Plan; Number = $With.Number; Batch = 0; Mute = 0
         Total = $items.Count; Name = (Get-CopyFolderName -Incident $file.Fact.incident -Plan $With.Plan -Sha256 $With.Sha256); FolderId = ''; Folder = $null
     }
     $open = @($items | Where-Object { $o = $Control.Outcome[[int]$_.no]; if ($Check) { $o.outcome -ceq 'UNKNOWN' } else { $o.outcome -cne 'OK' } })
+    # First what can go on: a copy that cannot be read must not keep the others waiting each time
+    $open = @($open.Where({ $Control.Outcome[[int]$_.no].outcome -cne 'UNKNOWN' })) + @($open.Where({ $Control.Outcome[[int]$_.no].outcome -ceq 'UNKNOWN' }))
     $Control.Now = 'the folders in the quarantine'
     Initialize-CopyFolder -Run $run -Item @(if (-not $Check) { $open })
     $silent = 0; $asked = 0; $skip = ''; $last = ''
@@ -897,7 +929,7 @@ function Get-CopyFound {
     $new.bad = $bad; $new.extra = $extra
     # What was said of others in the folder before is said anew
     $new.reason = "$($new.reason)" -replace '(\A|; )in its folder (is|are) \d+ more messages?, see the exported list\z'
-    if ($gone) { $new.outcome = 'FAILED'; $new.code = 'CopyGone'; $new.reason = 'its copy was proven and is not in its folder any more' }
+    if ($gone) { $new.outcome = 'FAILED'; $new.code = 'CopyGone'; $new.reason = 'its copy was proven and is not in its folder any more, the ItemId is that of the former copy' }
     elseif (-not $ok -and $bad.Count -lt $was.Count) { $new.reason = "$($new.reason); not all of the copies that differ are there any more" }
     if ($extra) { $new.reason = @($new.reason, "in its folder $(if ($extra.Count -eq 1) { 'is 1 more message' } else { "are $($extra.Count) more messages" }), see the exported list" | Where-Object { $_ }) -join '; ' }
     $new
@@ -999,7 +1031,7 @@ function Get-CopyState {
     <#
     .SYNOPSIS
         State of the copies of a plan with the texts of docs/design.md, section 3: State, Text,
-        Level, CanStop, CanCheck, CanContinue with ContinueText. None of them is green: the messages are
+        Level, CanStop, CanCheck with CheckText, CanContinue with ContinueText. None of them is green: the messages are
         still in the mailboxes.
     .PARAMETER Count
         Get-CopyCount.
@@ -1012,11 +1044,11 @@ function Get-CopyState {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Count, [switch]$Running, [switch]$Stopping, [switch]$Checking, [switch]$Ended, $InFolder, [int]$InList, [string]$Damage)
-    $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue' }
+    $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue'; CheckText = 'Check unknown' }
     $c = $Count
     if ($Running) {
         $r.State = 'Copying'; $r.Level = 'Working'; $r.CanStop = -not $Stopping
-        $r.Text = if ($Checking) { "Looking for $(Format-Count $c.unknown message) without a known outcome in the quarantine" } elseif ($Stopping) { "Stopping after the message at hand. Copied and checked $($c.ok) of $($c.total)" } else { "Copied and checked $($c.ok) of $($c.total)" }
+        $r.Text = if ($Checking -and -not $c.unknown) { 'Looking at the copies in the quarantine' } elseif ($Checking) { "Looking for $(Format-Count $c.unknown message) without a known outcome in the quarantine" } elseif ($Stopping) { "Stopping after the message at hand. Copied and checked $($c.ok) of $($c.total)" } else { "Copied and checked $($c.ok) of $($c.total)" }
         return $r
     }
     if ($Damage) {
@@ -1041,6 +1073,7 @@ function Get-CopyState {
         $r.Text = "$(if ($c.ok) { "$(Format-Count $c.ok message) copied and checked, $($c.gone) not at their place any more. $still" } else { "Nothing was copied: $(Format-Count $c.gone message) not at their place any more" })"
     }
     elseif ($null -eq $InFolder -or $InFolder -ne $InList) {
+        $r.CanCheck = $true; $r.CheckText = 'Check copies'
         $r.Text = "$(Format-Count $c.ok message) copied and checked, but the quarantine folder $(if ($null -eq $InFolder) { 'could not be counted' } else { "has $InFolder and the list $InList" }). $still"
     }
     else { $r.Level = 'Working'; $r.Text = "$(Format-Count $c.ok message) copied and checked. $still" }

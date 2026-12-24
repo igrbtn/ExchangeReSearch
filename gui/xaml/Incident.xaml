@@ -67,7 +67,7 @@
           <Button x:Name="BtnPlan" Content="Make plan" Visibility="Collapsed" ToolTip="List exactly the messages that would be deleted. Nothing is copied or deleted" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnCopy" Content="Copy to quarantine..." Visibility="Collapsed" ToolTip="Copy the messages of the plan to the quarantine mailbox. They stay in the mailboxes. First it is checked and asked" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnStopCopy" Content="Stop" Visibility="Collapsed" ToolTip="The copy of the message at hand is finished, no other one is begun" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnCheckUnknown" Content="Check unknown" Visibility="Collapsed" ToolTip="Look into the quarantine for the copies whose outcome is not known. Nothing is copied" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnCheckUnknown" Content="Check unknown" Visibility="Collapsed" ToolTip="Look into the quarantine: which copies are there, and how many. Nothing is copied" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnContinueCopy" Content="Continue" Visibility="Collapsed" ToolTip="Copy the messages without a proven copy. What was copied is not copied again" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
@@ -165,7 +165,7 @@
               <DataGridTextColumn Header="State" Binding="{Binding Outcome}" Width="150" MinWidth="140" ElementStyle="{StaticResource CellState}"/>
               <DataGridTextColumn Header="Bytes" Binding="{Binding Bytes}" Width="90" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="SHA-256" Binding="{Binding Sha256}" Width="1*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="SHA-256 of the copy" Binding="{Binding CopySha256}" Width="1*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="SHA-256 of the copy" Binding="{Binding CopySha256}" Width="1*" MinWidth="142" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.4*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
             </DataGrid.Columns>
           </DataGrid>

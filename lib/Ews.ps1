@@ -183,6 +183,11 @@ function Wait-EwsPause {
     while (($left = ($until - [datetime]::UtcNow).TotalMilliseconds) -gt 0) { Start-Sleep -Milliseconds ([int][math]::Min(200, [math]::Ceiling($left))) }
 }
 
+function New-EwsGroupName {
+    # Never the same twice: requests of several threads run at the same time, and the first to end closes its group
+    "ExchangeReSearch $([guid]::NewGuid())"
+}
+
 function Send-EwsBytes {
     <#
     .SYNOPSIS
@@ -220,7 +225,7 @@ function Send-EwsBytes {
         # A connection of its own, closed in the end. The logon is bound to it anyway, so .NET opens a new
         # one each time and leaves the old ones open. And a request that writes is not sent again by
         # .NET, as it does when the server has closed a connection that was kept
-        $group = "ExchangeReSearch $([guid]::NewGuid())"
+        $group = New-EwsGroupName
         $request.ConnectionGroupName = $group
         $request.ServicePoint.ConnectionLimit = 16
         $request.ServicePoint.Expect100Continue = $false

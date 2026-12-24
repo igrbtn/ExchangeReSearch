@@ -257,6 +257,21 @@ Describe 'While it copies and after it' {
         (@(& $script:Journal | Where-Object type -EQ 'CONFIRMED' | ForEach-Object run) -join ',') | Should -Be '1,2'
     }
 
+    It 'a folder that was not counted has a button to count it again' {
+        & $script:Ready
+        $script:Hook.FindFolder = { if ($script:Quar.Items.Count -eq 3) { 'silent' } }
+        & $script:Ask
+        & $script:DoRun
+        $script:Hook.Clear()
+        & $script:Look | Should -BeLike '3 messages copied and checked, but the quarantine folder could not be counted*|Warning|Check copies,Back*'
+        & $script:Click 'BtnCheckUnknown'
+        $script:OpLog[-1] | Should -BeLike 'Check copies|*|STARTED|looking at the copies in *'
+        & $script:Look | Should -BeLike 'Looking at the copies in the quarantine|Working|Stop*'
+        & $script:DoRun
+        & $script:Look | Should -BeLike '3 messages copied and checked. Nothing is deleted*|Working|Back*'
+        @($script:Calls | Where-Object { $_ -like 'UploadItems*' }).Count | Should -Be 3
+    }
+
     It 'Check unknown only looks, and nobody is asked for it' {
         & $script:Ready
         $script:Hook.UploadItems = { 'silent' }

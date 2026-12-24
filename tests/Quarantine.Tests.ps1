@@ -57,6 +57,12 @@ BeforeAll {
         $c.Control = New-CopyControl -Total $c.Total -Outcome $story.Copy.Outcome
         $story
     }
+    # Copies in the folders with such a name are never read back
+    $script:Poison = {
+        param([string]$Like)
+        $script:PoisonLike = $Like
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'quar*') { $id = @(Get-EwsNode $Ask '//t:ItemId')[0].GetAttribute('Id'); $it = @($script:Quar.Items | Where-Object Id -ceq $id)[0]; if ($script:Quar.Folders[$it.Folder].Name -like $script:PoisonLike) { 'silent' } } }
+    }
     $script:Outcomes = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Control.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
     $script:Journal = { @([System.IO.File]::ReadAllText((Join-Path $script:Case.Incident.Path 'journal.jsonl')) -split "`n" | Where-Object { $_ } | ConvertFrom-Json | Select-Object -Skip 4) }
     $script:Kinds = { (@(& $script:Journal | ForEach-Object { "$($_.type)$(if ($_.action) { " $($_.action)" })$(if ($_.result) { " $($_.result)" })" }) -join ', ') }
@@ -616,6 +622,7 @@ Describe 'What is not proven or not there' {
         $script:Quar.Items.RemoveAt(1)
         $script:How = $How; $script:Once = 0
         $script:Hook.FindItem = { if ($script:Once++ -eq 0) { $script:How } }
+        $script:Hook.GetFolder = { 'silent' }
         & $script:Run
         & $script:Outcomes | Should -Be $Is
         $script:Case.Control.Outcome[1].reason | Should -BeLike 'its folder in the quarantine could not be looked into*'
@@ -772,10 +779,92 @@ Describe 'An answer that is lost, and a program that dies' {
     It 'a quarantine that does not answer ends the run at once: <Name>' -TestCases @(@{ Name = 'while it copies'; Op = 'GetItem'; Check = $false }, @{ Name = 'while it looks for a lost copy'; Op = 'FindItem'; Check = $true }) {
         if ($Check) { $script:Hook.UploadItems = { 'silent' }; & $script:Run; $script:Hook.Clear() }
         $script:Hook[$Op] = { param($Who) if ($Who -like 'quar*') { 'silent' } }
+        $script:Hook.GetFolder = { 'silent' }
         $script:Calls.Clear()
         & $script:Run -Check:$Check
         $script:Case.Control.Lost | Should -BeLike 'the quarantine did not answer*'
         @($script:Calls | Where-Object { $_ -eq "$Op quar" }).Count | Should -Be 1
+    }
+
+    It 'one copy that never can be read back does not keep the others from being copied' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
+        & $script:Poison '00002*'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:TimedOut OK OK'
+        $script:Case.Control.Lost | Should -Be ''
+        @($script:Calls | Where-Object { $_ -eq 'GetFolder quar' }).Count | Should -Be 1
+        # Not a second copy of it, however often it is continued
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:TimedOut OK OK'
+        & $script:Uploads | Should -Be 4
+        $script:Hook.Clear()
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK OK'
+        & $script:Uploads | Should -Be 4
+    }
+
+    It 'Continue takes the messages that were not started before those that are not known' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
+        & $script:Poison '00002*'
+        $script:Hook.GetFolder = { 'silent' }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:TimedOut - -'
+        $script:Case.Control.Lost | Should -BeLike 'the quarantine did not answer*'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:TimedOut OK OK'
+        $script:Case.Control.Lost | Should -BeLike 'the quarantine did not answer*'
+    }
+
+    It 'a look for lost copies goes on after one that cannot be read' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'))
+        & $script:Poison '*'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'UNKNOWN:TimedOut UNKNOWN:TimedOut'
+        & $script:Poison '00001*'
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'UNKNOWN:TimedOut OK'
+        $script:Case.Control.Lost | Should -Be ''
+    }
+
+    It 'a bad copy that cannot be read when its message is copied again does not end the run' {
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 0) { 'mime:spoilt' } }
+        & $script:Run
+        $null = Set-CopyOutcome -Control $script:Case.Control -Outcome (New-CopyOutcome -No 3 -Code 'Moved')
+        $script:Hook.Clear(); & $script:Poison '00001*'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'NOT STARTED:TimedOut OK OK'
+        $script:Case.Control.Lost | Should -Be ''
+    }
+
+    It 'three copies in a row that cannot be read back end the run, one that can counts from the start' {
+        & $script:NewCase @(foreach ($n in 1..8) { , @("m$n@x.test", "i$n") })
+        & $script:Poison '0000[1245678]*'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'UNKNOWN:TimedOut UNKNOWN:TimedOut OK UNKNOWN:TimedOut UNKNOWN:TimedOut UNKNOWN:TimedOut - -'
+        $script:Case.Control.Lost | Should -BeLike '3 copies in a row could not be read back*'
+    }
+
+    It 'a copy that is gone has no proof any more, and its id is told as the former one' {
+        & $script:Run
+        $id = $script:Case.Control.Outcome[1].copyId
+        $script:Quar.Items.RemoveAt(0)
+        & $script:Run -Check
+        $e = @(ConvertTo-CopyExport -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -Outcome $script:Case.Control.Outcome)
+        "$($e[0].Outcome)|$($e[0].Proof)|$($e[0].CopyItemId -ceq $id)|$($e[1].Proof)" | Should -Be 'FAILED||True|exact'
+        $e[0].Reason | Should -BeLike '*the ItemId is that of the former copy*'
+        $j = @((Read-IncidentJournal -Path $script:Case.Incident.Path).Entries | Where-Object { $_.type -ceq 'RESULT' -and $_.action -ceq 'Check' })[-1]
+        "$($j.items[0].outcome)|$($j.items[0].proof)" | Should -Be 'FAILED|'
+    }
+
+    It 'the look at the end was not answered: after a restart it can be repeated, and says what is there' {
+        $script:Hook.FindFolder = { if ($script:Quar.Items.Count -eq 3) { 'silent' } }
+        & $script:Run
+        $script:Hook.Clear()
+        $view = Get-StoryView -Story (Get-IncidentStory -Path $script:Case.Incident.Path)
+        "$($view.Text)|$($view.Open)" | Should -BeLike '3 messages copied and checked, but the quarantine folder could not be counted*|True'
+        & $script:Run -Check
+        "$($script:Case.Control.InFolder) $($script:Case.Control.InList)" | Should -Be '3 3'
+        & $script:Kinds | Should -BeLike '*COPIES OK'
     }
 
     It 'a bad copy that is known is known after a restart too, when the program died with the next one' {
@@ -860,17 +949,18 @@ Describe 'States of the copies' {
             $c = @{ total = 11; ok = 0; failed = 0; unknown = 0; gone = 0; notStarted = 0; bad = 0 }
             foreach ($k in $Count.Keys) { $c[$k] = $Count[$k] }
             $s = Get-CopyState -Count $c @More
-            "$($s.State)|$($s.Text)|$($s.Level)|$(@(if ($s.CanStop) { 'Stop' }; if ($s.CanCheck) { 'Check unknown' }; if ($s.CanContinue) { $s.ContinueText }) -join ',')"
+            "$($s.State)|$($s.Text)|$($s.Level)|$(@(if ($s.CanStop) { 'Stop' }; if ($s.CanCheck) { $s.CheckText }; if ($s.CanContinue) { $s.ContinueText }) -join ',')"
         }
     }
 
     It 'Copying' { & $script:State @{ ok = 5; notStarted = 6 } @{ Running = $true } | Should -Be 'Copying|Copied and checked 5 of 11|Working|Stop' }
+    It 'Copying, a look at copies that are all known' { & $script:State @{ ok = 11 } @{ Running = $true; Checking = $true } | Should -Be 'Copying|Looking at the copies in the quarantine|Working|Stop' }
     It 'Copying, Stop was pressed' { & $script:State @{ ok = 5; notStarted = 6 } @{ Running = $true; Stopping = $true } | Should -Be 'Copying|Stopping after the message at hand. Copied and checked 5 of 11|Working|' }
     It 'Copy incomplete' { & $script:State @{ ok = 9; failed = 2 } @{ Ended = $true; InFolder = 9; InList = 9 } | Should -Be 'Copy incomplete|2 messages have no proven copy and will not be deleted|Error|Retry copy' }
     It 'Interrupted' { & $script:State @{ ok = 4; notStarted = 5; unknown = 2 } @{ Ended = $true } | Should -Be 'Interrupted|Interrupted: 4 copied, 5 not started, 2 unknown|Warning|Check unknown,Continue' }
     It 'Interrupted, also when all were copied and the end is missing' { & $script:State @{ ok = 11 } | Should -Be 'Interrupted|Interrupted: 11 copied, 0 not started, 0 unknown|Warning|Continue' }
     It 'Copied: not green, and it says where the messages are' { & $script:State @{ ok = 11 } @{ Ended = $true; InFolder = 11; InList = 11 } | Should -Be 'Copied|11 messages copied and checked. Nothing is deleted: they are still in the mailboxes|Working|' }
     It 'Copied, some were moved' { & $script:State @{ ok = 10; gone = 1 } @{ Ended = $true; InFolder = 10; InList = 10 } | Should -Be 'Copied|10 messages copied and checked, 1 not at their place any more. Nothing is deleted: they are still in the mailboxes|Warning|Retry copy' }
-    It 'Copied, the folder has another number than the list' { & $script:State @{ ok = 11 } @{ Ended = $true; InFolder = 12; InList = 11 } | Should -Be 'Copied|11 messages copied and checked, but the quarantine folder has 12 and the list 11. Nothing is deleted: they are still in the mailboxes|Warning|' }
-    It 'Copied, the folder was not counted' { & $script:State @{ ok = 1 } @{ Ended = $true } | Should -Be 'Copied|1 message copied and checked, but the quarantine folder could not be counted. Nothing is deleted: it is still in the mailboxes|Warning|' }
+    It 'Copied, the folder has another number than the list' { & $script:State @{ ok = 11 } @{ Ended = $true; InFolder = 12; InList = 11 } | Should -Be 'Copied|11 messages copied and checked, but the quarantine folder has 12 and the list 11. Nothing is deleted: they are still in the mailboxes|Warning|Check copies' }
+    It 'Copied, the folder was not counted' { & $script:State @{ ok = 1 } @{ Ended = $true } | Should -Be 'Copied|1 message copied and checked, but the quarantine folder could not be counted. Nothing is deleted: it is still in the mailboxes|Warning|Check copies' }
 }

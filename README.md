@@ -70,8 +70,8 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - Exchange adds one header line, `X-MS-Exchange-MessageSentRepresentingType: 1`, to the copy of an invitation, a cancelled meeting or an answer to one. Such a copy counts when all the rest is the same byte for byte, and it is marked "one header more".
 - A copy that differs is named and **stays in the quarantine**. **Retry copy** makes another one, two at the most for a message.
 - A message that was moved or deleted since the search is an outcome of its own, not an error.
-- **Stop** and closing the window finish the message at hand. After a lost answer or a killed program the incident opens as Interrupted; **Continue** looks into the quarantine first, so it makes no second copy. **Check unknown** only looks.
-- At the end the program reads again what lies in the folders. A proven copy that is not there any more does not count, and anything else in them is named.
+- **Stop** and closing the window finish the message at hand. After a lost answer or a killed program the incident opens as Interrupted; **Continue** looks into the quarantine first, so it makes no second copy. **Check unknown** only looks. One copy that the server does not give back does not stop the others.
+- At the end the program reads again what lies in the folders. A proven copy that is not there any more does not count, and anything else in them is named. When they could not be counted, or their number is another one, **Check copies** looks again.
 - In the quarantine there is one folder for the plan, `INC-<year>-<number> plan <number> <beginning of its SHA-256>`, and in it one for each message.
 - **Size of a message**: one that is larger than Exchange lets into the quarantine mailbox stays without a copy, and the page says so. Have an administrator set `MaxReceiveSize` and `MaxSendSize` of the quarantine mailbox to at least the size of the largest message; `Unlimited` there means the limit of the organization, which is often lower.
 - The quarantine holds real malicious messages. Decide who may open it.

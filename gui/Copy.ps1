@@ -172,7 +172,7 @@ function Start-PlanCopy {
         $run = if ($r.Copy) { $r.Copy.Run + 1 } else { 1 }
         $target = "$($r.Plan.Fact.incident) plan $($r.Plan.Number)"
         $folder = Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256
-        Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check) { "looking for $(Format-Count $r.Copy.Control.Unknown message) without a known outcome" } else { "$(Format-Count $Messages message), $(Format-Size $Bytes)" }) in $Quarantine, folder $folder; SHA-256 of the plan $($r.Plan.Sha256)"
+        Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check -and -not $r.Copy.Control.Unknown) { 'looking at the copies' } elseif ($Check) { "looking for $(Format-Count $r.Copy.Control.Unknown message) without a known outcome" } else { "$(Format-Count $Messages message), $(Format-Size $Bytes)" }) in $Quarantine, folder $folder; SHA-256 of the plan $($r.Plan.Sha256)"
         $said = $target
         $control = New-CopyControl -Total ([int]$r.Plan.Fact.counts.messages) -Outcome $(if ($r.Copy) { $r.Copy.Control.Outcome } else { @{} })
         $control.Rows = $r.Plan.Items
@@ -204,7 +204,7 @@ function Start-PlanCopy {
 }
 
 function Start-CopyCheck {
-    # Check unknown: it only reads, so there is nothing to confirm
+    # Check unknown and Check copies: it only reads, so there is nothing to confirm
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
@@ -304,6 +304,7 @@ function Show-PlanCopy {
     $ui.BtnStopCopy.Visibility = if ($runs) { 'Visible' } else { 'Collapsed' }
     $ui.BtnStopCopy.IsEnabled = $view.CanStop
     $ui.BtnCheckUnknown.Visibility = if ($may -and $view.CanCheck) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnCheckUnknown.Content = $view.CheckText
     $ui.BtnContinueCopy.Visibility = if ($may -and $view.CanContinue) { 'Visible' } else { 'Collapsed' }
     $ui.BtnContinueCopy.Content = $view.ContinueText
     $ui.BtnNew.Visibility = $ui.BtnBack.Visibility = if ($runs) { 'Collapsed' } else { 'Visible' }
