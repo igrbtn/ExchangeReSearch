@@ -30,7 +30,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Operator log**: a CSV file with time, domain, operator, computer, action, target, result and details. Connecting and saving settings are logged. If the entry cannot be written, the action is refused and the reason is shown.
 - **EWS address**: found after Connect, first on the connected server, then under the names the directory gives. Another one can be typed. The logon goes only to that address, a redirect is not followed.
 - **Certificate**: one that Windows does not trust is refused, with the reason. **Trust this certificate** accepts exactly this certificate for exactly this server; it is written to the operator log and can be taken back. There is no switch that turns the check off.
-- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder` and `FindItem` and refuses every other operation. **Check rights** opens the quarantine mailbox as a trial; no page searches mail yet.
+- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder` and `FindItem` and refuses every other operation. **Check rights** opens the quarantine mailbox as a trial; no page searches mail yet. The code that will search counts a mailbox as checked only when two readings in a row have given the same folders and messages: a message can move while it is read.
 
 ## Requirements
 
@@ -51,6 +51,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 
 - The scope is `-OrganizationalUnit`, `-RecipientFilter`, both, or `-WholeOrganization`, which has to be said. The quarantine mailbox must be in it.
 - The scope limits only `ApplicationImpersonation`. `View-Only Recipients` reads the properties of all mailboxes and `View-Only Configuration` the settings of Exchange in the whole organization. Exchange also puts `Retry-Queue`, `Resume-Queue` and `Set-ServerMonitor` into the last one.
+- The script lists the members of a group that exists and names those that you did not give with `-Member`: they can open every mailbox of the scope too.
 - A second run changes nothing. A group or a scope of the same name that is different is reported and left alone. Only a group that lacks nothing but `View-Only Configuration`, as an earlier version created it, gets this role, and only with `-Apply`.
 - To check the result, start the program as an operator, connect, enter the quarantine mailbox in Settings and press **Check rights**. Each missing right is named with what does not work without it.
 

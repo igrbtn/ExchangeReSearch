@@ -65,12 +65,52 @@ $laterRole = 'View-Only Configuration'
 $commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'New-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
 $Member = @($Member | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
-function Get-FilterText {
-    # Exchange gives a filter back with other brackets and spaces
-    param([string]$Text)
-    ($Text -replace '[()\s]').ToLowerInvariant()
+# Exchange gives a filter back with brackets around every part. To compare two of them they are
+# taken apart: -not before -and before -or, as Exchange does it. Which part stands in which
+# bracket decides who is in the scope, so nothing else about them is ignored.
+function Read-FilterPart {
+    param([hashtable]$At, [string]$Joint)
+    if ($Joint) {
+        # Parts joined by -or, each of them parts joined by -and
+        $parts = @(Read-FilterPart $At $(if ($Joint -eq '-or') { '-and' } else { '' }))
+        while ($At.Tokens[$At.I] -eq $Joint) { $At.I++; $parts += Read-FilterPart $At $(if ($Joint -eq '-or') { '-and' } else { '' }) }
+        if ($parts.Count -eq 1) { return $parts[0] }
+        # (A and B) and C is A and B and C
+        $flat = foreach ($p in $parts) { if ($p.Joint -eq $Joint) { $p.Parts } else { $p.Text } }
+        return @{ Joint = $Joint; Parts = @($flat); Text = "[$($flat -join " $Joint ")]" }
+    }
+    $token = $At.Tokens[$At.I]
+    if ($token -eq '(') {
+        $At.I++
+        $in = Read-FilterPart $At '-or'
+        if ($At.Tokens[$At.I] -ne ')') { throw 'bracket' }
+        $At.I++
+        return $in
+    }
+    if ($token -eq '-not' -and $At.Tokens[$At.I + 1] -eq '(') { $At.I++; return @{ Joint = ''; Text = "not[$((Read-FilterPart $At '').Text)]" } }
+    $words = @(while ($At.I -lt $At.Tokens.Count -and $At.Tokens[$At.I] -notin '(', ')', '-and', '-or') { $At.Tokens[$At.I]; $At.I++ })
+    if (-not $words) { throw 'nothing' }
+    @{ Joint = ''; Text = $words -join ' ' }
 }
 
+function Get-FilterText {
+    # One text for all ways to write the same filter. One that cannot be taken apart stays as it is
+    param([string]$Text)
+    $form = "'(?:[^']|'')*'|`"(?:[^`"]|`"`")*`"|[()]|[^\s()'`"]+"
+    if (($Text -replace $form).Trim()) { return $Text }
+    $tokens = @(foreach ($m in [regex]::Matches($Text, $form)) {
+        $t = $m.Value
+        # A value keeps its case and its spaces
+        if ($t[0] -eq [char]39) { $t } elseif ($t -match '^"([^''"$`]*)"$') { "'$($Matches[1])'" } elseif ($t[0] -eq [char]34) { $t } else { $t.ToLowerInvariant() }
+    })
+    $at = @{ Tokens = $tokens; I = 0 }
+    try { $all = Read-FilterPart $at '-or' } catch { return $Text }
+    if ($at.I -lt $tokens.Count) { return $Text }
+    $all.Text
+}
+
+$OrganizationalUnit = "$OrganizationalUnit".Trim()
+$RecipientFilter = "$RecipientFilter".Trim()
 if ($WholeOrganization -and ($OrganizationalUnit -or $RecipientFilter)) { throw 'Use either -WholeOrganization or -OrganizationalUnit and -RecipientFilter.' }
 if (-not ($WholeOrganization -or $OrganizationalUnit -or $RecipientFilter)) { throw 'Say which mailboxes the operators may open: -OrganizationalUnit, -RecipientFilter or -WholeOrganization.' }
 
@@ -122,13 +162,25 @@ try {
     $scope = if (-not $WholeOrganization) { @(Get-ManagementScope @stop | Where-Object { "$($_.Name)" -eq $ScopeName })[0] }
     if ($scope) {
         if ("$($scope.RecipientRoot)" -ne $root) { $different += "scope '$ScopeName' has the OU '$($scope.RecipientRoot)', not '$root'" }
-        if ((Get-FilterText $scope.RecipientFilter) -ne (Get-FilterText $filter)) { $different += "scope '$ScopeName' has the filter '$($scope.RecipientFilter)', not '$filter'" }
+        if ((Get-FilterText $scope.RecipientFilter) -cne (Get-FilterText $filter)) { $different += "scope '$ScopeName' has the filter '$($scope.RecipientFilter)', not '$filter'" }
+        # What counts in the end: the mailboxes that the scope that is there lets in
+        $of = @{ ResultSize = 'Unlimited' }
+        if ("$($scope.RecipientRoot)") { $of.OrganizationalUnit = "$($scope.RecipientRoot)" }
+        if ("$($scope.RecipientFilter)") { $of.Filter = "$($scope.RecipientFilter)" }
+        $open = @(Get-Mailbox @of @stop -WarningAction SilentlyContinue | ForEach-Object { "$($_.PrimarySmtpAddress)" })
+        $more = @($open | Where-Object { $_ -notin $inside }); $less = @($inside | Where-Object { $_ -notin $open })
+        if ($more -or $less) { $different += "scope '$ScopeName' opens $($open.Count) mailboxes, not $($inside.Count): $($more.Count) more$(if ($more) { " ($(@($more | Select-Object -First 5) -join ', ')$(if ($more.Count -gt 5) { ', ...' }))" }), $($less.Count) missing" }
     }
     $group = @(Get-RoleGroup @stop | Where-Object { "$($_.Name)" -eq $GroupName })[0]
     $newMember = @()
+    $now = @()
+    $extra = @()
     $add = $false
     if ($group) {
         $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName @stop | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
+        # A delegating assignment lets the members give the role to others, not use it
+        foreach ($a in $given) { if ("$($a.RoleAssignmentDelegationType)" -notin '', 'Regular') { $different += "group '$GroupName' may give the role '$($a.Role)' to others ($($a.RoleAssignmentDelegationType))" } }
+        $given = @($given | Where-Object { "$($_.RoleAssignmentDelegationType)" -in '', 'Regular' })
         $names = @($given | ForEach-Object { "$($_.Role)" } | Select-Object -Unique)
         foreach ($r in $names) { if ($r -notin $roles) { $different += "group '$GroupName' also has the role '$r'" } }
         $add = $laterRole -notin $names
@@ -143,8 +195,18 @@ try {
             if ("$($a.Enabled)" -eq 'False') { $different += "role '$($a.Role)' of the group is switched off" }
         }
         # By any of the names an account has
-        $there = @(Get-RoleGroupMember -Identity $GroupName -ResultSize Unlimited @stop | ForEach-Object { "$($_.SamAccountName)"; "$($_.Alias)"; "$($_.Name)"; "$($_.PrimarySmtpAddress)"; "$($_.DistinguishedName)" } | Where-Object { $_ })
+        $named = @($Member | ForEach-Object { $_; ($_ -split '\\')[-1]; ($_ -split '@')[0] })
+        $there = @()
+        foreach ($m in Get-RoleGroupMember -Identity $GroupName -ResultSize Unlimited @stop) {
+            $of = @("$($m.SamAccountName)", "$($m.Alias)", "$($m.Name)", "$($m.PrimarySmtpAddress)", "$($m.DistinguishedName)" | Where-Object { $_ })
+            $there += $of
+            $now += "$($m.Name)"
+            if (-not @($of | Where-Object { $_ -in $named }).Count) { $extra += "$($m.Name)" }
+        }
         $newMember = @($Member | Where-Object { $_ -notin $there -and ($_ -split '\\')[-1] -notin $there -and ($_ -split '@')[0] -notin $there })
+        "Members of the group now: $(if ($now) { $now -join ', ' } else { 'none' })"
+        if ($extra) { "NOT NAMED WITH -Member, but in the group: $($extra -join ', '). They can open every mailbox of the scope. Use: Remove-RoleGroupMember '$GroupName' -Member <account>" }
+        ''
     }
     if ($different) {
         'What exists is different:'
@@ -156,7 +218,7 @@ try {
     # --- Do it ---
     if ($group) {
         if ($newMember) { "Not in the group: $($newMember -join ', '). This script does not change the members of an existing group. Use: Add-RoleGroupMember '$GroupName' -Member <account>" }
-        if (-not $add) { 'The group exists with these roles and this scope. Nothing was changed.'; return }
+        if (-not $add) { "The group exists with these roles and this scope$(if ($extra) { ', but with other members' }). Nothing was changed."; return }
         "The group exists with this scope, but does not have the role '$laterRole'."
         if (-not $Apply) { "Nothing was changed. Run it again with -Apply to add this role; the other roles and the scope stay as they are."; return }
         $null = New-ManagementRoleAssignment -Role $laterRole -SecurityGroup $GroupName @stop

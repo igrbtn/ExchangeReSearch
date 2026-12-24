@@ -27,6 +27,9 @@ Describe 'Check rights' {
         & $script:States $r | Should -Be 'Ok,Ok,Ok,Ok'
         Should -Invoke Test-EwsAddress -Times 1 -Exactly -ParameterFilter { $Mailbox -eq 'q@x.test' }
         & $script:Levels $r | Should -Be 'Ok,Ok,Ok,Ok'
+        # Two mailboxes prove no more than this, and the address may be another one by now
+        $r[0].Text | Should -Match 'Whether it shows all of them is not checked'
+        $r[3].Text | Should -BeLike '*q@x.test was opened through https://a/EWS/Exchange.asmx.*'
     }
 
     It 'without <Command>: missing, with what does not work and the role' -TestCases @(
@@ -54,8 +57,8 @@ Describe 'Check rights' {
 
     It 'the quarantine mailbox: <Code> <Kind> is <State>' -TestCases @(
         @{ Code = 'ErrorImpersonateUserDenied'; Kind = 'Refused'; State = 'Missing'; Text = '*The role ApplicationImpersonation gives it, and the quarantine mailbox must be in its scope.' }
-        @{ Code = 'ErrorNonExistentMailbox'; Kind = 'NoMailbox'; State = 'Unknown'; Text = 'there is no mailbox*' }
-        @{ Code = ''; Kind = 'TimedOut'; State = 'Unknown'; Text = 'did not answer' }
+        @{ Code = 'ErrorNonExistentMailbox'; Kind = 'NoMailbox'; State = 'Unknown'; Text = 'https://a/EWS/Exchange.asmx has no mailbox q@x.test*' }
+        @{ Code = ''; Kind = 'TimedOut'; State = 'Unknown'; Text = 'https://a/EWS/Exchange.asmx: did not answer' }
     ) {
         $script:Read = @{ Ok = $false; Kind = $Kind; Code = $Code; Text = 'did not answer' }
         $r = (& $script:Ask)[3]
@@ -75,13 +78,13 @@ Describe 'Check rights' {
 Describe 'The script that creates the role group' {
     BeforeEach {
         # An Exchange organization with nothing in it. Every call that changes something is noted
-        $global:Org = @{ Groups = @(); Scopes = @(); Given = @(); Members = @(); Did = @() }
+        $global:Org = @{ Wider = $false; Groups = @(); Scopes = @(); Given = @(); Members = @(); Did = @() }
         function global:Get-RoleGroup { [CmdletBinding()] param() $global:Org.Groups }
         function global:Get-ManagementScope { [CmdletBinding()] param() $global:Org.Scopes }
         function global:Get-ManagementRoleAssignment { [CmdletBinding()] param($RoleAssignee) $global:Org.Given }
         function global:Get-RoleGroupMember { [CmdletBinding()] param($Identity, $ResultSize) $global:Org.Members }
         function global:Get-OrganizationalUnit { [CmdletBinding()] param($Identity) [PSCustomObject]@{ CanonicalName = 'x.test/Staff' } }
-        function global:Get-Mailbox { [CmdletBinding()] param($ResultSize, $OrganizationalUnit, $Filter) [PSCustomObject]@{ PrimarySmtpAddress = 'q@x.test' } }
+        function global:Get-Mailbox { [CmdletBinding()] param($ResultSize, $OrganizationalUnit, $Filter) foreach ($a in @('q@x.test') + @(if ($global:Org.Wider -and $Filter -like '(*') { 'boss@x.test', 'hr@x.test' })) { [PSCustomObject]@{ PrimarySmtpAddress = $a } } }
         function global:New-ManagementScope { [CmdletBinding()] param($Name, $RecipientRoot, $RecipientRestrictionFilter)
             # Like a command of a remote session: it does not see the preference of the script
             if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
@@ -141,11 +144,19 @@ Describe 'The script that creates the role group' {
         @{ Name = 'a role for another OU'; Do = { $global:Org.Given[0].CustomRecipientWriteScope = ''; $global:Org.Given[0].RecipientOrganizationalUnitScope = 'x.test/All' }; Say = "is for the OU 'x.test/All', not for scope" }
         @{ Name = 'another OU in the scope'; Do = { $global:Org.Scopes[0].RecipientRoot = 'x.test' }; Say = "has the OU 'x.test', not 'x.test/Staff'" }
         @{ Name = 'another filter in the scope'; Do = { $global:Org.Scopes[0].RecipientFilter = 'Name -like "*"' }; Say = 'has the filter' }
+        @{ Name = 'the same words in other brackets'; Filter = "Department -eq 'IT' -or (Department -eq 'HR' -and Company -eq 'X')"; Do = { $global:Org.Scopes[0].RecipientFilter = "(Department -eq 'IT' -or Department -eq 'HR') -and Company -eq 'X'" }; Say = 'has the filter' }
+        @{ Name = 'a -not that is gone'; Filter = "-not (CustomAttribute1 -eq 'VIP')"; Do = { $global:Org.Scopes[0].RecipientFilter = "CustomAttribute1 -eq 'VIP'" }; Say = 'has the filter' }
+        @{ Name = 'a space inside a value'; Filter = "CustomAttribute1 -ne 'VIP 1'"; Do = { $global:Org.Scopes[0].RecipientFilter = "CustomAttribute1 -ne 'VIP1'" }; Say = 'has the filter' }
+        @{ Name = 'other mailboxes by the same filter'; Do = { $global:Org.Wider = $true }; Say = "opens 3 mailboxes, not 1: 2 more (boss@x.test, hr@x.test), 0 missing" }
+        @{ Name = 'the right to give a role to others'; Do = { $a = $global:Org.Given[0].PSObject.Copy(); $a | Add-Member -NotePropertyName RoleAssignmentDelegationType -NotePropertyValue 'DelegatingOrgWide'; $global:Org.Given += $a }; Say = "may give the role 'ApplicationImpersonation' to others (DelegatingOrgWide)" }
+        @{ Name = 'a role that is only there to give it to others'; Do = { $global:Org.Given[1] | Add-Member -NotePropertyName RoleAssignmentDelegationType -NotePropertyValue 'Delegating' }; Say = "does not have the role 'View-Only Recipients'" }
         @{ Name = 'a role that is switched off'; Do = { $global:Org.Given[1].Enabled = $false }; Say = 'is switched off' }
     ) {
-        $null = & $script:Go @{ Apply = $true }
+        $more = @{ Apply = $true }
+        if ($Filter) { $more.RecipientFilter = $Filter }
+        $null = & $script:Go $more
         & $Do
-        $t = & $script:Refused @{ Apply = $true }
+        $t = & $script:Refused $more
         $t | Should -Match ([regex]::Escape($Say))
         $t | Should -Match 'THROWN Nothing was changed'
         $global:Org.Did.Count | Should -Be 2
@@ -181,6 +192,37 @@ Describe 'The script that creates the role group' {
         $t = & $script:Refused @{ Apply = $true } 2>&1
         "$t" | Should -Match 'THROWN .*no right to do that'
         "$t" | Should -Not -Match 'Added'
+    }
+
+    It 'a filter that Exchange has written in its own way is the same one: <In>' -TestCases @(
+        # As Exchange 2019 of the lab gives them back
+        @{ In = "Department -eq 'IT' -and Company -eq 'X' -and City -eq 'T'"; Out = "((((Department -eq 'IT') -and (Company -eq 'X'))) -and (City -eq 'T'))" }
+        @{ In = "(Department -eq 'IT' -or Department -eq 'HR') -and Company -eq 'X'"; Out = "((((Department -eq 'IT') -or (Department -eq 'HR'))) -and (Company -eq 'X'))" }
+        @{ In = "Department -eq 'IT' -or Department -eq 'HR' -and Company -eq 'X'"; Out = "((Department -eq 'IT') -or (((Department -eq 'HR') -and (Company -eq 'X'))))" }
+        @{ In = "-not (CustomAttribute1 -eq `"VIP`")  -and company -like 'O''Neil (*'"; Out = "((-not(CustomAttribute1 -eq 'VIP')) -and (Company -like 'O''Neil (*'))" }
+    ) {
+        $w = @{ Apply = $true; RecipientFilter = $In }
+        $null = & $script:Go $w
+        $global:Org.Scopes[0].RecipientFilter = $Out
+        & $script:Go $w | Should -Match 'Nothing was changed\.'
+        $global:Org.Did.Count | Should -Be 2
+    }
+
+    It 'spaces alone are no scope' {
+        { & $script:GroupScript -RecipientFilter ' ' -Apply } | Should -Throw 'Say which mailboxes*'
+        { & $script:GroupScript -OrganizationalUnit ' ' -Apply } | Should -Throw 'Say which mailboxes*'
+        $global:Org.Did.Count | Should -Be 0
+    }
+
+    It 'who is in the group is listed, and who was not named stands out' {
+        $null = & $script:Go @{ Apply = $true }
+        & $script:Go | Should -Not -Match 'NOT NAMED'
+        $global:Org.Members += [PSCustomObject]@{ SamAccountName = 'mallory'; Name = 'Mallory' }
+        $t = & $script:Go
+        $t | Should -Match 'Members of the group now: n, Mallory'
+        $t | Should -Match 'NOT NAMED WITH -Member, but in the group: Mallory\. They can open every mailbox of the scope'
+        $t | Should -Match 'The group exists with these roles and this scope, but with other members\. Nothing was changed'
+        $global:Org.Did.Count | Should -Be 2
     }
 
     It 'members of an existing group are named, not added' {

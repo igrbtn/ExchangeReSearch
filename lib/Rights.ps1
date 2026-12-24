@@ -39,7 +39,7 @@ function Get-OperatorRight {
         else {
             try {
                 # Everybody has the command for the own mailbox: only a second one proves the right
-                if (@(Get-Mailbox -ResultSize 2 -WarningAction SilentlyContinue -ErrorAction Stop).Count -gt 1) { New-RightRow 'List of mailboxes' Ok 'mailboxes of the organization are listed' }
+                if (@(Get-Mailbox -ResultSize 2 -WarningAction SilentlyContinue -ErrorAction Stop).Count -gt 1) { New-RightRow 'List of mailboxes' Ok 'Get-Mailbox shows other mailboxes than the own one. Whether it shows all of them is not checked' }
                 else { New-RightRow 'List of mailboxes' Missing "Get-Mailbox shows no mailbox but the own one. $lists" }
                 if ($Quarantine) { try { $null = Get-MailboxFact -Identity $Quarantine } catch { $found = $false } }
             } catch { New-RightRow 'List of mailboxes' Unknown "Get-Mailbox failed: $_" }
@@ -54,12 +54,12 @@ function Get-OperatorRight {
     if (-not $Quarantine) { New-RightRow $name Unknown 'no quarantine mailbox is entered: it is the one that is read as a trial'; return }
     if (-not $EwsAddress) { New-RightRow $name Unknown 'there is no EWS address that works, see EWS address'; return }
     $r = Test-EwsAddress -Address $EwsAddress -Trusted $Trusted -Mailbox $Quarantine
-    if ($r.Ok) { New-RightRow $name Ok "the quarantine mailbox $Quarantine was opened. Whether it can be written to is not checked" }
+    if ($r.Ok) { New-RightRow $name Ok "the quarantine mailbox $Quarantine was opened through $EwsAddress. Whether it can be written to is not checked" }
     elseif ($r.Code -match '^ErrorImpersonat|^ErrorAccessDenied') {
-        New-RightRow $name Missing "the server refuses $Quarantine ($($r.Code)). Without it no mailbox can be searched, and nothing can be copied, deleted or restored. The role ApplicationImpersonation gives it, and the quarantine mailbox must be in its scope."
+        New-RightRow $name Missing "$EwsAddress refuses $Quarantine ($($r.Code)). Without it no mailbox can be searched, and nothing can be copied, deleted or restored. The role ApplicationImpersonation gives it, and the quarantine mailbox must be in its scope."
     }
-    elseif ($r.Kind -eq 'NoMailbox') { New-RightRow $name Unknown "there is no mailbox $Quarantine that can be opened ($($r.Code)). Correct the address of the quarantine mailbox" }
-    else { New-RightRow $name Unknown "$(if (-not $found) { "$Quarantine is not among the mailboxes. " })$($r.Text)" }
+    elseif ($r.Kind -eq 'NoMailbox') { New-RightRow $name Unknown "$EwsAddress has no mailbox $Quarantine that can be opened ($($r.Code)). Correct the address of the quarantine mailbox" }
+    else { New-RightRow $name Unknown "$(if (-not $found) { "$Quarantine is not among the mailboxes. " })$EwsAddress`: $($r.Text)" }
 }
 
 function Get-RightsView {

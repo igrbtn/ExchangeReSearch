@@ -25,9 +25,10 @@ public class EwsStandInReply {
 public class EwsStandInServer {
     private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
     private readonly X509Certificate2 certificate;
-    private readonly ManualResetEvent end = new ManualResetEvent(false);
     public ConcurrentQueue<EwsStandInReply> Replies = new ConcurrentQueue<EwsStandInReply>();
     public ConcurrentQueue<string> Requests = new ConcurrentQueue<string>();
+    // Silent requests that the client has given up
+    public int Left;
     public ConcurrentQueue<string> Heads = new ConcurrentQueue<string>();
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
     public EwsStandInServer(X509Certificate2 certificate) {
@@ -35,7 +36,7 @@ public class EwsStandInServer {
         listener.Start();
         Thread t = new Thread(Accept); t.IsBackground = true; t.Start();
     }
-    public void Stop() { end.Set(); listener.Stop(); }
+    public void Stop() { listener.Stop(); }
     private void Accept() {
         while (true) {
             TcpClient c;
@@ -64,7 +65,11 @@ public class EwsStandInServer {
             Requests.Enqueue(Encoding.UTF8.GetString(body));
             EwsStandInReply r;
             if (!Replies.TryDequeue(out r)) { r = new EwsStandInReply(); r.Status = 500; r.Type = "text/plain"; r.Body = "no reply left"; }
-            if (r.Mode == "hang") { end.WaitOne(60000); return; }
+            if (r.Mode == "hang") {
+                // Until the other side has gone, whichever way
+                try { s.ReadByte(); } catch { }
+                Interlocked.Increment(ref Left); return;
+            }
             if (r.Mode == "drop") { return; }
             byte[] answer = Encoding.UTF8.GetBytes(r.Body);
             byte[] first = Encoding.ASCII.GetBytes("HTTP/1.1 " + r.Status + " X\r\nContent-Type: " + r.Type + "\r\nContent-Length: " + answer.Length + "\r\n" + r.Header + "\r\n");
@@ -134,10 +139,10 @@ $script:AnswerBox = {
         $all = if ($op.LocalName -eq 'FindFolder') {
             foreach ($id in $script:Box.Folders.Keys) { $f = $script:Box.Folders[$id]; if ($f.Root -ceq $p.Id) { "<t:Folder><t:FolderId Id=`"$id`"/><t:ParentFolderId Id=`"$($f.Above)`"/><t:DisplayName>$(& $x $f.Name)</t:DisplayName></t:Folder>" } }
         } else {
-            $mid = @(Get-EwsNode $op ".//t:IsEqualTo[t:FieldURI/@FieldURI='message:InternetMessageId']//t:Constant" | ForEach-Object { $_.Value })
+            $mid = @(Get-EwsNode $op ".//t:Contains[t:FieldURI/@FieldURI='message:InternetMessageId']/t:Constant" | ForEach-Object { $_.Value })
             $keys = @(Get-EwsNode $op ".//t:IsEqualTo[t:ExtendedFieldURI/@PropertyId='35']//t:Constant" | ForEach-Object { $_.Value })
             foreach ($i in $script:Box.Items) {
-                if ($i.Folder -cne $p.Id -or ($mid -and $i.Mid -ne $mid[0]) -or ($keys -and $i.Key -cnotin $keys)) { continue }
+                if ($i.Folder -cne $p.Id -or ($mid -and $i.Mid.IndexOf($mid[0], [StringComparison]::OrdinalIgnoreCase) -lt 0) -or ($keys -and $i.Key -cnotin $keys)) { continue }
                 $kind = if ($i.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
                 $key = if ($i.Key) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($i.Key)</t:Value></t:ExtendedProperty>" } else { '' }
                 "<t:$kind><t:ItemId Id=`"$($i.Id)`"/><t:ParentFolderId Id=`"$($i.Folder)`"/><t:ItemClass>$($i.Class)</t:ItemClass><t:Subject>$(& $x $i.Subject)</t:Subject><t:DateTimeReceived>2026-12-24T01:02:03Z</t:DateTimeReceived><t:HasAttachments>false</t:HasAttachments>$key<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>U0s=</t:Value></t:ExtendedProperty><t:From><t:Mailbox><t:Name>$(& $x '=N')</t:Name><t:EmailAddress>s@x.test</t:EmailAddress></t:Mailbox></t:From><t:InternetMessageId>$(& $x $i.Mid)</t:InternetMessageId></t:$kind>"

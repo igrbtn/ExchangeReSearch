@@ -23,9 +23,10 @@ function Initialize-SettingsTab {
     $ui.BtnDiscard.Add_Click({ Show-SettingsTab; Show-SettingsResult -Text 'Changes discarded' })
     $ui.BtnOpenFolder.Add_Click({ Open-DataFolder })
     # Last answer about the EWS address, and the jobs that run
-    $script:App.Ews = @{ Answer = $null; Job = $null; RightsJob = $null }
+    $script:App.Ews = @{ Answer = $null; Job = $null; RightsJob = $null; Field = '' }
     $ui.BtnEwsTest.Add_Click({ if ($script:App.Ews.Job) { Stop-EwsCheck } else { Update-EwsCheck } })
     $ui.BtnEwsTrust.Add_Click({ Set-CertificateTrust })
+    $ui.TxtEws.Add_TextChanged({ Clear-EwsAnswer })
     $ui.BtnRights.Add_Click({ if ($script:App.Ews.RightsJob) { Stop-RightsCheck } else { Update-RightsCheck } })
     Show-EwsState -Text 'Not checked yet'
     Show-RightsState -Text 'Rights: not checked yet'
@@ -154,6 +155,16 @@ function Show-EwsState {
     $ui.BtnEwsTrust.Visibility = if ($trust) { 'Visible' } else { 'Collapsed' }
 }
 
+function Clear-EwsAnswer {
+    # The field has another address than the one that was checked
+    [CmdletBinding()]
+    param()
+    if (-not ($script:App.Ews.Answer -or $script:App.Ews.Job)) { return }
+    if ("$($script:App.Ui.Settings.TxtEws.Text)".Trim() -ceq $script:App.Ews.Field) { return }
+    Stop-EwsCheck
+    Show-EwsState -Text 'Not checked yet: the address was changed'
+}
+
 function Update-EwsCheck {
     # The address in the field, also one that is not saved; without one it is looked for
     [CmdletBinding()]
@@ -163,6 +174,7 @@ function Update-EwsCheck {
     if ($wrong) { Show-EwsState -Text $wrong -Level Error; return }
     if (-not $address -and -not $script:AppState.Connected) { Show-EwsState -Text 'Connect to a server to find the address, or type it here'; return }
     $request = New-EwsCheckRequest -Address $address -Server "$($script:AppState.Server)" -Trusted @((Get-AppSettings).TrustedCertificates)
+    $script:App.Ews.Field = $address
     try {
         $script:App.Ews.Job = Start-Request -Request $request -OnComplete {
             param($result)

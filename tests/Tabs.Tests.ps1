@@ -469,6 +469,23 @@ Describe 'The EWS address in Settings' {
         & $script:Ews | Should -Be 'Error|Not checked: broken|Test|Collapsed'
     }
 
+    It 'another address in the field: the last answer does not count any more, not for Check rights either' {
+        $script:Tab.TxtEws.Text = 'https://mail.x.test/EWS/Exchange.asmx'
+        & $script:Click 'BtnEwsTest'
+        & $script:Bring 'EwsCheck' (& $script:Found @{ Address = 'https://mail.x.test/EWS/Exchange.asmx'; ByPin = $true })
+        # A space is no other address
+        $script:Tab.TxtEws.Text = 'https://mail.x.test/EWS/Exchange.asmx '
+        $script:App.Ews.Answer | Should -Not -BeNullOrEmpty
+        $script:Tab.TxtEws.Text = 'https://other.x.test/EWS/Exchange.asmx'
+        & $script:Ews | Should -Be '|Not checked yet: the address was changed|Test|Collapsed'
+        & $script:Click 'BtnRights'
+        (& $script:LastJob 'Rights').Request.Parameters.EwsAddress | Should -Be ''
+        # A check that still runs is for the former address
+        & $script:Click 'BtnEwsTest'
+        $script:Tab.TxtEws.Text = 'https://third.x.test/EWS/Exchange.asmx'
+        & $script:Ews | Should -Be '|Not checked yet: the address was changed|Test|Collapsed'
+    }
+
     It 'the button stops a running check' {
         & $script:Connected
         & $script:Click 'BtnEwsTest'

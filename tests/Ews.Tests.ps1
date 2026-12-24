@@ -74,6 +74,14 @@ Describe 'The certificate' {
         "$($r.Ok) $($r.ByPin) $($r.Text)" | Should -Be 'True True '
     }
 
+    # .NET checks the certificate for every request here, .NET Framework 4.8 too: it opens a new connection each time
+    It 'the second test of the same server says it too' {
+        & $script:Say @{ Body = $script:FolderOk }, @{ Body = $script:FolderOk }
+        $null = & $script:Test
+        $r = & $script:Test
+        "$($r.Ok) $($r.ByPin) $($r.Thumbprint) $($r.Sha256)" | Should -Be "True True $($script:Cert.Thumbprint) $script:Pin"
+    }
+
     It 'trust is for one certificate of one server: <Name>' -TestCases @(
         @{ Name = 'another certificate'; Entry = { "localhost:$($script:Server.Port)|$('0' * 64)" } }
         @{ Name = 'another server'; Entry = { "other.x.test|$script:Pin" } }
@@ -83,6 +91,8 @@ Describe 'The certificate' {
         $script:Server.Requests.Count | Should -Be 0
     }
 
+    # Guards the result. That .NET opens a new connection for each request would be enough for it
+    # today; ConnectionGroupName in Send-EwsBytes says the same in case it does not some day
     It 'a connection that the trust has opened does not serve a request without it' {
         & $script:Say @{ Body = $script:FolderOk }, @{ Body = $script:FolderOk }
         (& $script:Test).Ok | Should -BeTrue
@@ -119,7 +129,7 @@ Describe 'What a server answers' {
         @{ Name = 'no such page'; Reply = @{ Status = 404; Type = 'text/html'; Body = '<p>' }; Kind = 'NotEws'; Text = '*HTTP 404*' }
         @{ Name = 'an XML of something else'; Reply = @{ Body = '<a/>' }; Kind = 'NotEws'; Text = '*not to what was asked*' }
         @{ Name = 'an XML that ends too early'; Reply = @{ Body = '<a><b>' }; Kind = 'Cut'; Text = '*damaged or not complete' }
-        @{ Name = 'half of the answer'; Reply = @{ Body = ('x' * 5000); Mode = 'cut' }; Kind = 'Cut'; Text = '*' }
+        @{ Name = 'half of the answer'; Reply = @{ Body = ('x' * 5000); Mode = 'cut' }; Kind = 'Cut'; Text = 'The connection to * broke: *' }
         @{ Name = 'the end of the connection'; Reply = @{ Mode = 'drop' }; Kind = 'Cut'; Text = '*' }
     ) {
         & $script:Say $Reply
@@ -203,9 +213,13 @@ Describe 'A mailbox over the wire' {
     It 'a server that is silent: TimedOut after the time that is set' {
         & $script:Say @{ Mode = 'hang' }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $r = & $script:Search @{ TimeoutSec = 2 }
+        # Long enough for Windows to find out that localhost does not answer over IPv6
+        $r = & $script:Search @{ TimeoutSec = 6 }
         "$($r.State) $($r.Kind)" | Should -Be 'NotChecked TimedOut'
-        $sw.Elapsed.TotalSeconds | Should -BeLessThan 8
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 12
+        # The request is given up, not left behind on an open connection
+        while ($script:Server.Left -eq 0 -and $sw.Elapsed.TotalSeconds -lt 16) { Start-Sleep -Milliseconds 50 }
+        $script:Server.Left | Should -Be 1
     }
 
     It 'an answer cut in the middle, and a refusal' {

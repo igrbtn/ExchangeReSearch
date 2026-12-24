@@ -5,8 +5,9 @@
 .DESCRIPTION
     A mailbox ends in one of two states, docs/design.md, section 3: Checked, when every folder
     of the mailbox, of its archive and of Recoverable Items of both has answered to the last
-    page, and NotChecked with a kind and a reason in every other case, also when something
-    was found in it. Only Checked with nothing found means that the message is not there.
+    page twice in a row with the same folders and messages, and NotChecked with a kind and a
+    reason in every other case, also when something was found in it. Only Checked with nothing
+    found means that the message is not there.
     Everything here reads. Texts of messages are data: they are never run or built into a
     command.
 #>
@@ -19,9 +20,11 @@ function New-SearchCondition {
         Check and tidy the conditions of a search. Throws with the reason when they cannot be
         used. All that are given must be met.
     .PARAMETER MessageId
-        Spaces around it are cut and <> are added: Exchange answers 0 without them, no error.
+        With <> or without. The sender decides about this header: it can have no brackets or
+        two pairs. A mailbox keeps it as it came, the SMTP answer of the server adds a pair.
+        So the text inside is looked for, and Test-MessageId drops the longer ones around it.
     .PARAMETER Sender
-        Part of the name or address in From or Sender.
+        Part of the name or of the address in From or Sender, not both as in 'Name <address>'.
     .PARAMETER Subject
         Part of the subject. Case does not matter.
     .PARAMETER ReceivedFrom
@@ -36,22 +39,36 @@ function New-SearchCondition {
 
     $id = "$MessageId".Trim()
     if ($id) {
-        $id = "<$($id.TrimStart('<').TrimEnd('>').Trim())>"
-        if ($id -match '^<>$|^<.*[<>\s].*>$') { throw "'$MessageId' is not a MessageId such as <name@contoso.com>" }
+        foreach ($c in $id.ToCharArray()) { if ([int]$c -lt 32 -or [int]$c -gt 126) { throw "The MessageId has a character in it that does not belong there: U+$(([int]$c).ToString('X4')). Copy it again, or type it" } }
+        $id = $id.TrimStart('<').TrimEnd('>').Trim()
+        if (-not $id -or $id -match '[<>]') { throw "'$MessageId' is not one MessageId such as <name@contoso.com>" }
     }
     $who = "$Sender".Trim()
     $what = "$Subject".Trim()
     $keys = @($MeetingKey | Where-Object { $_ } | Select-Object -Unique)
     # Dates or an attachment alone would match half of a mailbox
     if (-not ($id -or $who -or $what -or $keys)) { throw 'Enter a MessageId, a sender or a subject' }
-    foreach ($text in $id, $who, $what) {
+    if ($who -match '[<>]') { throw 'Enter the name or the address of the sender, not both: no < and >' }
+    foreach ($text in $who, $what) {
         foreach ($c in $text.ToCharArray()) { if ([int]$c -lt 32) { throw 'The text has a control character in it, such as a line break or a tab' } }
     }
     foreach ($key in $keys) { try { $null = [Convert]::FromBase64String($key) } catch { throw 'A key of a meeting is not valid' } }
     $from = if ($null -ne $ReceivedFrom) { ([datetime]$ReceivedFrom).ToUniversalTime() }
     $before = if ($null -ne $ReceivedBefore) { ([datetime]$ReceivedBefore).ToUniversalTime() }
+    # Whole seconds are sent: the end is rounded up, or the mail of its last second would be missed
+    if ($before -and $before.Ticks % [timespan]::TicksPerSecond) { $before = $before.AddTicks([timespan]::TicksPerSecond - $before.Ticks % [timespan]::TicksPerSecond) }
     if ($from -and $before -and $from -ge $before) { throw 'The end of the time is not after its start' }
     @{ MessageId = $id; Sender = $who; Subject = $what; From = $from; Before = $before; HasAttachment = $(if ($null -ne $HasAttachment) { [bool]$HasAttachment }); MeetingKey = $keys }
+}
+
+function Test-MessageId {
+    # The server looks for a part of the text: a@x.test is also in <data@x.test>. Only what ends where the id ends is it
+    [CmdletBinding()]
+    param([string]$Text, [Parameter(Mandatory)][string]$Id)
+    # FindItem cuts texts after 255 characters. The server has compared the whole one
+    if ($Text.Length -ge 255) { return $true }
+    $more = "[\w!#`$%&'*+/=?^``{|}~.@-]"
+    $Text -match "(?<!$more)$([regex]::Escape($Id))(?!$more)"
 }
 
 # Where a sender can be: the field From, then the name and the address of From and of Sender
@@ -91,7 +108,7 @@ function Add-EwsCondition {
     $c = $Condition
     $count = @($c.MessageId, $c.Sender, $c.Subject, $c.From, $c.Before | Where-Object { $_ }).Count + [int]($null -ne $c.HasAttachment)
     $all = & $group $restriction 't:And' $count
-    if ($c.MessageId) { & $compare $all 't:IsEqualTo' $c.MessageId 'message:InternetMessageId' }
+    if ($c.MessageId) { & $contains $all $c.MessageId 'message:InternetMessageId' }
     if ($c.Subject) { & $contains $all $c.Subject 'item:Subject' }
     if ($c.Sender) {
         $any = Add-EwsNode $all 't:Or'
@@ -140,7 +157,9 @@ function New-EwsFindRequest {
 }
 
 function Read-EwsPage {
-    # One request for the next page of these reads (Read-EwsList), all at the same offset
+    # One request for the next page of these reads (Read-EwsList), all at the same offset. Each
+    # page starts with the last entry of the one before: a folder that has changed between them
+    # is noticed, also when the number of its entries is the same
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Ask, [Parameter(Mandatory)][array]$Read)
 
@@ -149,11 +168,11 @@ function Read-EwsPage {
     $answers = @(Get-EwsNode $doc '//m:ResponseMessages/*')
     if ($answers.Count -ne $Read.Count) { throw (New-EwsFailure -Kind Partial -Text "The server answered for $($answers.Count) of $($Read.Count) folders") }
     $again = {
-        # Mail came or went between two pages: from the beginning, a few times
+        # Something came or went between two pages: from the beginning, a few times
         param($R)
         $R.Tries++
         if ($R.Tries -gt 3) { $R.Error = 'the folder kept changing while it was read'; $R.Kind = 'Partial'; return }
-        $R.Nodes.Clear(); $R.Offset = 0; $R.Total = -1
+        $R.Nodes.Clear(); $R.Offset = $R.Next = 0; $R.Total = -1; $R.Last = ''
     }
     for ($i = 0; $i -lt $Read.Count; $i++) {
         $r = $Read[$i]
@@ -169,10 +188,19 @@ function Read-EwsPage {
         if ($list.Count -ne 1 -or -not [int]::TryParse($list[0].GetAttribute('TotalItemsInView'), [ref]$total)) { $r.Error = 'the answer has no list in it'; $r.Kind = 'Partial'; continue }
         if ($r.Total -ge 0 -and $r.Total -ne $total) { & $again $r; continue }
         $r.Total = $total
+        $first = $true
+        $moved = $false
         foreach ($node in Get-EwsNode $list[0] './t:Folders/* | ./t:Items/*') {
             $id = Get-EwsNode $node './t:FolderId | ./t:ItemId'
-            if ($id) { $r.Nodes[$id.GetAttribute('Id')] = $node }
+            if (-not $id) { continue }
+            $id = $id.GetAttribute('Id')
+            if ($first -and $r.Last -and $id -cne $r.Last) { $moved = $true; break }
+            $first = $false
+            $r.Nodes[$id] = $node
+            $last = $id
         }
+        if ($moved) { & $again $r; continue }
+        if (-not $first) { $r.Last = $last }
         if ($list[0].GetAttribute('IncludesLastItemInRange') -ceq 'true') {
             if ($r.Nodes.Count -eq $total) { $r.Done = $true } else { & $again $r }
             continue
@@ -180,8 +208,9 @@ function Read-EwsPage {
         $next = 0
         $go = [int]::TryParse($list[0].GetAttribute('IndexedPagingOffset'), [ref]$next)
         # The server shares its limit among the folders of a request: the last ones may have got nothing yet
-        if (-not $go -or $next -lt $r.Offset -or ($next -eq $r.Offset -and $Read.Count -eq 1)) { $r.Error = 'the server did not give the next page'; $r.Kind = 'Partial'; continue }
-        $r.Offset = $next
+        if (-not $go -or $next -lt $r.Next -or ($next -eq $r.Next -and $Read.Count -eq 1)) { $r.Error = 'the server did not give the next page'; $r.Kind = 'Partial'; continue }
+        $r.Next = $next
+        $r.Offset = [math]::Max(0, $next - 1)
     }
 }
 
@@ -197,7 +226,7 @@ function Read-EwsList {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Ask, [Parameter(Mandatory)][string[]]$Parent)
 
     # Ids differ in upper and lower case only: the tables of PowerShell would mix them up
-    $reads = @(foreach ($p in $Parent) { @{ Parent = $p; Nodes = (New-Object System.Collections.Specialized.OrderedDictionary); Offset = 0; Total = -1; Tries = 0; Done = $false; Error = ''; Kind = '' } })
+    $reads = @(foreach ($p in $Parent) { @{ Parent = $p; Nodes = (New-Object System.Collections.Specialized.OrderedDictionary); Offset = 0; Next = 0; Last = ''; Total = -1; Tries = 0; Done = $false; Error = ''; Kind = '' } })
     for ($i = 0; $i -lt $reads.Count; $i += $script:EwsParents) {
         Read-EwsPage -Connection $Connection -Ask $Ask -Read @($reads[$i..([math]::Min($i + $script:EwsParents, $reads.Count) - 1)])
     }
@@ -282,20 +311,18 @@ function Get-EwsFolderPath {
     Write-Output -InputObject $paths -NoEnumerate
 }
 
-function Search-EwsMailbox {
+# Passes over a mailbox until two in a row are the same
+$script:EwsPasses = 5
+
+function Read-EwsMailbox {
     <#
     .SYNOPSIS
-        Look for messages in every folder of one mailbox. Returns Address, State (Checked or
-        NotChecked), Kind and Reason of what was not read, and Found. Never throws: whatever
-        goes wrong makes the mailbox NotChecked.
-    .PARAMETER HasArchive
-        From the properties of the mailbox (Get-MailboxFact). An archive that is there and
-        cannot be read makes the mailbox NotChecked.
+        One pass over all folders of a mailbox. Fills Pass: Found (by id), Missing (what was
+        not read) and Seen (ids of the folders and of what was found).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition)
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Pass)
 
-    $result = New-MailboxResult -Address $Address
     $places = @(
         @{ Root = 'msgfolderroot'; Name = 'mailbox'; Archive = $false; Recoverable = $false }
         @{ Root = 'recoverableitemsroot'; Name = 'Recoverable Items'; Archive = $false; Recoverable = $true }
@@ -304,50 +331,92 @@ function Search-EwsMailbox {
             @{ Root = 'archiverecoverableitemsroot'; Name = 'Recoverable Items of the archive'; Archive = $true; Recoverable = $true }
         }
     )
-    $found = New-Object System.Collections.Specialized.OrderedDictionary
-    $missing = New-Object System.Collections.ArrayList
+    $found = $Pass.Found
+    $missing = $Pass.Missing
     $miss = { param($Place, $Kind, $Text) $null = $missing.Add([PSCustomObject]@{ Kind = $(if ($Place.Archive) { 'Archive' } else { $Kind }); Text = "$($Place.Name): $Text" }) }
     $take = {
         param($Place, [hashtable]$Ask)
         foreach ($r in Read-EwsList -Connection $Connection -Ask ($Ask + @{ Name = 'FindItem'; Mailbox = $Address }) -Parent $Place.Parents) {
             if ($r.Error) { & $miss $Place $r.Kind "$(if ($Place.Paths.ContainsKey($r.Parent)) { $Place.Paths[$r.Parent] } else { '\' }): $($r.Error)" }
-            foreach ($id in $r.Nodes.Keys) { if (-not $found.Contains($id)) { $found[$id] = ConvertFrom-EwsItem -Node $r.Nodes[$id] -Address $Address -Place $Place -Paths $Place.Paths } }
+            foreach ($id in $r.Nodes.Keys) {
+                if ($found.Contains($id)) { continue }
+                $item = ConvertFrom-EwsItem -Node $r.Nodes[$id] -Address $Address -Place $Place -Paths $Place.Paths
+                if ($Ask.Condition -and $Ask.Condition.MessageId -and -not (Test-MessageId -Text $item.MessageId -Id $Ask.Condition.MessageId)) { continue }
+                $found[$id] = $item
+            }
         }
     }
-    try {
-        $plain = $Condition.MessageId -or $Condition.Sender -or $Condition.Subject
-        foreach ($place in $places) {
-            $list = Read-EwsList -Connection $Connection -Ask @{ Name = 'FindFolder'; Mailbox = $Address } -Parent $place.Root
-            if ($list.Error) { & $miss $place $list.Kind $list.Error }
-            $place.Paths = Get-EwsFolderPath -Nodes $list.Nodes
-            # FindFolder does not return the folder it starts from
-            $place.Parents = @($place.Root) + @($list.Nodes.Keys)
-            if ($plain) { & $take $place @{ Condition = $Condition } }
+    $folders = @()
+    $plain = $Condition.MessageId -or $Condition.Sender -or $Condition.Subject
+    foreach ($place in $places) {
+        $list = Read-EwsList -Connection $Connection -Ask @{ Name = 'FindFolder'; Mailbox = $Address } -Parent $place.Root
+        if ($list.Error) { & $miss $place $list.Kind $list.Error }
+        $place.Paths = Get-EwsFolderPath -Nodes $list.Nodes
+        $folders += @($list.Nodes.Keys)
+        # FindFolder does not return the folder it starts from
+        $place.Parents = @($place.Root) + @($list.Nodes.Keys)
+        if ($plain) { & $take $place @{ Condition = $Condition } }
+    }
+    # An invitation leaves an entry in the calendar that has no MessageId
+    $keys = @(@($Condition.MeetingKey) + @($found.Values | Where-Object { $_.ItemClass -like 'IPM.Schedule.Meeting*' } | ForEach-Object { $_.MeetingKey }) | Where-Object { $_ } | Select-Object -Unique)
+    for ($i = 0; $i -lt $keys.Count; $i += 20) {
+        $some = @($keys[$i..([math]::Min($i + 20, $keys.Count) - 1)])
+        $before = @($found.Keys)
+        foreach ($place in $places) { & $take $place @{ Key = $some } }
+        # Another mail about the same meeting was not asked for
+        foreach ($id in @($found.Keys)) { if ($found[$id].ItemClass -notlike 'IPM.Appointment*' -and $before -cnotcontains $id) { $found.Remove($id) } }
+    }
+    foreach ($item in $found.Values) { if ($item.ItemClass -like 'IPM.Appointment*' -and $keys -ccontains $item.MeetingKey) { $item.Type = 'Meeting' } }
+    $all = [string[]]@(@($folders) + '/' + @($found.Values | ForEach-Object { "$($_.FolderId)/$($_.ItemId)" }))
+    [array]::Sort($all, [System.StringComparer]::Ordinal)
+    $Pass.Seen = $all -join "`n"
+}
+
+function Search-EwsMailbox {
+    <#
+    .SYNOPSIS
+        Look for messages in every folder of one mailbox. Returns Address, State (Checked or
+        NotChecked), Kind and Reason of what was not read, and Found. Never throws: whatever
+        goes wrong makes the mailbox NotChecked.
+    .DESCRIPTION
+        The mailbox is in use meanwhile: a message can move from a folder that was not read yet
+        into one that was. So all of it is read again until two passes in a row are the same.
+    .PARAMETER HasArchive
+        From the properties of the mailbox (Get-MailboxFact). An archive that is there and
+        cannot be read makes the mailbox NotChecked.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition)
+
+    $result = New-MailboxResult -Address $Address
+    $seen = $null
+    for ($n = 1; ; $n++) {
+        $pass = @{ Found = (New-Object System.Collections.Specialized.OrderedDictionary); Missing = (New-Object System.Collections.ArrayList); Seen = '' }
+        try { Read-EwsMailbox -Connection $Connection -Address $Address -HasArchive $HasArchive -Condition $Condition -Pass $pass }
+        catch {
+            $f = Get-EwsFailure $_
+            $null = $pass.Missing.Add([PSCustomObject]@{ Kind = $f.Kind; Text = $f.Text })
         }
-        # An invitation leaves an entry in the calendar that has no MessageId
-        $keys = @(@($Condition.MeetingKey) + @($found.Values | Where-Object { $_.ItemClass -like 'IPM.Schedule.Meeting*' } | ForEach-Object { $_.MeetingKey }) | Where-Object { $_ } | Select-Object -Unique)
-        for ($i = 0; $i -lt $keys.Count; $i += 20) {
-            $some = @($keys[$i..([math]::Min($i + 20, $keys.Count) - 1)])
-            $before = @($found.Keys)
-            foreach ($place in $places) { & $take $place @{ Key = $some } }
-            # Another mail about the same meeting was not asked for
-            foreach ($id in @($found.Keys)) { if ($found[$id].ItemClass -notlike 'IPM.Appointment*' -and $before -cnotcontains $id) { $found.Remove($id) } }
+        $same = $pass.Seen -ceq $seen
+        $seen = $pass.Seen
+        $missing = @($pass.Missing)
+        if ($missing.Count -eq 0 -and -not $same -and $n -ge $script:EwsPasses) {
+            $missing = @([PSCustomObject]@{ Kind = 'Partial'; Text = "the mailbox kept changing while it was read, $n times" })
         }
-        foreach ($item in $found.Values) { if ($item.ItemClass -like 'IPM.Appointment*' -and $keys -ccontains $item.MeetingKey) { $item.Type = 'Meeting' } }
+        if ($missing.Count -gt 0) {
+            # What an earlier pass has found is not hidden by one that broke off
+            if ($pass.Found.Count -ge @($result.Found).Count) { $result.Found = @($pass.Found.Values) }
+            $result.Kind = $missing[0].Kind
+            $result.Reason = "$($missing[0].Text)$(if ($missing.Count -gt 1) { " (and $($missing.Count - 1) more)" })"
+            return $result
+        }
+        $result.Found = @($pass.Found.Values)
+        if ($same) {
+            $result.State = 'Checked'
+            $result.Kind = $result.Reason = ''
+            return $result
+        }
     }
-    catch {
-        $f = Get-EwsFailure $_
-        $null = $missing.Add([PSCustomObject]@{ Kind = $f.Kind; Text = $f.Text })
-    }
-    $result.Found = @($found.Values)
-    if ($missing.Count -gt 0) {
-        $result.Kind = $missing[0].Kind
-        $result.Reason = "$($missing[0].Text)$(if ($missing.Count -gt 1) { " (and $($missing.Count - 1) more)" })"
-    } else {
-        $result.State = 'Checked'
-        $result.Kind = $result.Reason = ''
-    }
-    $result
 }
 
 # --- Many mailboxes ----------------------------------------------------------
@@ -358,12 +427,16 @@ function New-SearchProgress {
         Results of a search by address, shared with the job that fills it. Every mailbox is in
         it from the start as NotChecked, so none is lost when the job is stopped.
     .PARAMETER Mailbox
-        Rows with Address and HasArchive.
+        Rows with Address and HasArchive. The same address twice is an error: the number of
+        results would be smaller than the number of mailboxes that were asked for.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][array]$Mailbox)
     $progress = [hashtable]::Synchronized(@{})
-    foreach ($m in $Mailbox) { $progress["$($m.Address)"] = New-MailboxResult -Address $m.Address }
+    foreach ($m in $Mailbox) {
+        if ($progress.ContainsKey("$($m.Address)")) { throw "The mailbox $($m.Address) is in the list twice" }
+        $progress["$($m.Address)"] = New-MailboxResult -Address $m.Address
+    }
     $progress
 }
 
@@ -391,7 +464,9 @@ function Get-SearchSummary {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Progress)
-    $all = @($Progress.Values)
+    # The job writes into the table at the same time
+    [System.Threading.Monitor]::Enter($Progress.SyncRoot)
+    try { $all = @($Progress.Values) } finally { [System.Threading.Monitor]::Exit($Progress.SyncRoot) }
     $read = @($all | Where-Object { $_.State -eq 'Checked' }).Count
     $items = @($all | ForEach-Object { $_.Found } | Where-Object { $_ }).Count
     [PSCustomObject]@{ Mailboxes = $all.Count; Checked = $read; NotChecked = $all.Count - $read; Messages = $items; Clean = $all.Count -gt 0 -and $read -eq $all.Count -and $items -eq 0 }

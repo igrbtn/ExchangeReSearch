@@ -223,7 +223,6 @@ function Send-EwsBytes {
         $stream = $response.GetResponseStream()
         $buffer = New-Object byte[] 65536
         while (($n = Wait-EwsTask -Task $stream.ReadAsync($buffer, 0, $buffer.Length) -Until $until -Late $late) -gt 0) { $body.Write($buffer, 0, $n) }
-        if ($response.ContentLength -gt $body.Length) { throw (New-EwsFailure -Kind Cut -Text "The answer of $name ended after $($body.Length) of $($response.ContentLength) bytes") }
         $whole = $true
         [PSCustomObject]@{ Status = [int]$response.StatusCode; Type = "$($response.ContentType)"; Body = $body.ToArray(); Certificate = $check }
     }
