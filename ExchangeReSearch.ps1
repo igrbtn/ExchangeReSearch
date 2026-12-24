@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    EXRESearcher v1.4 - Exchange Content Search & Cleanup GUI.
+    ExchangeReSearch v1.4 - Exchange Content Search & Cleanup GUI.
 .DESCRIPTION
     WinForms GUI for searching mailbox content, compliance searches,
     and organization-wide message deletion (phishing/malware cleanup).
@@ -258,10 +258,10 @@ function Start-WhatIfJob {
 # MAIN GUI
 # ═══════════════════════════════════════════════════════════════════════════════
 
-function Show-EXRESearcherGUI {
+function Show-ExchangeReSearchGUI {
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'EXRESearcher v1.4 - Exchange Content Search & Cleanup'
+    $form.Text = 'ExchangeReSearch v1.4 - Exchange Content Search & Cleanup'
     $form.Size = New-Object System.Drawing.Size(1400, 900)
     $form.MinimumSize = New-Object System.Drawing.Size(1100, 700)
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
@@ -2254,5 +2254,5 @@ function Show-EXRESearcherGUI {
 # ═══════════════════════════════════════════════════════════════════════════════
 
 if ($MyInvocation.InvocationName -ne '.') {
-    Show-EXRESearcherGUI
+    Show-ExchangeReSearchGUI
 }

@@ -1,4 +1,8 @@
-# EXRESearcher
+# ExchangeReSearch
+
+Класс: A
+
+Прежнее имя - EXRESearcher; настройки и журнал остались в `%APPDATA%\EXRESearcher`. Идёт переработка: `docs/decisions.md`.
 
 ## Overview
 GUI для поиска содержимого почтовых ящиков Exchange и массового удаления сообщений (фишинг/малвара). Search-Mailbox, In-Place eDiscovery, org-wide delete. Все асинхронно через runspaces.
@@ -6,7 +10,7 @@ GUI для поиска содержимого почтовых ящиков Exc
 ## Quick Start
 ```powershell
 # GUI
-.\EXRESearcher.ps1
+.\ExchangeReSearch.ps1
 
 # Тесты
 Invoke-Pester -Path ./tests/
@@ -19,7 +23,7 @@ Invoke-Pester -Path ./tests/
 - `Settings.ps1` — настройки, кэш, аудит-лог оператора
 - `AsyncRunner.ps1` — async framework: runspaces, job tracker, progress bar, job console
 
-### GUI (EXRESearcher.ps1) — 6 вкладок:
+### GUI (ExchangeReSearch.ps1) — 6 вкладок:
 1. **Mailbox Search** — Search-Mailbox с KQL-фильтрами: subject, from, to, keywords, attachment, messageid, даты. Действия: Estimate / Log / Copy / Delete
 2. **Org-Wide Delete** — поиск и удаление по ВСЕМ ящикам организации (батчами). Двойное подтверждение, safety check
 3. **eDiscovery** — In-Place eDiscovery (New-MailboxSearch): создание, мониторинг, управление compliance-поисками
@@ -46,7 +50,7 @@ Invoke-Pester -Path ./tests/
 
 ## Testing
 - Framework: Pester v5
-- `tests/EXRESearcher.Tests.ps1`
+- `tests/ExchangeReSearch.Tests.ps1`
 
 ## Versioning
 - Текущая версия: 1.4.0

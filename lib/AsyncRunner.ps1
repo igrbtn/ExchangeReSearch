@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Async execution framework for EXRESearcher WinForms GUI.
+    Async execution framework for ExchangeReSearch WinForms GUI.
     Uses PowerShell runspaces with form timer polling for thread-safe UI updates.
 #>
 

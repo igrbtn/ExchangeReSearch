@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Core Exchange content search functions for EXRESearcher.
+    Core Exchange content search functions for ExchangeReSearch.
     Search-Mailbox, ComplianceSearch, mailbox enumeration, bulk operations.
 #>
 
@@ -129,13 +129,13 @@ function Initialize-EwsCertPolicy {
         Valid certs always pass; invalid ones pass only while TrustAllCerts
         is enabled (default; set EXRE_STRICT_TLS=1 to enforce validation).
     #>
-    if (-not ('EXRESearcher.CertPolicy' -as [type])) {
+    if (-not ('ExchangeReSearch.CertPolicy' -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
 using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
-namespace EXRESearcher {
+namespace ExchangeReSearch {
     public static class CertPolicy {
         public static bool TrustAllCerts = true;
         public static void Install() {
@@ -149,8 +149,8 @@ namespace EXRESearcher {
 }
 "@
     }
-    [EXRESearcher.CertPolicy]::TrustAllCerts = ($env:EXRE_STRICT_TLS -ne '1')
-    [EXRESearcher.CertPolicy]::Install()
+    [ExchangeReSearch.CertPolicy]::TrustAllCerts = ($env:EXRE_STRICT_TLS -ne '1')
+    [ExchangeReSearch.CertPolicy]::Install()
 }
 
 # Well-known folder paths -> EWS distinguished folder IDs

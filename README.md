@@ -1,4 +1,6 @@
-# EXRESearcher
+# ExchangeReSearch
+
+Formerly EXRESearcher. The settings and the audit log stay in `%APPDATA%\EXRESearcher`.
 
 > [!CAUTION]
 > **v1.4.0: do not press WhatIf in the Org-Wide Delete confirmation dialog, nor in the Show Script window it opens. It does not simulate, it runs the real deletion.**
@@ -36,10 +38,10 @@ PowerShell GUI for Exchange mailbox content search, eDiscovery, and organization
 ### Launch
 ```powershell
 # From Exchange Management Shell (recommended — auto-detects servers)
-.\EXRESearcher.ps1
+.\ExchangeReSearch.ps1
 
 # Or from regular PowerShell (manual server entry)
-.\EXRESearcher.ps1
+.\ExchangeReSearch.ps1
 ```
 
 **If launched from EMS**: automatically discovers Exchange servers, picks the local one, and connects — ready to use immediately.
@@ -188,14 +190,14 @@ Click **Check Permissions** button to verify your RBAC roles and find the Discov
 ## Project Structure
 
 ```
-EXRESearcher/
-├── EXRESearcher.ps1        # GUI (WinForms) — 6 tabs, async
+ExchangeReSearch/
+├── ExchangeReSearch.ps1        # GUI (WinForms) — 6 tabs, async
 ├── lib/
 │   ├── Core.ps1            # Exchange functions (search, eDiscovery, org-wide, folder cleanup, duplicates)
 │   ├── Settings.ps1        # Settings, cache, operator audit log
 │   └── AsyncRunner.ps1     # Async framework (runspaces, progress, job console)
 ├── tests/
-│   └── EXRESearcher.Tests.ps1
+│   └── ExchangeReSearch.Tests.ps1
 ├── CLAUDE.md
 ├── .env.example
 └── .gitignore

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Pester v5 tests for EXRESearcher.
+    Pester v5 tests for ExchangeReSearch.
     Tests core functions that don't require Exchange connectivity.
 #>
 
@@ -140,11 +140,11 @@ Describe 'Write-SearchLog' {
 Describe 'GUI Function Existence' -Skip:($env:OS -ne 'Windows_NT') {
     BeforeAll {
         # Load main script as dot-source (won't launch GUI due to InvocationName check)
-        . "$scriptRoot/EXRESearcher.ps1"
+        . "$scriptRoot/ExchangeReSearch.ps1"
     }
 
-    It 'Show-EXRESearcherGUI function exists' {
-        Get-Command Show-EXRESearcherGUI -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
+    It 'Show-ExchangeReSearchGUI function exists' {
+        Get-Command Show-ExchangeReSearchGUI -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
     }
 
     It 'Start-WhatIfJob function exists' {
