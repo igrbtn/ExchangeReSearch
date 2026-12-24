@@ -60,3 +60,27 @@ function Export-ShownData {
         Set-ShellStatus "Exported to $path"
     } catch { Set-ShellStatus "Export error: $_" }
 }
+
+function Show-Question {
+    <#
+    .SYNOPSIS
+        Ask the operator and wait for the answer: whether the button Yes was pressed. Not from the
+        callback of a job, see Show-Message. Question: Title, Heading, Rows (Name, Text, Level),
+        Note, Yes and No; without Yes there is nothing to agree to.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Question)
+    if ($script:App.Closing) { return $false }
+    $path = Join-Path $script:App.XamlRoot 'Question.xaml'
+    $window = Import-Xaml -Path $path
+    foreach ($theme in $script:App.Window.Resources.MergedDictionaries) { $window.Resources.MergedDictionaries.Add($theme) }
+    $window.Owner = $script:App.Window
+    $ui = $script:App.Ui.Question = Get-XamlElement -Root $window -Path $path
+    $ui.Page.DataContext = $Question
+    # Enter and Escape are No, wherever the focus is
+    [void]$ui.BtnNo.Focus()
+    $ui.BtnYes.Visibility = if ($Question.Yes) { 'Visible' } else { 'Collapsed' }
+    $script:App.Asked = @{ Window = $window; Yes = $false }
+    $ui.BtnYes.Add_Click({ $script:App.Asked.Yes = $true; $script:App.Asked.Window.Close() })
+    try { [void]$window.ShowDialog(); [bool]$script:App.Asked.Yes } finally { $script:App.Asked = $null }
+}

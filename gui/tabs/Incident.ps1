@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Incident tab, steps 1 to 3: find a message in all mailboxes, show to whom it was delivered,
-    and make a plan (gui/Plan.ps1). The steps after that belong to later versions and are
-    switched off.
+    Incident tab, steps 1 to 4: find a message in all mailboxes, show to whom it was delivered,
+    make a plan (gui/Plan.ps1) and copy its messages to the quarantine (gui/Copy.ps1). The steps
+    after that belong to later versions and are switched off.
 .DESCRIPTION
     Message tracking and the search run at the same time and do not wait for each other. What
     tracking brings only changes the order in which mailboxes are read.
@@ -49,6 +49,11 @@ function Initialize-IncidentTab {
     $ui.BtnSearchAgain.Add_Click({ Start-Incident })
     $ui.BtnShowPlan.Add_Click({ Show-PlanView })
     $ui.BtnBack.Add_Click({ $script:App.Incident.Record.View = 'Search'; if ($script:App.Incident.Record.Behind) { Show-IncidentTables } else { Show-Incident } })
+    $ui.BtnCopy.Add_Click({ Request-PlanCopy })
+    $ui.BtnContinueCopy.Add_Click({ Request-PlanCopy })
+    $ui.BtnCheckUnknown.Add_Click({ Start-CopyCheck })
+    $ui.BtnStopCopy.Add_Click({ Stop-PlanCopy })
+    $script:App.HoldClose = { Test-CopyHold }
     $ui.BtnExportPlan.Add_Click({ Export-IncidentPlan })
     $ui.BtnOpen.Add_Click({ Open-ChosenIncident })
     $ui.GridUnfinished.Add_MouseDoubleClick({ Open-ChosenIncident })
@@ -166,7 +171,7 @@ function Show-IncidentScope {
 function Start-Incident {
     [CmdletBinding()]
     param()
-    if ($script:App.Search.Incident.Phase -eq 'Running' -or $script:App.Incident.Record.Making) { return }
+    if ($script:App.Search.Incident.Phase -eq 'Running' -or $script:App.Incident.Record.Making -or (Test-CopyRunning)) { return }
     try {
         $condition = Get-TabCondition -Tab 'Incident'
         $connection = Get-SearchConnection
@@ -296,7 +301,7 @@ function Resume-Incident {
     [CmdletBinding()]
     param()
     $s = $script:App.Search.Incident
-    if ($script:App.Incident.Record.Making) { return }
+    if ($script:App.Incident.Record.Making -or (Test-CopyRunning)) { return }
     if ($script:AppState.Connected -and $s.Server -ne $script:AppState.Server) { Show-SearchHint -Tab 'Incident' -Text "This search was made on $($s.Server), and the window is connected to $($script:AppState.Server). Press Search for a new one"; return }
     if (-not (Resume-TabSearch -Tab 'Incident')) { return }
     # Opened from its folder: the servers were not asked in this window
@@ -312,6 +317,7 @@ function Clear-Incident {
     # New search
     [CmdletBinding()]
     param()
+    if (Test-CopyRunning) { return }
     Stop-Incident
     Close-IncidentRecord
     Clear-TabSearch -Tab 'Incident'
@@ -334,6 +340,8 @@ function Reset-IncidentServer {
     $why = if ($server) { "the window has connected to $server" } else { 'disconnected' }
     Stop-Incident -Reason $why
     Stop-IncidentPlan -Reason $why
+    # The message at hand is finished: it needs EWS only
+    Stop-PlanCopy -Reason $why
     $script:App.Incident.List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
     if ($server -and $s.Server -ne $server -and (Get-OpenPlan)) {
         # The plan stays on the page and says why it cannot be used
@@ -370,15 +378,15 @@ function Show-Incident {
     $ui.BtnShowSimilar.Visibility = if ((Get-TabSearchView -Search $s).CanShowSimilar) { 'Visible' } else { 'Collapsed' }
     $ui.BtnList.IsEnabled = $script:AppState.Connected -and $s.Phase -ne 'Running'
     $r = $script:App.Incident.Record
-    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack') { $ui[$name].Visibility = 'Collapsed' }
-    if ($r.Making) { $ui.BtnSearch.IsEnabled = $false; $ui.BtnContinue.Visibility = 'Collapsed' }
+    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack', 'BtnCopy', 'BtnStopCopy', 'BtnContinueCopy', 'BtnCheckUnknown') { $ui[$name].Visibility = 'Collapsed' }
+    if ($r.Making -or (Test-CopyRunning)) { $ui.BtnSearch.IsEnabled = $false; $ui.BtnContinue.Visibility = 'Collapsed' }
     $ends = $s.Phase -eq 'Ended' -and -not $r.Making
     $planned = $r.View -eq 'Plan' -and $r.Plan
     $ui.BtnPlan.Visibility = if ($ends -and -not $r.Plan -and $s.Control.Messages -gt 0) { 'Visible' } else { 'Collapsed' }
     $ui.BtnShowPlan.Visibility = if ($ends -and $r.Plan -and -not $planned) { 'Visible' } else { 'Collapsed' }
     if ($planned) {
         foreach ($name in 'BtnContinue', 'BtnShowSimilar', 'LblForwarded') { $ui[$name].Visibility = 'Collapsed' }
-        Show-IncidentPlan
+        if ($r.Copy) { Show-PlanCopy } else { Show-IncidentPlan }
     }
     else {
         $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"

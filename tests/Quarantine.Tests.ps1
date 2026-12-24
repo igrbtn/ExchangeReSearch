@@ -1,0 +1,503 @@
+# The copies in the quarantine: what is looked at before, what proves a copy, what is written
+# before what, and that neither a lost answer nor a dead program makes a second copy or leaves one out
+
+BeforeAll {
+    $script:RepoRoot = Split-Path $PSScriptRoot -Parent
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    $script:AppDataPath = Join-Path $TestDrive 'appdata'
+    . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
+    . (Join-Path $PSScriptRoot 'CopyStandIns.ps1')
+
+    # An incident with a plan of these messages: mailbox, id, what differs. Its messages are in the mailboxes
+    $script:NewCase = {
+        param([array]$Of = @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3')))
+        $script:AppDataPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        Save-AppSettings -Settings @{ QuarantineMailbox = 'quar@x.test' }
+        $script:EwsOwnFolders.Clear()
+        & $script:NewCopyBox
+        $n = 0
+        $lines = @(foreach ($o in $Of) {
+            & $script:AddMail $o[0] $o[1] $(if ($o[2]) { $o[2] } else { @{} })
+            $m = $script:Mail[-1]
+            ConvertTo-Json -Compress ([ordered]@{ t = 'item'; no = ++$n; mailbox = $m.Mailbox; itemId = $m.Id; changeKey = $m.Change; folderId = $m.Folder; folder = '\Inbox'; archive = $false; messageId = $m.Mid; cut = $false; searchKey = $m.Key; class = $m.Class; size = 100 })
+        })
+        $i = New-Incident -With @{ operator = 'op' }
+        $null = Add-IncidentEntry -Incident $i -Type INTENT -With @{ action = 'Search'; search = 1; again = $false; before = 0; total = 3; server = 'EX1'; scopeSha256 = 's'; condition = @{ messageId = 'a@x.test' }; text = 'MessageId a@x.test' }
+        $done = Add-IncidentEntry -Incident $i -Type RESULT -With @{ of = 2; action = 'Search'; result = 'OK'; file = 'search-001.jsonl'; counts = @{} }
+        $path = Get-IncidentFilePath -Path $i.Path -Kind 'plan' -Number 1
+        $counts = @{ messages = $n; mailboxes = $n }
+        $sha = Write-IncidentFile -Path $path -Kind 'plan' -Fact ([ordered]@{ incident = $i.Number; plan = 1; quarantine = 'quar@x.test'; counts = $counts }) -Line $lines
+        $null = Add-IncidentEntry -Incident $i -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; searchResult = $done; counts = $counts; quarantine = 'quar@x.test' }
+        $script:Case = @{ Incident = $i; Path = $path; Sha = $sha; Total = $n; Run = 0; Control = $null; Lines = $lines }
+    }
+    # A run as the window starts it: confirmed first
+    $script:Run = {
+        param([hashtable]$Outcome, [switch]$Check, [switch]$Stopped)
+        $c = $script:Case
+        $c.Run++
+        $null = Add-IncidentEntry -Incident $c.Incident -Type CONFIRMED -With @{ plan = 1; run = $c.Run; quarantine = 'quar@x.test' }
+        if (-not $Outcome) { $Outcome = if ($c.Control) { $c.Control.Outcome } else { @{} } }
+        $c.Control = New-CopyControl -Total $c.Total -Outcome $Outcome
+        $c.Control.Stop = [bool]$Stopped
+        Invoke-PlanCopy -Connection (New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx') -Control $c.Control -Check:$Check -With @{ Incident = $c.Incident; Plan = 1; Number = $c.Run; PlanPath = $c.Path; Sha256 = $c.Sha; Quarantine = 'quar@x.test' }
+    }
+    # The program died and starts again: what the journal knows, here by its bytes of that moment
+    $script:Restart = {
+        param([byte[]]$Journal)
+        $c = $script:Case
+        Close-Incident -Incident $c.Incident
+        if ($Journal) {
+            [System.IO.File]::WriteAllBytes((Join-Path $c.Incident.Path 'journal.jsonl'), $Journal)
+            foreach ($f in [System.IO.Directory]::GetFiles($c.Incident.Path, 'copies-*')) { [System.IO.File]::Delete($f) }
+        }
+        $script:EwsOwnFolders.Clear()
+        $story = Get-IncidentStory -Path $c.Incident.Path
+        $c.Incident = New-IncidentHandle -Path $c.Incident.Path -Lock (Lock-Incident -Path $c.Incident.Path) -Next $story.Next -Damage $story.Damage
+        $c.Control = New-CopyControl -Total $c.Total -Outcome $story.Copy.Outcome
+        $story
+    }
+    $script:Outcomes = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Control.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
+    $script:Journal = { @([System.IO.File]::ReadAllText((Join-Path $script:Case.Incident.Path 'journal.jsonl')) -split "`n" | Where-Object { $_ } | ConvertFrom-Json | Select-Object -Skip 4) }
+    $script:Kinds = { (@(& $script:Journal | ForEach-Object { "$($_.type)$(if ($_.action) { " $($_.action)" })$(if ($_.result) { " $($_.result)" })" }) -join ', ') }
+    $script:Count = { (Get-CopyCount -Control $script:Case.Control).GetEnumerator() | Where-Object { $_.Value } | ForEach-Object { "$($_.Key)=$($_.Value)" } }
+    $script:Uploads = { @($script:Calls | Where-Object { $_ -like 'UploadItems*' }).Count }
+}
+
+AfterAll { if ($script:Case) { Close-Incident -Incident $script:Case.Incident } }
+
+Describe 'What proves a copy' {
+    BeforeAll { $script:Proof = { param([hashtable]$With = @{}) $p = @{ MessageId = '<a@x.test>'; SearchKey = 'U0s='; Length = 10; Sha256 = 'AB'; Class = 'IPM.Note' }; foreach ($k in $With.Keys) { $p[$k] = $With[$k] }; [PSCustomObject]$p } }
+
+    It 'all four the same' { Compare-EwsProof -Source (& $script:Proof) -Copy (& $script:Proof) | Should -BeNullOrEmpty }
+
+    It 'one that differs or is missing proves nothing: <Name>' -TestCases @(
+        @{ Name = 'MessageId'; Source = @{}; Copy = @{ MessageId = '<A@x.test>' }; Say = 'its MessageId is another one' }
+        @{ Name = 'SearchKey'; Source = @{}; Copy = @{ SearchKey = 'u0s=' }; Say = 'its SearchKey is another one' }
+        @{ Name = 'length'; Source = @{}; Copy = @{ Length = 11 }; Say = 'its content has 11 bytes instead of 10' }
+        @{ Name = 'SHA-256'; Source = @{}; Copy = @{ Sha256 = 'AC' }; Say = 'the SHA-256 of its content is another one' }
+        @{ Name = 'no MessageId'; Source = @{ MessageId = '' }; Copy = @{ MessageId = '' }; Say = 'the server gave no MessageId' }
+        @{ Name = 'no SearchKey'; Source = @{ SearchKey = '' }; Copy = @{ SearchKey = '' }; Say = 'the server gave no SearchKey' }
+        @{ Name = 'no content'; Source = @{ Length = 0; Sha256 = '' }; Copy = @{ Length = 0; Sha256 = '' }; Say = 'the server gave no content' }
+    ) { Compare-EwsProof -Source (& $script:Proof $Source) -Copy (& $script:Proof $Copy) | Should -Be $Say }
+
+    It 'a calendar entry has no MessageId, the other three count' {
+        $e = & $script:Proof @{ MessageId = ''; Class = 'IPM.Appointment' }
+        Compare-EwsProof -Source $e -Copy $e | Should -BeNullOrEmpty
+        Compare-EwsProof -Source $e -Copy (& $script:Proof @{ MessageId = ''; Class = 'IPM.Appointment'; Sha256 = 'X' }) | Should -Be 'the SHA-256 of its content is another one'
+    }
+}
+
+Describe 'Before the start' {
+    BeforeEach {
+        Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }
+        & $script:NewCase
+        $script:Box = @{ ExchangeGuid = 'g-quar'; UseDatabaseQuotaDefaults = $true; ProhibitSendReceiveQuota = 'Unlimited' }
+        $script:Stat = @{ TotalItemSize = '1 KB (1,000 bytes)'; DatabaseProhibitSendReceiveQuota = '2 KB (2,000 bytes)' }
+        function global:Get-Mailbox { [CmdletBinding()] param($Identity) if (-not $script:Box) { throw 'not there' }; [PSCustomObject]$script:Box }
+        function global:Get-MailboxStatistics { [CmdletBinding()] param($Identity) if ($script:Stat -is [string]) { throw $script:Stat }; if ($script:Stat) { [PSCustomObject]$script:Stat } }
+        $script:Look = { param([hashtable]$More = @{}) $w = @{ Connection = (New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'); PlanPath = $script:Case.Path; Sha256 = $script:Case.Sha; Quarantine = 'quar@x.test' }; foreach ($k in $More.Keys) { $w[$k] = $More[$k] }; Test-Quarantine @w }
+        $script:States = { param($r) (@($r.Rows | ForEach-Object { "$($_.Name)=$($_.State)" }) -join ', ') }
+    }
+    AfterEach { foreach ($n in 'Get-Mailbox', 'Get-MailboxStatistics') { Remove-Item "function:$n" -ErrorAction SilentlyContinue }; Close-Incident -Incident $script:Case.Incident }
+
+    It 'everything is there: numbers, size, and what is not known is said' {
+        $r = & $script:Look
+        & $script:States $r | Should -Be 'Plan=Ok, Quarantine mailbox=Ok, Not a mailbox of the plan=Ok, Can be written to=Ok, Quota of the quarantine=Ok, Copies of earlier plans=Ok, Disk of its database=Unknown'
+        "$($r.Ok) $($r.Messages) $($r.Mailboxes) $($r.Bytes)" | Should -Be 'True 3 3 300'
+        # It only asked
+        $script:Calls -join ',' | Should -Be 'GetFolder quar,FindFolder quar'
+    }
+
+    It 'only what is left is counted' {
+        $r = & $script:Look @{ Left = [int[]]@(2) }
+        "$($r.Messages) $($r.Bytes)" | Should -Be '1 100'
+        (& $script:Look @{ Left = [int[]]@() }).Ok | Should -BeFalse
+    }
+
+    It 'stops with its reason: <Name>' -TestCases @(
+        @{ Name = 'a plan that was edited'; Do = { [System.IO.File]::AppendAllText($script:Case.Path, ' ') }; Row = 'Plan'; Say = '*changed or damaged*' }
+        @{ Name = 'no quarantine is set'; Do = { $script:Q = '' }; Row = 'Quarantine mailbox'; Say = 'none is set*' }
+        @{ Name = 'it is not found'; Do = { $script:Box = $null }; Row = 'Quarantine mailbox'; Say = 'quar@x.test was not found: not there' }
+        @{ Name = 'it was searched'; Do = { & $script:Listed 'quar@x.test' 'g-x' }; Row = 'Not a mailbox of the plan'; Say = 'quar@x.test is the quarantine and was searched*' }
+        @{ Name = 'it was searched under another address'; Do = { & $script:Listed 'other@x.test' 'g-quar' }; Row = 'Not a mailbox of the plan'; Say = 'other@x.test is the quarantine*' }
+        @{ Name = 'no right to write'; Do = { $script:Quar.Contents = 'false' }; Row = 'Can be written to'; Say = '*create no messages*' }
+        @{ Name = 'it cannot be opened'; Do = { $script:Hook.GetFolder = { 'silent' } }; Row = 'Can be written to'; Say = '*cannot be opened*' }
+        @{ Name = 'the messages do not fit'; Do = { $script:Stat.TotalItemSize = '2 KB (1,700 bytes)' }; Row = 'Quota of the quarantine'; Say = '1 KB free, and the messages have 1 KB' }
+        @{ Name = 'its own quota counts'; Do = { $script:Box.UseDatabaseQuotaDefaults = $false; $script:Box.ProhibitSendReceiveQuota = '1 KB (1,100 bytes)' }; Row = 'Quota of the quarantine'; Say = '1 KB free*' }
+    ) {
+        $script:Q = 'quar@x.test'
+        # A plan with this mailbox in its list
+        $script:Listed = {
+            param($Address, $Guid)
+            $path = Get-IncidentFilePath -Path $script:Case.Incident.Path -Kind 'plan' -Number 2
+            $script:Case.Sha = Write-IncidentFile -Path $path -Kind 'plan' -Fact @{ quarantine = 'quar@x.test' } -Line ($script:Case.Lines + (ConvertTo-Json -Compress @{ t = 'mailbox'; address = $Address; guid = $Guid }))
+            $script:Case.Path = $path
+        }
+        & $Do
+        $r = & $script:Look @{ Quarantine = $script:Q }
+        $r.Ok | Should -BeFalse
+        $row = @($r.Rows | Where-Object Name -EQ $Row)[0]
+        $row.State | Should -Be 'Stop'
+        $row.Text | Should -BeLike $Say
+    }
+
+    It 'the free space is never guessed: <Name>' -TestCases @(
+        @{ Name = 'no right to the command'; Do = { Remove-Item function:Get-MailboxStatistics }; State = 'Unknown'; Say = 'not known whether 1 KB fit: this account has no right*' }
+        @{ Name = 'the command fails'; Do = { $script:Stat = 'no answer' }; State = 'Unknown'; Say = '*no answer' }
+        @{ Name = 'no quota in the answer'; Do = { $script:Stat.DatabaseProhibitSendReceiveQuota = '' }; State = 'Unknown'; Say = '*did not give the quota*' }
+        @{ Name = 'no size in the answer'; Do = { $script:Stat.TotalItemSize = 'x' }; State = 'Unknown'; Say = '*did not give the size*' }
+        @{ Name = 'nobody has opened it yet'; Do = { $script:Stat = $null }; State = 'Unknown'; Say = '*did not give the quota*' }
+        @{ Name = 'no quota at all'; Do = { $script:Stat.DatabaseProhibitSendReceiveQuota = 'Unlimited' }; State = 'Ok'; Say = 'it has none' }
+    ) {
+        & $Do
+        $r = & $script:Look
+        $row = @($r.Rows | Where-Object Name -EQ 'Quota of the quarantine')[0]
+        $row.State | Should -Be $State
+        $row.Text | Should -BeLike $Say
+        $r.Ok | Should -BeTrue
+    }
+
+    It 'says how many copies earlier plans have left, those of the plan itself do not count' {
+        & $script:Run
+        $own = Get-CopyFolderName -Incident $script:Case.Incident.Number -Plan 1 -Sha256 $script:Case.Sha
+        $script:Say = { param($More) $r = & $script:Look $More; $x = @($r.Rows | Where-Object Name -EQ 'Copies of earlier plans')[0]; "$($x.State)|$($x.Text)|$($r.Ok)" }
+        & $script:Say @{ Except = $own } | Should -Be 'Ok|none of these messages|True'
+        # The same folder for another plan. A second copy of the first message, and one that is another message
+        $null = $script:Quar.Items.Add($script:Quar.Items[0].Clone()); $script:Quar.Items[-1].Id = 'X1'
+        $script:Quar.Items[1].Key = 'u0s='
+        & $script:Say @{} | Should -Be "Note|3 copies of 2 of these messages are in the quarantine already, from $($script:Case.Incident.Number) plan 001. They stay there, and new ones are made beside them|True"
+        & $script:Say @{ Left = [int[]]@(2) } | Should -Be 'Ok|none of these messages|True'
+        $script:Hook.FindItem = { 'ErrorServerBusy' }
+        & $script:Say @{} | Should -BeLike 'Unknown|not known whether some of these messages were copied before*|True'
+    }
+
+    It 'a size of Exchange is read by its bytes: <Text>' -TestCases @(@{ Text = '1.5 GB (1,610,612,736 bytes)'; Bytes = 1610612736 }, @{ Text = '1,5 GB (1.610.612.736 bytes)'; Bytes = 1610612736 }, @{ Text = 'Unlimited'; Bytes = -1 }, @{ Text = '1.5 GB'; Bytes = $null }, @{ Text = ''; Bytes = $null }) { ConvertFrom-SizeText $Text | Should -Be $Bytes }
+}
+
+Describe 'A copy of each message' {
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes } }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+
+    It 'the same message from three mailboxes: three proven copies, each in the folder of its number' {
+        & $script:NewCase
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        $top = @($script:Quar.Folders.Values)[0]
+        "$($top.Name)|$($top.Above)" | Should -Be "$($script:Case.Incident.Number) plan 001 $($script:Case.Sha.Substring(0, 12))|msgfolderroot"
+        (@($script:Quar.Items | ForEach-Object { "$($script:Quar.Folders[$_.Folder].Name): $(($_.Mime -split "`n")[-1])" }) -join ', ') | Should -Be '00001 a@x.test: text of a@x.test, 00002 b@x.test: text of b@x.test, 00003 c@x.test: text of c@x.test'
+        # Nothing in the copy itself tells to which it belongs
+        @($script:Quar.Items | ForEach-Object { "$($_.Mid) $($_.Key)" } | Select-Object -Unique).Count | Should -Be 1
+    }
+
+    It 'a source mailbox is asked for two things only, and nothing in it changes' {
+        & $script:NewCase
+        $before = ConvertTo-Json $script:Mail
+        & $script:Run
+        @($script:Calls | Where-Object { $_ -notlike '* quar' } | Select-Object -Unique | Sort-Object) -join ',' | Should -Be 'ExportItems a,ExportItems b,ExportItems c,GetItem a,GetItem b,GetItem c'
+        ConvertTo-Json $script:Mail | Should -BeExactly $before
+    }
+
+    It 'what is going to be done is on the disk before it is asked for, with the hash of the source' {
+        & $script:NewCase @(, @('a@x.test', 'i1'))
+        $script:Seen = @()
+        foreach ($op in 'CreateFolder', 'UploadItems') { $script:Hook[$op] = { $e = @(& $script:Journal)[-1]; $script:Seen += "$($e.type) $($e.action) $($e.source.length)" } }
+        & $script:Run
+        $script:Seen -join ',' | Should -Be 'INTENT Folder 0,INTENT Folder 0,INTENT Copy 42'
+        & $script:Kinds | Should -Be 'CONFIRMED, INTENT Folder, RESULT Folder OK, INTENT Copy, RESULT Copy, COPIES OK'
+        $e = @(& $script:Journal)
+        "$($e[3].items -join ',')|$($e[3].source.sha256 -ceq $e[4].items[0].copySha256)|$($e[4].of -eq $e[3].n)|$($e[4].items[0].copyId)" | Should -Be '1|True|True|C3'
+    }
+
+    It 'without the entry nothing is put into the quarantine' {
+        & $script:NewCase
+        $script:Hook.ExportItems = { $script:Case.Incident.Lock.Dispose(); $script:Case.Incident.Lock = $null }
+        { & $script:Run } | Should -Throw 'The journal of the incident cannot be written*'
+        & $script:Uploads | Should -Be 0
+        & $script:NewCase
+    }
+
+    It 'the list has every message with its proof and the numbers of both sides, and no content' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'))
+        $script:Mail.RemoveAt(1)
+        & $script:Run
+        $c = $script:Case.Control
+        "$($c.File) $($c.InFolder) $($c.InList)" | Should -Be 'copies-001.jsonl 1 1'
+        $list = Read-IncidentFile -Path (Join-Path $script:Case.Incident.Path $c.File) -Kind 'copies' -Sha256 $c.Sha256
+        (@($list.Rows | ForEach-Object { "$($_.no) $($_.mailbox) $($_.folder) $($_.messageId) $($_.searchKey) $($_.outcome) $($_.length) $($_.sha256 -ceq $_.copySha256 -and $_.sha256.Length -eq 64) $($_.copyId)" }) -join ', ') | Should -Be '1 a@x.test \Inbox <a@x.test> U0s= OK 42 True C4, 2 b@x.test \Inbox <a@x.test> U0s= MOVED OR GONE 0 False '
+        foreach ($f in [System.IO.Directory]::GetFiles($script:Case.Incident.Path)) { if ($f -notlike '*.lock') { [System.IO.File]::ReadAllText($f) | Should -Not -Match 'text of' -Because $f } }
+        $rows = @(ConvertTo-CopyExport -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -Outcome $c.Outcome -State 'S')
+        "$($rows.Count) $($rows[0].CopyItemId) $($rows[0].QuarantineFolder) $($rows[1].Outcome)" | Should -Be "2 C4 $($script:Case.Incident.Number) plan 001 $($script:Case.Sha.Substring(0, 12))\00001 a@x.test MOVED OR GONE"
+    }
+
+    It 'in a large plan the folders lie in folders of a thousand' {
+        $script:CopyGroup = 2
+        try {
+            & $script:NewCase
+            & $script:Run
+            & $script:Outcomes | Should -Be 'OK OK OK'
+            (@($script:Quar.Folders.Values | ForEach-Object { "$($script:Quar.Folders[$_.Above].Name)>$($_.Name)" } | Select-Object -Skip 1) -join ', ') -replace '[^,]*plan[^>]*', 'plan' | Should -Be 'plan>00001-00002,plan>00003-00004, 00001-00002>00001 a@x.test, 00001-00002>00002 b@x.test, 00003-00004>00003 c@x.test'
+        } finally { $script:CopyGroup = 1000 }
+    }
+
+    It 'a plan of another hash or another quarantine copies nothing: <Name>' -TestCases @(@{ Name = 'hash'; Do = { [System.IO.File]::AppendAllText($script:Case.Path, ' ') }; Say = '*SHA-256 is another one' }, @{ Name = 'settings'; Do = { Save-AppSettings -Settings @{ QuarantineMailbox = 'new@x.test' } }; Say = '*only the quarantine mailbox new@x.test is written to*' }) {
+        & $script:NewCase
+        & $Do
+        { & $script:Run } | Should -Throw $Say
+        $script:Quar.Folders.Count + $script:Quar.Items.Count | Should -Be 0
+    }
+}
+
+Describe 'What is not proven or not there' {
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; & $script:NewCase }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+
+    It 'a copy with one other byte is caught, named, and stays; its message has no proven copy' {
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 1) { "mime:Message-ID: <a@x.test>`r`n`r`ntext of B@x.test" } }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK FAILED:NotProven OK'
+        $o = $script:Case.Control.Outcome[2]
+        "$($o.bad -join ',')|$($o.length -eq $o.copyLength)|$($o.sha256 -cne $o.copySha256)|$($o.reason)" | Should -Be "$($script:Quar.Items[1].Id)|True|True|the copy is not proven: the SHA-256 of its content is another one. It stays in the quarantine"
+        $script:Quar.Items.Count | Should -Be 3
+        "$($script:Case.Control.InFolder) $($script:Case.Control.InList)" | Should -Be '3 3'
+        # Once more: the bad one stays, a good one comes beside it
+        $script:Hook.Clear()
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        "$($script:Quar.Items.Count) $($script:Case.Control.Bad) $($script:Case.Control.InFolder) $($script:Case.Control.InList)" | Should -Be '4 1 4 4'
+    }
+
+    It 'a kind Exchange writes anew is not copied again and again' {
+        $script:Hook.UploadItems = { 'mime:made anew' }
+        foreach ($i in 1..4) { & $script:Run }
+        & $script:Outcomes | Should -Be 'FAILED:NotProven FAILED:NotProven FAILED:NotProven'
+        $script:Quar.Items.Count | Should -Be 6
+        $script:Case.Control.Outcome[1].reason | Should -BeLike '2 copies were made and none is the same*'
+    }
+
+    It 'before the copy the source is compared with the plan: <Name>' -TestCases @(
+        @{ Name = 'gone'; Do = { $script:Mail.RemoveAt(0) }; Is = 'MOVED OR GONE:ErrorItemNotFound' }
+        @{ Name = 'in another folder'; Do = { $script:Mail[0].Folder = 'f1' }; Is = 'MOVED OR GONE:Moved' }
+        @{ Name = 'another MessageId'; Do = { $script:Mail[0].Mid = '<b@x.test>' }; Is = 'FAILED:OtherMessage' }
+        @{ Name = 'a longer MessageId'; Do = { $script:Mail[0].Mid = '<a@x.test>x' }; Is = 'FAILED:OtherMessage' }
+        @{ Name = 'another SearchKey'; Do = { $script:Mail[0].Key = 'u0s=' }; Is = 'FAILED:OtherMessage' }
+        @{ Name = 'a mailbox that refuses'; Do = { $script:Hook.GetItem = { param($Who) if ($Who -like 'a@*') { 'ErrorAccessDenied' } } }; Is = 'FAILED:ErrorAccessDenied' }
+    ) {
+        & $Do
+        & $script:Run
+        & $script:Outcomes | Should -Be "$Is OK OK"
+        # Neither exported nor put there
+        "$(@($script:Calls | Where-Object { $_ -eq 'ExportItems a' }).Count) $($script:Quar.Items.Count)" | Should -Be '0 2'
+        & $script:Kinds | Should -BeLike '*INTENT Check, RESULT Check, INTENT Copy*'
+    }
+
+    It 'a message that was only marked as read is copied, and that is named' {
+        $script:Mail[0].Change = 'other'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        "$($script:Case.Control.Outcome[1].changed) $($script:Case.Control.Outcome[2].changed)" | Should -Be 'True False'
+        $script:Case.Control.Outcome[1].reason | Should -BeLike 'it was changed since the search*'
+    }
+
+    It 'a size that is refused has its own words: <Code>' -TestCases @(
+        @{ Code = 'ErrorMessageSizeExceeded'; Bytes = 1; Say = '*too large for a limit of Exchange*' }
+        @{ Code = 'HTTP 413'; Bytes = 30MB; Say = '*the server took no request of this size. The message has 30.0 MB*maxAllowedContentLength*' }
+        @{ Code = 'HTTP 404'; Bytes = 30MB; Say = '*maxAllowedContentLength*' }
+        @{ Code = 'HTTP 404'; Bytes = 1; Say = 'S: why' }
+    ) { Get-CopyErrorText -Failure ([PSCustomObject]@{ Code = $Code; Text = 'why' }) -Step 'S' -Bytes $Bytes | Should -BeLike $Say }
+
+    It 'a full quarantine ends the run: the next one would fare the same' {
+        $script:Hook.UploadItems = { 'ErrorQuotaExceeded' }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'FAILED:ErrorQuotaExceeded - -'
+        $script:Case.Control.Lost | Should -BeLike 'the quarantine does not take a copy*ErrorQuotaExceeded*'
+        & $script:Kinds | Should -BeLike '*COPIES STOPPED'
+    }
+
+    It 'another quarantine in the settings ends the run' {
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 0) { Save-AppSettings -Settings @{ QuarantineMailbox = 'new@x.test' } } }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK FAILED:NotAllowed -'
+        $script:Quar.Items.Count | Should -Be 1
+    }
+
+    It 'a proven copy that somebody has taken away is not proven any more' {
+        & $script:Run
+        $script:Quar.Items.RemoveAt(0)
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'FAILED:CopyGone OK OK'
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+    }
+}
+
+Describe 'An answer that is lost, and a program that dies' {
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; & $script:NewCase }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+
+    It 'the copy was made and the answer lost: found in its folder, no second one' {
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 1) { 'lost' } }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        $script:Case.Control.Outcome[2].reason | Should -Match 'the answer was lost, the copy was found'
+        "$($script:Quar.Items.Count) $(& $script:Uploads)" | Should -Be '3 3'
+    }
+
+    It 'the answer lost and no copy there: not known, and not copied again before five minutes' {
+        $script:Hook.UploadItems = { if ((& $script:Uploads) -eq 2) { 'silent' } }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:NotFound OK'
+        $script:Hook.Clear()
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:NotFound OK'
+        $script:Case.Control.Outcome[2].reason | Should -BeLike 'no copy is in the quarantine yet*check again after*'
+        & $script:Uploads | Should -Be 3
+        # The time counts from the first look, also over a restart
+        $first = $script:Case.Control.Outcome[2].at
+        $null = & $script:Restart
+        $script:Case.Control.Outcome[2].at | Should -Be $first
+        $script:Case.Control.Outcome[2].at = Format-UtcTime ([datetime]::UtcNow.AddSeconds(-301))
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'OK NOT STARTED:NotThere OK'
+        & $script:Uploads | Should -Be 3
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        $script:Quar.Items.Count | Should -Be 3
+    }
+
+    It 'the server does the lost request late: found, and still no second one' {
+        $script:Hook.UploadItems = { param($Who, $Ask) if ((& $script:Uploads) -eq 2) { $script:Late = $Ask; 'silent' } }
+        & $script:Run
+        $script:Hook.Clear()
+        $null = & $script:AnswerCopy ([System.Text.Encoding]::UTF8.GetBytes($script:Late.OuterXml))
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        $script:Quar.Items.Count | Should -Be 3
+    }
+
+    It 'the program dies <Name>: Interrupted, and Continue makes no second copy and leaves none out' -TestCases @(
+        @{ Name = 'after the second copy was made'; Op = 'UploadItems'; How = 'dead'; Is = 'OK UNKNOWN:NoOutcome -'; Say = 'Interrupted: 1 copied, 1 not started, 1 unknown'; Then = 'OK OK OK' }
+        @{ Name = 'while it exports the second message'; Op = 'ExportItems'; How = 'dead'; Is = 'OK - -'; Say = 'Interrupted: 1 copied, 2 not started, 0 unknown'; Then = 'OK OK OK' }
+        @{ Name = 'while it makes the folders'; Op = 'CreateFolder'; How = 'dead'; Is = '- - -'; Say = 'Interrupted: 0 copied, 3 not started, 0 unknown'; Then = 'OK OK OK' }
+    ) {
+        $script:How = $How; $script:Op = $Op
+        $script:Hook[$Op] = { param($Who) if (-not $script:Dead -and ($script:Op -eq 'CreateFolder' -or $script:Quar.Items.Count -eq 1)) { $script:How } }
+        try { & $script:Run } catch {}
+        # What was done after that moment has not happened
+        $keep = if ($Op -eq 'UploadItems') { 2 } elseif ($Op -eq 'ExportItems') { 1 } else { 0 }
+        while ($script:Quar.Items.Count -gt $keep) { $script:Quar.Items.RemoveAt($script:Quar.Items.Count - 1) }
+        $script:Hook.Clear()
+        $story = & $script:Restart $script:Dead
+        & $script:Outcomes | Should -Be $Is
+        $v = Get-StoryView -Story $story
+        "$($v.State)|$($v.Text)|$($v.Level)|$($v.Why)|$($v.Open)" | Should -Be "Interrupted|$Say|Warning|the program ended while it copied|True"
+        & $script:Run
+        & $script:Outcomes | Should -Be $Then
+        (@($script:Quar.Items | ForEach-Object { $script:Quar.Folders[$_.Folder].Name } | Sort-Object) -join ',') | Should -Be '00001 a@x.test,00002 b@x.test,00003 c@x.test'
+    }
+
+    It 'a copy found after a restart is compared with the hash of before, also when its message has gone' {
+        $script:Hook.UploadItems = { if (-not $script:Dead) { 'dead' } }
+        & $script:Run -ErrorAction SilentlyContinue
+        $script:Hook.Clear()
+        while ($script:Quar.Items.Count -gt 1) { $script:Quar.Items.RemoveAt(1) }
+        $null = & $script:Restart $script:Dead
+        $script:Mail.RemoveAt(0)
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'OK - -'
+        $script:Quar.Items[0].Mime = 'other'
+        $null = & $script:Restart $script:Dead
+        & $script:Run -Check
+        & $script:Outcomes | Should -Be 'FAILED:NotProven - -'
+    }
+
+    It 'an outcome that is not on the disk is not known, and the run ends' {
+        $script:Hook.UploadItems = { if ($script:Quar.Items.Count -eq 1) { $script:Case.Incident.Damage = 'disk full' } }
+        { & $script:Run } | Should -Throw '*disk full'
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:NotWritten -'
+        & $script:Uploads | Should -Be 2
+        $script:Case.Incident.Damage = ''
+    }
+
+    It 'Stop finishes the message at hand and begins no other' {
+        $script:Hook.ExportItems = { $script:Case.Control.Stop = $true; $script:Case.Control.Reason = 'stopped by the operator' }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK - -'
+        & $script:Kinds | Should -BeLike '*RESULT Copy, COPIES STOPPED'
+        $script:Hook.Clear()
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK OK OK'
+        & $script:Uploads | Should -Be 3
+    }
+
+    It 'three mailboxes in a row without an answer end the run, a refusal between them does not count' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('a@x.test', 'i2'), @('b@x.test', 'i3'), @('c@x.test', 'i4'), @('d@x.test', 'i5'), @('e@x.test', 'i6'), @('f@x.test', 'i7'), @('g@x.test', 'i8'))
+        $script:Hook.GetItem = { param($Who) if ($Who -like 'c@*') { 'ErrorAccessDenied' } elseif ($Who -notlike 'quar*') { 'silent' } }
+        & $script:Run
+        # The rest of a silent mailbox is not asked, and g is not reached
+        & $script:Outcomes | Should -Be 'NOT STARTED:TimedOut - NOT STARTED:TimedOut FAILED:ErrorAccessDenied NOT STARTED:TimedOut NOT STARTED:TimedOut NOT STARTED:TimedOut -'
+        $script:Case.Control.Lost | Should -BeLike 'the server did not answer for three mailboxes in a row*'
+        @($script:Calls | Where-Object { $_ -eq 'GetItem a' }).Count | Should -Be 1
+    }
+}
+
+Describe 'What the journal tells of copies' {
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; & $script:NewCase }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+
+    It 'an incident with all copies is still one to finish, in blue, and its plan does not run out' {
+        & $script:Run
+        $story = & $script:Restart
+        $v = Get-StoryView -Story $story
+        "$($v.State)|$($v.Text)|$($v.Level)|$($v.Open)|$($story.Damage)" | Should -Be 'Copied|3 messages copied and checked. Nothing is deleted: they are still in the mailboxes|Working|True|'
+    }
+
+    It 'can be looked at only when an entry does not fit: <Name>' -TestCases @(
+        @{ Name = 'another plan'; Type = 'CONFIRMED'; With = @{ plan = 2; run = 1 }; Say = '*another plan*' }
+        @{ Name = 'a run that is not the next'; Type = 'CONFIRMED'; With = @{ plan = 1; run = 3 }; Say = '*confirms the run 3*' }
+        @{ Name = 'nobody has confirmed'; Type = 'INTENT'; With = @{ action = 'Copy'; plan = 1; run = 1; items = @(1) }; Say = '*nobody has confirmed' }
+        @{ Name = 'an unknown outcome'; First = $true; Type = 'RESULT'; With = @{ of = 1; action = 'Copy'; plan = 1; run = 1; items = @(@{ no = 1; outcome = 'DELETED' }) }; Say = '*does not know: 1 DELETED' }
+        @{ Name = 'a number that is not in the plan'; First = $true; Type = 'RESULT'; With = @{ of = 1; action = 'Check'; plan = 1; run = 1; items = @(@{ no = 4; outcome = 'OK' }) }; Say = '*does not know: 4 OK' }
+    ) {
+        if ($First) { $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ plan = 1; run = 1 } }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type $Type -With $With
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike $Say
+    }
+
+    It 'two threads write whole lines with numbers in a row' {
+        $jobs = foreach ($t in 1..4) {
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+                param($Lib, $Incident, $Data)
+                foreach ($n in 'Settings', 'Journal') { . (Join-Path $Lib "$n.ps1") }
+                $script:AppDataPath = $Data
+                foreach ($i in 1..25) { $null = Add-IncidentEntry -Incident $Incident -Type CLOSED -With @{ reason = 'x' } }
+            }).AddArgument((Join-Path $script:RepoRoot 'lib')).AddArgument($script:Case.Incident).AddArgument($TestDrive)
+            @{ Ps = $ps; Handle = $ps.BeginInvoke() }
+        }
+        foreach ($j in $jobs) { $null = $j.Ps.EndInvoke($j.Handle); "$($j.Ps.Streams.Error)" | Should -BeNullOrEmpty; $j.Ps.Dispose() }
+        $read = Read-IncidentJournal -Path $script:Case.Incident.Path
+        "$($read.Damage)|$($read.Entries.Count)" | Should -Be '|104'
+    }
+}
+
+Describe 'States of the copies' {
+    BeforeAll {
+        $script:State = {
+            param([hashtable]$Count, [hashtable]$More = @{})
+            $c = @{ total = 11; ok = 0; failed = 0; unknown = 0; gone = 0; notStarted = 0; bad = 0 }
+            foreach ($k in $Count.Keys) { $c[$k] = $Count[$k] }
+            $s = Get-CopyState -Count $c @More
+            "$($s.State)|$($s.Text)|$($s.Level)|$(@(if ($s.CanStop) { 'Stop' }; if ($s.CanCheck) { 'Check unknown' }; if ($s.CanContinue) { $s.ContinueText }) -join ',')"
+        }
+    }
+
+    It 'Copying' { & $script:State @{ ok = 5; notStarted = 6 } @{ Running = $true } | Should -Be 'Copying|Copied and checked 5 of 11|Working|Stop' }
+    It 'Copying, Stop was pressed' { & $script:State @{ ok = 5; notStarted = 6 } @{ Running = $true; Stopping = $true } | Should -Be 'Copying|Stopping after the message at hand. Copied and checked 5 of 11|Working|' }
+    It 'Copy incomplete' { & $script:State @{ ok = 9; failed = 2 } @{ Ended = $true; InFolder = 9; InList = 9 } | Should -Be 'Copy incomplete|2 messages have no proven copy and will not be deleted|Error|Retry copy' }
+    It 'Interrupted' { & $script:State @{ ok = 4; notStarted = 5; unknown = 2 } @{ Ended = $true } | Should -Be 'Interrupted|Interrupted: 4 copied, 5 not started, 2 unknown|Warning|Check unknown,Continue' }
+    It 'Interrupted, also when all were copied and the end is missing' { & $script:State @{ ok = 11 } | Should -Be 'Interrupted|Interrupted: 11 copied, 0 not started, 0 unknown|Warning|Continue' }
+    It 'Copied: not green, and it says where the messages are' { & $script:State @{ ok = 11 } @{ Ended = $true; InFolder = 11; InList = 11 } | Should -Be 'Copied|11 messages copied and checked. Nothing is deleted: they are still in the mailboxes|Working|' }
+    It 'Copied, some were moved' { & $script:State @{ ok = 10; gone = 1 } @{ Ended = $true; InFolder = 10; InList = 10 } | Should -Be 'Copied|10 messages copied and checked, 1 not at their place any more. Nothing is deleted: they are still in the mailboxes|Warning|Retry copy' }
+    It 'Copied, the folder has another number than the list' { & $script:State @{ ok = 11 } @{ Ended = $true; InFolder = 12; InList = 11 } | Should -Be 'Copied|11 messages copied and checked, but the quarantine folder has 12 and the list 11. Nothing is deleted: they are still in the mailboxes|Warning|' }
+    It 'Copied, the folder was not counted' { & $script:State @{ ok = 1 } @{ Ended = $true } | Should -Be 'Copied|1 message copied and checked, but the quarantine folder could not be counted. Nothing is deleted: it is still in the mailboxes|Warning|' }
+}

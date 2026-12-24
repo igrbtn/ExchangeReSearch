@@ -1,0 +1,371 @@
+<#
+.SYNOPSIS
+    The step Quarantine copy of the tab Incident: the questions before it, its progress, Stop,
+    Continue, and closing the window meanwhile.
+.DESCRIPTION
+    docs/design.md, sections 3, 6, 7 and 8. The operator confirms number, size and target, and
+    before that sees what was checked. The plan is compared with its SHA-256 twice: before the
+    checks and right before the first copy.
+    Nothing here changes or deletes a message of a mailbox.
+#>
+
+# What the message at hand has left when the window is to be closed
+$script:CopyCloseSec = 100
+
+function New-CopyRecord {
+    # What the tab holds of the copies of its plan. Control: New-CopyControl
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Control, [int]$Run)
+    @{
+        Control = $Control; Run = $Run; Phase = 'Ended'; Checking = $false
+        # The last run came to its end and wrote its list
+        Ended = $false
+        Target = ''; Reason = ''; Note = ''
+        # What the tables show already, and when they may be filled again
+        Drawn = -1; NextDraw = [datetime]::MinValue
+    }
+}
+
+function Test-CopyRunning {
+    # Copies are being made, or about to be: nothing else may begin on this page
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    [bool]($r.Asking -or ($r.Copy -and $r.Copy.Phase -eq 'Running'))
+}
+
+function Get-CopyView {
+    # Get-CopyState of the copies on the page
+    [CmdletBinding()]
+    param()
+    $c = $script:App.Incident.Record.Copy
+    Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList
+}
+
+# --- Before the start --------------------------------------------------------
+
+function Assert-CopyStart {
+    # Everything the window itself knows. Throws with the reason
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if (-not $r.Plan) { throw 'There is no plan' }
+    if ($r.Folder.Damage) { throw "The incident $($r.Folder.Number) can only be looked at: $($r.Folder.Damage)" }
+    if ($script:AppState.Connected -and "$($r.Plan.Fact.server)" -ne $script:AppState.Server) { throw "The plan was made on $($r.Plan.Fact.server), and the window is connected to $($script:AppState.Server)" }
+    $why = Test-IncidentPlan -File
+    if ($why) { throw "The plan cannot be used: $why" }
+    if (-not $r.Copy -and (Test-PlanChoice)) { throw 'The ticks are not those of this plan. Press Make new plan' }
+}
+
+function Get-CopyLeft {
+    # Numbers of the messages without a proven copy
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    foreach ($i in $r.Plan.Items) { if (-not $r.Copy -or $r.Copy.Control.Outcome[[int]$i.no].outcome -cne 'OK') { [int]$i.no } }
+}
+
+function Request-PlanCopy {
+    # Copy to quarantine, Continue and Retry copy: look at everything first, then ask the operator
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if ($r.Making -or (Test-CopyRunning) -or $script:App.Search.Incident.Phase -ne 'Ended') { return }
+    try {
+        $connection = Get-SearchConnection
+        Assert-CopyStart
+        $asking = @{ Plan = $r.Plan.Sha256; Connection = $connection; Quarantine = (Get-SetQuarantine) }
+        $request = New-CopyCheckRequest -With @{ Connection = $connection; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Quarantine = $asking.Quarantine; Except = (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256); Left = [int[]]@(Get-CopyLeft) }
+        $null = Start-Request -Request $request -State @{ Asking = $asking } -OnComplete {
+            param($result, $state)
+            Complete-CopyCheck -Asking $state.Asking -Answer (@($result) | Select-Object -First 1)
+        } -OnError {
+            param($err, $state)
+            Complete-CopyCheck -Asking $state.Asking -Failure "$err"
+        } -OnStale {
+            param($reason, $state)
+            Complete-CopyCheck -Asking $state.Asking -Failure 'the connection has changed meanwhile'
+        }
+        $r.Asking = $asking
+        Show-SearchHint -Tab 'Incident' -Text 'Looking at the plan and at the quarantine mailbox. Nothing is copied yet' -Level 'Working'
+    } catch { Show-SearchHint -Tab 'Incident' -Text "Nothing was copied. $_" }
+    Show-Incident
+}
+
+function Complete-CopyCheck {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Asking, $Answer, [string]$Failure)
+    $r = $script:App.Incident.Record
+    # Of an incident that is not on the page any more
+    if (-not [object]::ReferenceEquals($r.Asking, $Asking)) { return }
+    if (-not $Failure -and -not $Answer) { $Failure = 'the job gave no answer' }
+    if ($Failure) {
+        $r.Asking = $null
+        Show-SearchHint -Tab 'Incident' -Text "Nothing was copied. $Failure"
+        Show-Incident
+        return
+    }
+    $Asking.Answer = $Answer
+    # Not from here: this is a callback, and jobs would not be polled as long as the window is open
+    [void]$script:App.Window.Dispatcher.BeginInvoke([System.Action[object]] { param($a) Confirm-PlanCopy -Asking $a }, [object[]]@($Asking))
+}
+
+function Get-CopyQuestion {
+    # What the operator is asked: Title, Heading, Rows (Name, Text, Level), Note, Yes and No. Without Yes it cannot be begun
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Answer, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder)
+    $many = Format-Count $Answer.Messages message
+    $rows = @(
+        [PSCustomObject]@{ Name = 'Messages'; Text = "$many from $(Format-Count $Answer.Mailboxes mailbox)"; Level = '' }
+        [PSCustomObject]@{ Name = 'Size'; Text = (Format-Size $Answer.Bytes); Level = '' }
+        [PSCustomObject]@{ Name = 'To'; Text = $(if ($Quarantine) { "$Quarantine, folder $Folder" } else { 'no quarantine mailbox is set' }); Level = '' }
+        foreach ($x in $Answer.Rows) { [PSCustomObject]@{ Name = $x.Name; Text = $x.Text; Level = $(switch ($x.State) { 'Stop' { 'Error' } { $_ -in 'Unknown', 'Note' } { 'Warning' } default { '' } }) } }
+    )
+    [PSCustomObject]@{
+        Title = 'Copy to quarantine'; Rows = $rows; No = $(if ($Answer.Ok) { 'Cancel' } else { 'Close' })
+        Heading = if ($Answer.Ok) { "Copy $many to the quarantine mailbox?" } elseif ($Answer.Messages -eq 0) { 'There is nothing to copy' } else { 'The copy cannot be started' }
+        Note = if ($Answer.Ok) { 'Each copy is read again and compared with its message. The messages stay in the mailboxes as they are.' } else { 'Nothing was copied. What has to be changed is in red.' }
+        Yes = if ($Answer.Ok) { "Copy $many" } else { '' }
+    }
+}
+
+function Confirm-PlanCopy {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Asking)
+    $r = $script:App.Incident.Record
+    if ($script:App.Closing -or -not [object]::ReferenceEquals($r.Asking, $Asking)) { return }
+    try {
+        $folder = Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256
+        $yes = Show-Question -Question (Get-CopyQuestion -Answer $Asking.Answer -Quarantine $Asking.Quarantine -Folder $folder)
+    } catch { $yes = $false; Write-AsyncLog ERROR "$_" }
+    # The window may show something else by now
+    $r = $script:App.Incident.Record
+    if (-not [object]::ReferenceEquals($r.Asking, $Asking)) { return }
+    $r.Asking = $null
+    Show-SearchHint -Tab 'Incident'
+    if ($yes -and $Asking.Answer.Ok) { Start-PlanCopy -Connection $Asking.Connection -Quarantine $Asking.Quarantine -Messages $Asking.Answer.Messages -Bytes $Asking.Answer.Bytes } else { Show-Incident }
+}
+
+# --- The run -----------------------------------------------------------------
+
+function Start-PlanCopy {
+    <#
+    .SYNOPSIS
+        Write that the operator has confirmed, then start the job. Nothing starts when either
+        log cannot be written.
+    .PARAMETER Check
+        Look only for the copies whose outcome is not known.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [string]$Quarantine, [int]$Messages, [long]$Bytes, [switch]$Check)
+    $r = $script:App.Incident.Record
+    $action = if ($Check) { 'Check copies' } else { 'Quarantine copy' }
+    $said = ''
+    try {
+        # The question may have been open for long, and the file is on a disk others can reach
+        Assert-CopyStart
+        if ((Get-SetQuarantine) -ne $Quarantine) { throw 'The quarantine mailbox was changed in Settings meanwhile' }
+        $stamp = New-RequestStamp
+        $run = if ($r.Copy) { $r.Copy.Run + 1 } else { 1 }
+        $target = "$($r.Plan.Fact.incident) plan $($r.Plan.Number)"
+        $folder = Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256
+        Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check) { "looking for $(Format-Count $r.Copy.Control.Unknown message) without a known outcome" } else { "$(Format-Count $Messages message), $(Format-Size $Bytes)" }) in $Quarantine, folder $folder; SHA-256 of the plan $($r.Plan.Sha256)"
+        $said = $target
+        $control = New-CopyControl -Total ([int]$r.Plan.Fact.counts.messages) -Outcome $(if ($r.Copy) { $r.Copy.Control.Outcome } else { @{} })
+        $control.Rows = $r.Plan.Items
+        $new = New-CopyRecord -Control $control -Run $run
+        $new.Phase = 'Running'; $new.Checking = [bool]$Check; $new.Target = $target
+        $null = Add-IncidentEntry -Incident $r.Folder -Type CONFIRMED -With @{
+            plan = $r.Plan.Number; run = $run; check = [bool]$Check; planSha256 = $r.Plan.Sha256; messages = $(if ($Check) { 0 } else { $Messages }); bytes = $Bytes; quarantine = $Quarantine; folder = $folder
+            operator = (Get-OperatorName); computer = [Environment]::MachineName; server = "$($script:AppState.Server)"; ews = $Connection.Uri.Authority
+        }
+        $former = $r.Copy
+        # From here on the time of the plan is over for a beginning only
+        $r.Copy = $new
+        $request = New-CopyRequest -Name "$action $target" -Connection $Connection -Control $control -Check:$Check -With @{ Incident = $r.Folder; Plan = $r.Plan.Number; Number = $run; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Quarantine = $Quarantine }
+        $null = Start-Request -Request $request -Stamp $stamp -State @{ Copy = $new } -OnComplete {
+            param($result, $state)
+            Complete-CopyRun -Copy $state.Copy
+        } -OnError {
+            param($err, $state)
+            Complete-CopyRun -Copy $state.Copy -Failure "$err"
+        }
+    } catch {
+        $why = "$_"
+        if ($new -and [object]::ReferenceEquals($r.Copy, $new)) { $new.Phase = 'Ended'; $new.Reason = $why; if ($former) { $new.Control.InFolder = $former.Control.InFolder; $new.Control.InList = $former.Control.InList } }
+        if ($said) { try { Write-ShellLog -Action $action -Target $said -Result FAILED -Details $why } catch { $why = "$why $_" } }
+        Show-SearchHint -Tab 'Incident' -Text "Nothing was copied. $why"
+    }
+    $r.View = 'Plan'
+    Show-Incident
+}
+
+function Start-CopyCheck {
+    # Check unknown: it only reads, so there is nothing to confirm
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if ($r.Making -or -not $r.Copy -or (Test-CopyRunning)) { return }
+    Show-SearchHint -Tab 'Incident'
+    try { $connection = Get-SearchConnection; $quarantine = Get-SetQuarantine } catch { Show-SearchHint -Tab 'Incident' -Text "Nothing was checked. $_"; return }
+    Start-PlanCopy -Connection $connection -Quarantine $quarantine -Check
+}
+
+function Stop-PlanCopy {
+    # The message at hand is finished and proven, no other one is begun
+    [CmdletBinding()]
+    param([string]$Reason = 'stopped by the operator')
+    $c = $script:App.Incident.Record.Copy
+    if (-not $c -or $c.Phase -ne 'Running' -or $c.Control.Stop) { return }
+    $c.Control.Reason = $Reason
+    $c.Control.Stop = $true
+    Show-Incident
+}
+
+function Complete-CopyRun {
+    # The job has ended, in whatever way. Its outcomes are in the journal already
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Copy, [string]$Failure)
+    $c = $Copy.Control
+    $Copy.Phase = 'Ended'
+    $Copy.Ended = -not $Failure -and [bool]$c.File
+    $Copy.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
+    $view = Get-CopyState -Count (Get-CopyCount -Control $c) -Ended:$Copy.Ended -InFolder $c.InFolder -InList $c.InList
+    $result = if ($Failure) { 'FAILED' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
+    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); changed since the search $(@($c.Outcome.Values | Where-Object { $_.changed }).Count)$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
+    catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
+    if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
+    $Copy.Drawn = -1
+    $Copy.NextDraw = [datetime]::MinValue
+    Set-ShellReadStatus -Text "Incident: $($view.Text)" -Tab 'Incident'
+    Show-Incident
+}
+
+function Update-PlanCopy {
+    # Several times a second: the numbers at once, the tables at most every two seconds
+    [CmdletBinding()]
+    param()
+    $c = $script:App.Incident.Record.Copy
+    if ($c -and $c.Phase -eq 'Running') { Show-Incident }
+    $at = $script:App.CloseAt
+    if ($at -and (-not (Test-CopyRunning) -or [datetime]::UtcNow -ge $at)) { $script:App.CloseNow = $true; $script:App.CloseAt = $null; $script:App.Window.Close() }
+}
+
+# --- What the page shows -----------------------------------------------------
+
+function Get-CopyNumber {
+    # Rows of the table beside the copies: Name, Value and RowLevel
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)]$Fact, [Parameter(Mandatory)][string]$Sha256)
+    $c = $Control
+    $row = { param($Name, $Value, $Level) [PSCustomObject]@{ RowKey = $Name; Name = $Name; Value = "$Value"; RowLevel = "$Level" } }
+    $warn = { param($n) if ($n) { 'Warning' } else { '' } }
+    & $row 'Messages of the plan' $c.Total
+    & $row 'Copied and checked' $c.Ok
+    & $row 'No proven copy' $c.Failed (& $warn $c.Failed)
+    & $row 'Not known whether copied' $c.Unknown (& $warn $c.Unknown)
+    & $row 'Moved or deleted since the search' $c.Gone (& $warn $c.Gone)
+    & $row 'Not started' $c.NotStarted
+    & $row 'Copies that differ, they stay' $c.Bad (& $warn $c.Bad)
+    & $row 'Messages in the quarantine folder' $(if ($null -eq $c.InFolder) { 'not counted yet' } else { $c.InFolder }) $(if ($null -ne $c.InFolder -and $c.InFolder -ne $c.InList) { 'Warning' })
+    & $row 'Copies in the list' ($c.Ok + $c.Bad)
+    & $row 'Quarantine' $Fact.quarantine
+    & $row 'Folder' (Get-CopyFolderName -Incident $Fact.incident -Plan $Fact.plan -Sha256 $Sha256)
+    & $row 'File of the list' $(if ($c.File) { $c.File } else { 'written at the end of a run' })
+}
+
+function Show-PlanCopy {
+    # The step Quarantine copy: the state, the buttons and both tables
+    [CmdletBinding()]
+    param()
+    $ui = $script:App.Ui.Incident
+    $r = $script:App.Incident.Record
+    $c = $r.Copy
+    $view = Get-CopyView
+    $runs = $c.Phase -eq 'Running'
+    $ui.StateBar.Tag = $view.Level
+    $ui.LblState.Text = $view.Text
+    $ui.LblDetail.Text = @(
+        "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
+        if ($runs) { "Now: $($c.Control.Now)" }
+        if ($c.Control.Bad) { "$(Format-Count $c.Control.Bad copy) in the quarantine $(if ($c.Control.Bad -eq 1) { 'differs from its message and stays' } else { 'differ from their messages and stay' }) there: this program deletes nothing" }
+        if ($c.Reason) { "$($c.Reason)" }
+        if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
+        if ($c.Note) { $c.Note }
+        if ($r.Warning) { $r.Warning }
+    ) -join "`n"
+    $ui.LblDetail.Visibility = 'Visible'
+    $may = -not $runs -and -not $r.Asking -and -not $r.Folder.Damage
+    $ui.BtnStopCopy.Visibility = if ($runs) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnStopCopy.IsEnabled = $view.CanStop
+    $ui.BtnCheckUnknown.Visibility = if ($may -and $view.CanCheck) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnContinueCopy.Visibility = if ($may -and $view.CanContinue) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnContinueCopy.Content = $view.ContinueText
+    $ui.BtnNew.Visibility = $ui.BtnBack.Visibility = if ($runs) { 'Collapsed' } else { 'Visible' }
+    $ui.LblPlan.Text = "Copies of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
+    if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $changes = $c.Control.Changes
+    $answer = Get-CopyRow -Control $c.Control -Most $script:IncidentMostRows
+    Set-GridTable -Grid $ui.GridCopies -Table (ConvertTo-DataTable @($answer.Rows))
+    $ui.LblPlanInfo.Text = if ($answer.Total -gt $answer.Rows.Count) { "Only $($answer.Rows.Count) of $($answer.Total) are shown, the exported list has all" } else { '' }
+    Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-CopyNumber -Control $c.Control -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))
+    $c.Drawn = $changes
+    if ($runs) { $c.NextDraw = [datetime]::UtcNow.AddMilliseconds([math]::Max(2000, 20 * $watch.ElapsedMilliseconds)) }
+}
+
+function Export-PlanCopy {
+    # The list of the copies: every message of the plan, whatever came of it
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    try {
+        $path = Get-SavePath -DefaultName "$($r.Plan.Fact.incident)-plan-$($r.Plan.Number)-copies"
+        if (-not $path) { return }
+        $request = New-CopyExportRequest -PlanPath $r.Plan.Path -Sha256 $r.Plan.Sha256 -Outcome (Get-CopyOutcome -Control $r.Copy.Control) -State (Get-CopyView).Text -Path $path
+        $null = Start-Request -Request $request -State @{ Path = $path } -OnComplete {
+            param($result, $state)
+            Set-ShellStatus "Exported $([int]@($result)[0]) rows to $($state.Path)"
+        } -OnError {
+            param($err)
+            Set-ShellStatus "Export error: $err"
+        }
+    } catch { Set-ShellStatus "Export error: $_" }
+}
+
+# --- Closing the window ------------------------------------------------------
+
+function Test-CopyHold {
+    <#
+    .SYNOPSIS
+        Whether the window has to stay open for now because messages are being copied. Then the
+        operator is asked, and the window closes by itself after the message at hand.
+    #>
+    [CmdletBinding()]
+    param()
+    if ($script:App.CloseNow -or -not (Test-CopyRunning)) { return $false }
+    # Only a question so far: nothing to finish
+    if (-not $script:App.Incident.Record.Copy -or $script:App.Incident.Record.Copy.Phase -ne 'Running') { return $false }
+    if (-not $script:App.CloseAt -and -not $script:App.CloseAsked) {
+        $script:App.CloseAsked = $true
+        # A window cannot ask while it is closing
+        [void]$script:App.Window.Dispatcher.BeginInvoke([System.Action] { Request-CopyClose })
+    }
+    $true
+}
+
+function Request-CopyClose {
+    [CmdletBinding()]
+    param()
+    try {
+        $c = $script:App.Incident.Record.Copy
+        $yes = Show-Question -Question ([PSCustomObject]@{
+            Title = 'Messages are being copied'; Heading = "Copied and checked $($c.Control.Ok) of $($c.Control.Total). Close the window?"; Rows = @()
+            Note = "The copy of the message at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start. The messages stay in the mailboxes."
+            Yes = 'Finish the current batch and stop'; No = 'Keep running'
+        })
+    } finally { $script:App.CloseAsked = $false }
+    if (-not $yes) { return }
+    if (Test-CopyRunning) { Stop-PlanCopy -Reason 'the window was closed' }
+    $script:App.CloseAt = [datetime]::UtcNow.AddSeconds($script:CopyCloseSec)
+}

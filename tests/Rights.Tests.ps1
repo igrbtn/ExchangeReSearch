@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Settings', 'Ews', 'MailboxSearch', 'Rights') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Journal', 'Quarantine') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     $script:GroupScript = Join-Path $script:RepoRoot 'scripts/New-OperatorRoleGroup.ps1'
 }
@@ -16,20 +16,22 @@ Describe 'Check rights' {
         $script:BoxCount = 2; $script:BoxFails = ''
         $script:Read = @{ Ok = $true; Kind = ''; Code = ''; Text = '' }
         Mock Test-EwsAddress { [PSCustomObject]$script:Read }
+        $script:May = @{ Hierarchy = $true; Contents = $true }
+        Mock Read-FolderRight { if ($script:May -is [string]) { throw (New-EwsFailure -Kind Refused -Code $script:May -Text "$script:May text") }; [PSCustomObject]$script:May }
         $script:Ask = { param([hashtable]$More = @{}) $w = @{ Connected = $true; Quarantine = 'q@x.test'; EwsAddress = 'https://a/EWS/Exchange.asmx' }; foreach ($k in $More.Keys) { $w[$k] = $More[$k] }; @(Get-OperatorRight @w) }
         $script:Levels = { param($Rows) @((Get-RightsView -Row $Rows).Line | ForEach-Object { $_.Level }) -join ',' }
         $script:States = { param($Rows) @($Rows | ForEach-Object { $_.State }) -join ',' }
     }
     AfterEach { foreach ($n in 'Get-Mailbox', 'Get-MessageTrackingLog', 'Get-ExchangeServer') { Remove-Item "function:$n" -ErrorAction SilentlyContinue } }
 
-    It 'everything there: four times OK, and the quarantine mailbox was really read' {
+    It 'everything there: five times OK, and the quarantine mailbox was really read' {
         $r = & $script:Ask
-        & $script:States $r | Should -Be 'Ok,Ok,Ok,Ok'
+        & $script:States $r | Should -Be 'Ok,Ok,Ok,Ok,Ok'
         Should -Invoke Test-EwsAddress -Times 1 -Exactly -ParameterFilter { $Mailbox -eq 'q@x.test' }
-        & $script:Levels $r | Should -Be 'Ok,Ok,Ok,Ok'
+        & $script:Levels $r | Should -Be 'Ok,Ok,Ok,Ok,Ok'
         # Two mailboxes prove no more than this, and the address may be another one by now
         $r[0].Text | Should -Match 'Whether it shows all of them is not checked'
-        $r[3].Text | Should -BeLike '*q@x.test was opened through https://a/EWS/Exchange.asmx.*'
+        $r[3].Text | Should -BeLike '*q@x.test was opened through https://a/EWS/Exchange.asmx'
     }
 
     It 'without <Command>: missing, with what does not work and the role' -TestCases @(
@@ -41,7 +43,7 @@ Describe 'Check rights' {
         $r = (& $script:Ask)[$At]
         "$($r.State) $($r.Text)" | Should -BeLike "Missing no $Command. *$Text*"
         # Only its own line is red
-        $want = @('Ok', 'Ok', 'Ok', 'Ok'); $want[$At] = 'Error'
+        $want = @('Ok', 'Ok', 'Ok', 'Ok', 'Ok'); $want[$At] = 'Error'
         & $script:Levels (& $script:Ask) | Should -Be ($want -join ',')
     }
 
@@ -67,11 +69,36 @@ Describe 'Check rights' {
     }
 
     It 'what cannot be tried says why, and nothing is called good' {
-        & $script:States (& $script:Ask @{ Connected = $false }) | Should -Be 'Unknown,Unknown,Unknown,Ok'
+        & $script:States (& $script:Ask @{ Connected = $false }) | Should -Be 'Unknown,Unknown,Unknown,Ok,Ok'
         (& $script:Ask @{ Quarantine = '' })[3].Text | Should -BeLike 'no quarantine mailbox is entered*'
         (& $script:Ask @{ EwsAddress = '' })[3].Text | Should -BeLike 'there is no EWS address that works*'
         Should -Invoke Test-EwsAddress -Times 1 -Exactly
-        & $script:Levels (& $script:Ask @{ Quarantine = '' }) | Should -Be 'Ok,Ok,Ok,Warning'
+        & $script:Levels (& $script:Ask @{ Quarantine = '' }) | Should -Be 'Ok,Ok,Ok,Warning,Warning'
+    }
+}
+
+Describe 'Writing to the quarantine' {
+    BeforeEach { Mock Test-EwsAddress { [PSCustomObject]@{ Ok = $script:Opens; Kind = ''; Code = ''; Text = '' } }; $script:Opens = $true }
+
+    It 'is asked, not tried: <Name>' -TestCases @(
+        @{ Name = 'both rights'; May = @{ Hierarchy = $true; Contents = $true }; State = 'Ok'; Text = '*may create folders and messages in q@x.test. Nothing was written*' }
+        @{ Name = 'no folders'; May = @{ Hierarchy = $false; Contents = $true }; State = 'Missing'; Text = '*create no folders*nothing can be copied*' }
+        @{ Name = 'no messages'; May = @{ Hierarchy = $true; Contents = $false }; State = 'Missing'; Text = '*create no messages*' }
+        @{ Name = 'no word about it'; May = @{ Hierarchy = $null; Contents = $true }; State = 'Unknown'; Text = '*did not say*' }
+        @{ Name = 'refused'; May = 'ErrorAccessDenied'; State = 'Missing'; Text = 'q@x.test cannot be opened*' }
+    ) {
+        $script:May = $May
+        Mock Read-FolderRight { if ($script:May -is [string]) { throw (New-EwsFailure -Kind Refused -Code $script:May -Text 'no') }; [PSCustomObject]$script:May }
+        $r = @(Get-OperatorRight -Connected $false -Quarantine 'q@x.test' -EwsAddress 'https://a/EWS/Exchange.asmx')[4]
+        "$($r.Name)|$($r.State)" | Should -Be "Writing to the quarantine|$State"
+        $r.Text | Should -BeLike $Text
+    }
+
+    It 'a mailbox that does not open is not asked' {
+        $script:Opens = $false
+        Mock Read-FolderRight { throw 'asked' }
+        @(Get-OperatorRight -Connected $false -Quarantine 'q@x.test' -EwsAddress 'https://a/EWS/Exchange.asmx')[4].State | Should -Be 'Unknown'
+        Should -Invoke Read-FolderRight -Times 0 -Exactly
     }
 }
 

@@ -15,7 +15,7 @@
 # First part of the name of the module folders in %TEMP%
 $script:RemoteModulePrefix = 'ExchangeReSearchRemote'
 # What the program may call. An account that lacks some of them still connects
-$script:ExchangeCommands = @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog')
+$script:ExchangeCommands = @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MailboxStatistics', 'Get-MessageTrackingLog')
 
 function Assert-ExchangeServerName {
     <#

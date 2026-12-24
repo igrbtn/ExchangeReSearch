@@ -10,7 +10,7 @@
     whoever can write the folder can write a new sum too.
 #>
 
-$script:ProgramVersion = '2.0.0-alpha4'
+$script:ProgramVersion = '2.0.0-alpha5'
 # Properties of this many mailboxes are read one by one, of more with the whole list
 $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid
@@ -79,23 +79,27 @@ function Get-PlanReason {
         Get-ConditionKey of what is asked for now; empty when that is not known.
     .PARAMETER Quarantine
         The quarantine mailbox as it is set now. Left out when that is not known.
+    .PARAMETER Begun
+        Copies of it are made already. Its time is over for a beginning only, all else still counts.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Fact, [Parameter(Mandatory)][datetime]$Now, [Parameter(Mandatory)][double]$Uptime,
-        [Parameter(Mandatory)][string]$Computer, [Parameter(Mandatory)][string]$Operator, [string]$Server, [string]$Ews, [string]$Condition, [string]$Quarantine
+        [Parameter(Mandatory)][string]$Computer, [Parameter(Mandatory)][string]$Operator, [string]$Server, [string]$Ews, [string]$Condition, [string]$Quarantine, [switch]$Begun
     )
     $made = ConvertTo-UtcTime $Fact.made
     $until = ConvertTo-UtcTime $Fact.until
     if ($null -eq $made -or $null -eq $until -or $until -le $made -or $Fact.uptime -isnot [ValueType]) { return 'it does not say until when it is valid' }
     if ($Operator -ne "$($Fact.operator)") { return "it was made by $($Fact.operator), and you are $Operator" }
     if ($Computer -ne "$($Fact.computer)") { return "it was made on the computer $($Fact.computer), and this is $Computer" }
-    $byClock = ($Now.ToUniversalTime() - $made).TotalSeconds
-    $byUptime = $Uptime - [double]$Fact.uptime
-    if ([math]::Max($byClock, $byUptime) -ge ($until - $made).TotalSeconds) { return "it was valid until $($until.ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture))" }
-    # The second: it was started after the plan was made
-    if ($byUptime -lt 0 -or $byClock -ge $Uptime) { return 'the computer was started again since it was made' }
-    if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { return 'the clock of this computer was changed since it was made' }
+    if (-not $Begun) {
+        $byClock = ($Now.ToUniversalTime() - $made).TotalSeconds
+        $byUptime = $Uptime - [double]$Fact.uptime
+        if ([math]::Max($byClock, $byUptime) -ge ($until - $made).TotalSeconds) { return "it was valid until $($until.ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture))" }
+        # The second: it was started after the plan was made
+        if ($byUptime -lt 0 -or $byClock -ge $Uptime) { return 'the computer was started again since it was made' }
+        if ([math]::Abs($byClock - $byUptime) -gt $script:PlanClockSec) { return 'the clock of this computer was changed since it was made' }
+    }
     if ($Server -and $Server -ne "$($Fact.server)") { return "the window is connected to $Server, and it was made on $($Fact.server)" }
     if ($Ews -and $Ews -ne "$($Fact.ews)") { return "mailboxes are read through $Ews now, and it was made through $($Fact.ews)" }
     if ($Condition -and $Condition -cne (Get-ConditionKey $Fact.condition)) { return 'the conditions of the search were changed' }
@@ -325,7 +329,7 @@ function ConvertTo-ItemText {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][System.Collections.IDictionary]$First)
     $line = $First
-    $line.mailbox = $Item.Mailbox; $line.itemId = $Item.ItemId; $line.folderId = $Item.FolderId; $line.folder = $Item.FolderPath
+    $line.mailbox = $Item.Mailbox; $line.itemId = $Item.ItemId; $line.changeKey = "$($Item.ChangeKey)"; $line.folderId = $Item.FolderId; $line.folder = $Item.FolderPath
     $line.archive = [bool]$Item.InArchive; $line.recoverable = [bool]$Item.InRecoverable
     $line.type = $Item.Type; $line.class = $Item.ItemClass; $line.exact = [bool]$Item.Exact; $line.cut = [bool]$Item.Cut
     $line.messageId = $Item.MessageId; $line.searchKey = $Item.SearchKey; $line.meetingKey = $Item.MeetingKey; $line.organizer = "$($Item.Organizer)"
@@ -340,7 +344,7 @@ function ConvertFrom-ItemText {
     param([Parameter(Mandatory)]$Row)
     [PSCustomObject]@{
         Mailbox = "$($Row.mailbox)"; Type = "$($Row.type)"; InArchive = [bool]$Row.archive; InRecoverable = [bool]$Row.recoverable
-        FolderPath = "$($Row.folder)"; FolderId = "$($Row.folderId)"; ItemId = "$($Row.itemId)"; ItemClass = "$($Row.class)"
+        FolderPath = "$($Row.folder)"; FolderId = "$($Row.folderId)"; ItemId = "$($Row.itemId)"; ChangeKey = "$($Row.changeKey)"; ItemClass = "$($Row.class)"
         Exact = $Row.exact -eq $true; MessageId = "$($Row.messageId)"; Cut = $Row.cut -ne $false; SearchKey = "$($Row.searchKey)"; MeetingKey = "$($Row.meetingKey)"; Organizer = "$($Row.organizer)"
         Subject = "$($Row.subject)"; SenderName = "$($Row.senderName)"; SenderAddress = "$($Row.sender)"
         Received = (ConvertTo-UtcTime $Row.received); HasAttachment = [bool]$Row.attachment; Size = [long]$Row.size; Json = $null
@@ -521,7 +525,7 @@ function Assert-RowKind {
 }
 
 function Read-DeletionPlan {
-    # Fact, Sha256 and the table of the mailboxes that have a message. Throws when the file must not be used
+    # Fact, Sha256, Items (rows of the messages) and the table of the mailboxes that have one. Throws when the file must not be used
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [string]$Sha256)
     $file = Read-IncidentFile -Path $Path -Kind 'plan' -Sha256 $Sha256
@@ -539,7 +543,7 @@ function Read-DeletionPlan {
             Read = $(if ($r.read) { 'yes' } else { "not all: $($r.reason)" }); RowLevel = $(if ($r.hold -cne 'no') { 'Warning' } else { '' }); ReadLevel = $(if (-not $r.read) { 'Warning' } else { '' })
         }
     })
-    [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows) }
+    [PSCustomObject]@{ Fact = $file.Fact; Sha256 = $file.Sha256; Table = (ConvertTo-DataTable $rows); Items = @($file.Rows | Where-Object { $_.t -ceq 'item' }) }
 }
 
 function Get-PlanNumber {
@@ -651,12 +655,13 @@ function Get-IncidentStory {
     <#
     .SYNOPSIS
         What the journal of an incident tells: Search (the last one with its outcome), Plan (the
-        last one, when no search came after it), Ended, Damage and Torn. Reads the journal only.
+        last one, when no search came after it), Copy (Add-CopyStory), Ended, Damage and Torn.
+        Reads the journal only.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     $journal = Read-IncidentJournal -Path $Path
-    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
+    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
     $results = @{}
     foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
     # Searches with an outcome, by the number of that entry
@@ -682,16 +687,17 @@ function Get-IncidentStory {
                 }
                 $story.Search = [PSCustomObject]@{ Intent = $e; Outcome = $outcome; Before = $before }
                 if ($outcome) { $ended["$($outcome.n)"] = $story.Search }
-                $story.Plan = $null; $story.Expired = ''; $story.Ended = $false
+                $story.Plan = $null; $story.Copy = $null; $story.Expired = ''; $story.Ended = $false
             }
             'PLAN' {
-                $story.Plan = $e; $story.Expired = '' ; $story.Ended = $false
+                $story.Plan = $e; $story.Copy = $null; $story.Expired = '' ; $story.Ended = $false
                 # A Continue that was killed leaves the result it went on from, and a plan may be made of that
                 $of = if ($story.Search) { if ($story.Search.Outcome) { $story.Search.Outcome } else { $story.Search.Before } }
                 if (-not $of -or $e.searchResult -ne $of.n) { $wrong = "the plan in entry $($e.n) of the journal is not of the search before it" }
             }
             'EXPIRED' { if ($story.Plan -and $e.plan -eq $story.Plan.plan) { $story.Expired = "$($e.reason)" } }
             'ENDED' { $story.Ended = $true }
+            { $_ -cin 'CONFIRMED', 'COPIES', 'INTENT Copy', 'RESULT Copy', 'INTENT Check', 'RESULT Check', 'INTENT Folder', 'RESULT Folder' } { $wrong = "$(Add-CopyStory -Story $story -Entry $e)"; if ($e.type -ceq 'CONFIRMED') { $story.Ended = $false } }
             'CUT' { if ($story.Plan -and -not $story.Expired -and $e.entry -cin $script:MayExpire) { $story.Expired = $script:PlanCut } }
         }
         if ($wrong -and -not $story.Damage) { $story.Damage = $wrong }
@@ -723,7 +729,14 @@ function Get-StoryView {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
-    if ($Story.Plan) {
+    if ($Story.Copy) {
+        # Copies are there: whether the plan may still begin something says nothing about them
+        $count = Get-CopyCount -Control (New-CopyControl -Total ([int]$Story.Plan.counts.messages) -Outcome $Story.Copy.Outcome)
+        $end = $Story.Copy.End
+        $state = Get-CopyState -Count $count -Ended:([bool]$end) -InFolder $end.inFolder -InList ([int]$end.inList)
+        foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
+        if (-not $view.Why) { $view.Why = if ($end) { "$($end.reason)" } else { 'the program ended while it copied' } }
+    } elseif ($Story.Plan) {
         $p = $Story.Plan
         $why = $Story.Expired
         if (-not $why -and $Story.Damage) { $why = $Story.Damage }
@@ -787,15 +800,19 @@ function Read-Incident {
     <#
     .SYNOPSIS
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
-        Progress, Control, Condition and Plan (Read-DeletionPlan) or PlanError. Asks no server.
+        Progress, Control, Condition, Plan (Read-DeletionPlan) or PlanError, and Copy, the control
+        of the copies when some were begun. Asks no server.
         Control.Ready is the table of the messages that were found, filled here and not in the window.
         Throws when the search cannot be shown.
+    .PARAMETER Incident
+        The open handle: a last line without its end is cut off first (Repair-Incident).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000)
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [hashtable]$Incident)
+    if ($Incident) { Repair-Incident -Incident $Incident }
     $story = Get-IncidentStory -Path $Path
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
-    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Parts = @{}; Age = $null }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Parts = @{}; Age = $null }
     $intent = $story.Search.Intent
     $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
     $r.Condition = ConvertFrom-ConditionFact $intent.condition
@@ -847,6 +864,13 @@ function Read-Incident {
     $r.Control.Ready = @{ Show = 'Found'; Changes = $r.Control.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
     if ($story.Plan) {
         try { $r.Plan = Read-DeletionPlan -Path (& $file $story.Plan.file) -Sha256 $story.Plan.sha256 } catch { $r.PlanError = "$_" }
+    }
+    if ($story.Copy) {
+        $r.Copy = New-CopyControl -Total ([int]$story.Plan.counts.messages) -Outcome $story.Copy.Outcome
+        if ($r.Plan) { $r.Copy.Rows = $r.Plan.Items }
+        $end = $story.Copy.End
+        if ($end) { $r.Copy.InFolder = $end.inFolder; $r.Copy.InList = [int]$end.inList; $r.Copy.File = "$($end.file)"; $r.Copy.Sha256 = "$($end.sha256)"; $r.Copy.Reason = "$($end.reason)" }
+        else { $r.Copy.Reason = 'the program ended while it copied' }
     }
     $r
 }

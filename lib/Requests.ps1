@@ -257,9 +257,10 @@ function New-IncidentListRequest {
 }
 
 function New-IncidentRequest {
-    # One incident from its folder. Answers with Read-Incident; asks no server. Most: rows the page shows
+    # One incident from its folder. Answers with Read-Incident; asks no server. Most: rows the page
+    # shows. Incident: the open handle, to cut off a line without its end
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000)
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [hashtable]$Incident)
 
     @{
         Name          = "Open $(Split-Path $Path -Leaf)"
@@ -267,10 +268,10 @@ function New-IncidentRequest {
         AnyConnection = $true
         NoExchange    = $true
         ScriptBlock   = {
-            param($Path, $Most)
-            Read-Incident -Path $Path -Most $Most
+            param($Path, $Most, $Incident)
+            Read-Incident -Path $Path -Most $Most -Incident $Incident
         }
-        Parameters    = @{ Path = $Path; Most = $Most }
+        Parameters    = @{ Path = $Path; Most = $Most; Incident = $Incident }
     }
 }
 
@@ -307,5 +308,59 @@ function New-PlanExportRequest {
             $rows.Count
         }
         Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Path = $Path; Reason = $Reason }
+    }
+}
+
+function New-CopyCheckRequest {
+    # Before a copy is confirmed. With: parameters of Test-Quarantine
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = 'Look at the quarantine'
+        Slot        = 'CopyCheck'
+        ScriptBlock = {
+            param($With)
+            Test-Quarantine @With
+        }
+        Parameters  = @{ With = $With }
+    }
+}
+
+function New-CopyRequest {
+    # Copy the messages of a plan, or with Check look for those without a known outcome. No slot:
+    # what came of it always reaches the window. The control has the outcomes
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$With, [switch]$Check)
+
+    @{
+        Name        = $Name
+        # Reads and writes through EWS only
+        NoExchange  = $true
+        ScriptBlock = {
+            param($Connection, $With, $Control, $Check)
+            Invoke-PlanCopy -Connection $Connection -With $With -Control $Control -Check:$Check
+        }
+        Parameters  = @{ Connection = $Connection; With = $With; Control = $Control; Check = [bool]$Check }
+    }
+}
+
+function New-CopyExportRequest {
+    # Write the list of the copies into a file
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][hashtable]$Outcome, [string]$State, [Parameter(Mandatory)][string]$Path)
+
+    @{
+        Name          = 'Export the list of the copies'
+        Slot          = 'CopyExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($PlanPath, $Sha256, $Outcome, $State, $Path)
+            $rows = @(ConvertTo-CopyExport -PlanPath $PlanPath -Sha256 $Sha256 -Outcome $Outcome -State $State)
+            Export-CsvFile -Data $rows -Path $Path
+            $rows.Count
+        }
+        Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Outcome = $Outcome; State = $State; Path = $Path }
     }
 }

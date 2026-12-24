@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Item = {
@@ -86,6 +86,11 @@ Describe 'What comes into a plan' {
     It 'a message that is not the one searched for refuses the plan, whoever has called it exact' {
         & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1') } })
         { & $script:Content @{ Condition = (New-SearchCondition -MessageId 'zzz@x.test') } } | Should -Throw '*is not the one that was searched for: its MessageId is <a@x.test>*'
+        # The whole header counts, not that the id is somewhere in it
+        foreach ($other in '<a@x.test> <b@x.test>', '<b.a@x.test>', '<a@x.test.b>') {
+            & $script:Search ([ordered]@{ 'a@x.test' = @{ Found = @(& $script:Item 'i1' @{ MessageId = $other }) } })
+            { & $script:Content } | Should -Throw "*its MessageId is $other. No plan was made*" -Because $other
+        }
         # Without a MessageId in the conditions there is nothing to compare
         { & $script:Content @{ Condition = (New-SearchCondition -Subject 'Pay') } } | Should -Not -Throw
     }

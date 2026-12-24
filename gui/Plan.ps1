@@ -5,8 +5,11 @@
 .DESCRIPTION
     The entry in the journal of the incident comes before the action, docs/design.md, section 7.
     Opening an incident reads its folder and nothing else: it asks no server.
-    Nothing here copies or deletes a message.
+    Nothing here copies or deletes a message: the copy is in gui/Copy.ps1.
 #>
+
+# Mailboxes left out of a plan that the logs name. The plan itself has them all
+$script:LeftOutNamed = 20
 
 function New-IncidentRecord {
     # What the tab holds of the incident on the page
@@ -19,6 +22,8 @@ function New-IncidentRecord {
         Search = $null
         # Path, Sha256, Number, Fact, Table, Reason (why it is out of date), Stamp of the file, Changed (other ticks)
         Plan = $null; Making = $null
+        # gui/Copy.ps1: the copies of the plan, and the checks and the question before them
+        Copy = $null; Asking = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
         # The page says how old the results are: once a minute anew
@@ -64,6 +69,12 @@ function Start-IncidentRecord {
         if ($Again) { throw "The incident $($r.Folder.Number) can only be looked at: $($r.Folder.Damage). Press Search for a new one" }
         Close-Incident -Incident $r.Folder
         $r = $script:App.Incident.Record = New-IncidentRecord
+    }
+    # What was copied belongs to its plan: another search is another incident
+    if ($r.Copy) {
+        if ($Again) { throw "Messages of $($r.Folder.Number) were copied already, and its search is over. Press Search for a new one" }
+        Close-IncidentRecord -Reason 'a new search was started'
+        $r = $script:App.Incident.Record
     }
     if (-not $r.Folder) {
         $r.Folder = New-Incident -With @{ operator = (Get-OperatorName); computer = [Environment]::MachineName; program = $script:ProgramVersion }
@@ -165,7 +176,7 @@ function Start-IncidentPlan {
     param([AllowEmptyCollection()][string[]]$Exclude = @())
     $r = $script:App.Incident.Record
     $s = $script:App.Search.Incident
-    if ($r.Making -or $s.Phase -ne 'Ended') { return }
+    if ($r.Making -or $s.Phase -ne 'Ended' -or $r.Copy -or $r.Asking) { return }
     $said = ''
     $entry = 0
     try {
@@ -189,9 +200,9 @@ function Start-IncidentPlan {
             }
         }
         $request = New-PlanRequest -Name $target -With $with
-        Write-ShellLog -Action 'Plan' -Target $target -Result STARTED -Details "$(Format-SearchCondition $s.Condition)$(if ($Exclude) { "; left out: $($Exclude -join ', ')" }); nothing is copied or deleted"
+        Write-ShellLog -Action 'Plan' -Target $target -Result STARTED -Details "$(Format-SearchCondition $s.Condition)$(if ($Exclude) { "; left out $(Format-Count $Exclude.Count mailbox): $(@($Exclude | Select-Object -First $script:LeftOutNamed) -join ', ')$(if ($Exclude.Count -gt $script:LeftOutNamed) { ' and more, the plan has them all' })" }); nothing is copied or deleted"
         $said = $target
-        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Plan'; plan = $number; search = $r.Search.Number; searchResult = $r.Search.Outcome; leftOut = @($Exclude) }
+        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Plan'; plan = $number; search = $r.Search.Number; searchResult = $r.Search.Outcome; leftOut = @($Exclude | Select-Object -First $script:LeftOutNamed); leftOutCount = $Exclude.Count }
         $making = @{ Entry = $entry; Number = $number; Path = $path; Target = $target; Job = $null }
         $making.Job = Start-Request -Request $request -State @{ Making = $making } -OnComplete {
             param($result, $state)
@@ -257,7 +268,7 @@ function Set-OpenPlan {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Plan, [Parameter(Mandatory)][string]$Path, [string]$Reason)
     $r = $script:App.Incident.Record
-    $r.Plan = @{ Path = $Path; Sha256 = $Plan.Sha256; Number = [int]$Plan.Fact.plan; Fact = $Plan.Fact; Table = $Plan.Table; Reason = $Reason; Stamp = (Get-FileStamp -Path $Path); Changed = $false; Drawn = $false }
+    $r.Plan = @{ Path = $Path; Sha256 = $Plan.Sha256; Number = [int]$Plan.Fact.plan; Fact = $Plan.Fact; Table = $Plan.Table; Items = $Plan.Items; Reason = $Reason; Stamp = (Get-FileStamp -Path $Path); Changed = $false; Drawn = $false }
     if ($Plan.Table) { $Plan.Table.add_ColumnChanged({ $p = Get-OpenPlan; if ($p) { $p.Changed = $true } }) }
 }
 
@@ -292,6 +303,8 @@ function Test-IncidentPlan {
     $p = Get-OpenPlan
     if (-not $p) { return 'there is no plan' }
     if ($p.Reason) { return $p.Reason }
+    # Its copies have begun: it cannot run out any more, and what is wrong now may be right later
+    $begun = [bool]$script:App.Incident.Record.Copy
     $why = ''
     $stamp = Get-FileStamp -Path $p.Path
     if ($File -or $stamp -cne $p.Stamp) { $why = Test-IncidentFile -Path $p.Path -Sha256 $p.Sha256; $p.Stamp = $stamp }
@@ -301,9 +314,9 @@ function Test-IncidentPlan {
         if ($script:App.Ews.Answer -and $script:App.Ews.Answer.Ok) { $now.Ews = ([uri]$script:App.Ews.Answer.Address).Authority }
         if ($Condition) { $now.Condition = try { Get-ConditionKey (ConvertTo-ConditionFact -Condition (Get-TabCondition -Tab 'Incident') -Unit "$($script:App.Ui.Incident.TxtUnit.Text)".Trim()) } catch { 'not valid' } }
         try { $now.Quarantine = Get-SetQuarantine } catch { Write-AsyncLog ERROR "$_" }
-        $why = Get-PlanReason -Fact $p.Fact @now
+        $why = Get-PlanReason -Fact $p.Fact @now -Begun:$begun
     }
-    if ($why) { Set-PlanExpired -Reason $why }
+    if ($why -and -not $begun) { Set-PlanExpired -Reason $why }
     $why
 }
 
@@ -314,6 +327,8 @@ function Set-PlanExpired {
     $r = $script:App.Incident.Record
     if (-not $r.Plan -or $r.Plan.Reason) { return }
     $r.Plan.Reason = $Reason
+    # It takes away the right to begin, and that was used
+    if ($r.Copy) { return }
     # The line at the bottom still says until when it is valid
     Set-ShellReadStatus -Text "Incident: $((Get-PlanState -Fact $r.Plan.Fact -Reason $Reason).Text)" -Tab 'Incident'
     if ($r.Folder.Damage) { return }
@@ -346,6 +361,7 @@ function Update-IncidentPlan {
     param()
     $r = $script:App.Incident.Record
     if (-not $r.Plan) { return }
+    if ($r.Copy) { Update-PlanCopy; return }
     if ($r.Plan.Changed) { $r.Plan.Changed = $false; Show-Incident }
     # Whether the plan still holds goes before the tables below it
     if (-not $r.Plan.Reason -and [datetime]::UtcNow -ge $r.NextLook) {
@@ -396,8 +412,10 @@ function Show-IncidentPlan {
     $ui.LblDetail.Text = $more -join "`n"
     $ui.LblDetail.Visibility = 'Visible'
     # A tick that is changed now would not be in the plan that is being made
-    $ui.GridPlan.IsEnabled = -not $r.Making
-    $ui.BtnNewPlan.Visibility = if ($other -and -not $r.Making) { 'Visible' } else { 'Collapsed' }
+    $ui.GridPlan.IsEnabled = -not $r.Making -and -not $r.Asking
+    $ui.BtnCopy.Visibility = if (-not $p.Reason -and -not $other -and -not $r.Making -and -not $r.Folder.Damage -and $c.messages) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnCopy.IsEnabled = -not $r.Asking
+    $ui.BtnNewPlan.Visibility = if ($other -and -not $r.Making -and -not $r.Asking) { 'Visible' } else { 'Collapsed' }
     $ui.BtnSearchAgain.Visibility = if ($p.Reason) { 'Visible' } else { 'Collapsed' }
     $ui.BtnBack.Visibility = 'Visible'
     $ui.LblPlan.Text = "Plan $($p.Number) of $($p.Fact.incident)"
@@ -415,6 +433,7 @@ function Export-IncidentPlan {
     param()
     $p = Get-OpenPlan
     if (-not $p) { return }
+    if ($script:App.Incident.Record.Copy) { Export-PlanCopy; return }
     try {
         $path = Get-SavePath -DefaultName "$($p.Fact.incident)-plan-$($p.Number)"
         if (-not $path) { return }
@@ -479,9 +498,8 @@ function Open-ChosenIncident {
     try {
         $lock = Lock-Incident -Path $path -Tries 4
         $script:App.Incident.Opening = New-IncidentHandle -Path $path -Lock $lock
-        # A line that a power cut has left without its end. No server is asked
-        Repair-Incident -Incident $script:App.Incident.Opening
-        $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows) -OnComplete {
+        # The job cuts off a line that a power cut has left without its end. No server is asked
+        $null = Start-Request -Request (New-IncidentRequest -Path $path -Most $script:IncidentMostRows -Incident $script:App.Incident.Opening) -OnComplete {
             param($result)
             Complete-IncidentOpen -Answer (@($result) | Select-Object -First 1)
         } -OnError {
@@ -539,6 +557,13 @@ function Complete-IncidentOpen {
     $ui.TxtFrom.Text = $c.Sender; $ui.TxtSubject.Text = $c.Subject; $ui.TxtUnit.Text = $s.Unit
     $ui.DateFrom.SelectedDate = if ($c.From) { $c.From.ToLocalTime().Date } else { $null }
     $ui.DateTo.SelectedDate = if ($c.Before) { $c.Before.ToLocalTime().Date.AddDays(-1) } else { $null }
+    if ($Answer.Copy) {
+        $r.Copy = New-CopyRecord -Control $Answer.Copy -Run $story.Copy.Run
+        $r.Copy.Ended = [bool]$story.Copy.End
+        $r.Copy.Reason = $Answer.Copy.Reason
+        # It has been begun, so its time says nothing any more
+        $story.Expired = ''
+    }
     if ($story.Plan) {
         $path = Join-Path $folder.Path (Split-Path "$($story.Plan.file)" -Leaf)
         if ($Answer.Plan) { Set-OpenPlan -Plan $Answer.Plan -Path $path -Reason $story.Expired }
@@ -590,6 +615,8 @@ function Show-IncidentArea {
     $list = $script:App.Incident.Unfinished
     $plan = $r.View -eq 'Plan' -and $r.Plan
     $old = -not $plan -and $script:App.Search.Incident.Phase -eq 'Draft' -and $list -and (@($list.Rows).Count + @($list.Errors).Count) -gt 0
+    $ui.GridPlan.Visibility = if ($r.Copy) { 'Collapsed' } else { 'Visible' }
+    $ui.GridCopies.Visibility = if ($r.Copy) { 'Visible' } else { 'Collapsed' }
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }

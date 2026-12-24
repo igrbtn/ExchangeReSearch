@@ -113,6 +113,7 @@
               <TextBlock x:Name="LblRight2" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
               <TextBlock x:Name="LblRight3" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
               <TextBlock x:Name="LblRight4" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
+              <TextBlock x:Name="LblRight5" TextWrapping="Wrap" Style="{DynamicResource LevelText}" Visibility="Collapsed"/>
             </StackPanel>
           </DockPanel>
         </Border>

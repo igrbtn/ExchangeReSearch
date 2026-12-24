@@ -250,9 +250,9 @@ function Show-RightsState {
     $ui = $script:App.Ui.Settings
     $ui.LblRights.Text = $Text
     $ui.LblRights.Tag = $Level
-    # Get-OperatorRight always gives four rows
+    # Get-OperatorRight always gives five rows
     $i = 0
-    foreach ($label in $ui.LblRight1, $ui.LblRight2, $ui.LblRight3, $ui.LblRight4) {
+    foreach ($label in $ui.LblRight1, $ui.LblRight2, $ui.LblRight3, $ui.LblRight4, $ui.LblRight5) {
         $label.Text = if ($i -lt $Line.Count) { $Line[$i].Text } else { '' }
         $label.Tag = if ($i -lt $Line.Count) { $Line[$i].Level } else { '' }
         $label.Visibility = if ($i -lt $Line.Count) { 'Visible' } else { 'Collapsed' }

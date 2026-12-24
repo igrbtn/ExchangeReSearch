@@ -14,9 +14,9 @@
 
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
-$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT'
+$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
-$script:IncidentActions = 'Search', 'Plan'
+$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check'
 # More entries than any journal has: such a number is damage
 $script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
@@ -179,6 +179,8 @@ function Add-IncidentEntry {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Incident, [Parameter(Mandatory)][string]$Type, [hashtable]$With = @{})
     if ($script:IncidentTypes -cnotcontains $Type) { throw "No entry of the journal is a $Type" }
+    # The window and the job of a copy have the same handle
+    [System.Threading.Monitor]::Enter($Incident.SyncRoot)
     try {
         if ($Incident.Damage) { throw $Incident.Damage }
         if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
@@ -199,6 +201,7 @@ function Add-IncidentEntry {
         $Incident.Next++
         $entry.n
     } catch { throw "The journal of the incident cannot be written: $(Get-PlainError $_)" }
+    finally { [System.Threading.Monitor]::Exit($Incident.SyncRoot) }
 }
 
 function Read-IncidentJournal {
@@ -269,9 +272,14 @@ function Repair-IncidentJournal {
     if ($journal.Damage) { return }
     try {
         if ($torn) {
+            # The program may have ended between this file and the cut: then it is there already
+            $kept = foreach ($name in @(Get-LooseCut -Path $Incident.Path -Entry $journal.Entries)) {
+                $fact = try { (Read-IncidentFile -Path (Join-Path $Incident.Path $name) -Kind 'cut').Fact } catch { $null }
+                if ($fact -and $fact.line -eq $torn.Line -and $fact.from -eq $torn.From -and $fact.base64 -ceq $torn.Base64) { $name }
+            }
             $path = Get-IncidentFilePath -Path $Incident.Path -Kind 'cut' -Number (Get-NextFileNumber -Path $Incident.Path -Kind 'cut')
             # The bytes too: the cut may go through the middle of a letter
-            $null = Write-IncidentFile -Path $path -Kind 'cut' -Fact ([ordered]@{ incident = $Incident.Number; line = $torn.Line; from = $torn.From; bytes = $torn.Bytes; text = $torn.Text; base64 = $torn.Base64 })
+            if (-not $kept) { $null = Write-IncidentFile -Path $path -Kind 'cut' -Fact ([ordered]@{ incident = $Incident.Number; line = $torn.Line; from = $torn.From; bytes = $torn.Bytes; text = $torn.Text; base64 = $torn.Base64 }) }
             $stream = [System.IO.File]::Open((Join-Path $Incident.Path 'journal.jsonl'), 'Open', 'ReadWrite', 'Read')
             try {
                 if ($stream.Length -ne $torn.From + $torn.Bytes) { throw 'it has changed meanwhile' }
