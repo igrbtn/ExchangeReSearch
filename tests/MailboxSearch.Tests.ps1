@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Connection = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx' -BusyRetries 1
@@ -200,6 +200,14 @@ Describe 'A mailbox that was read' {
         $f.Subject | Should -BeExactly $evil
         $f.Subject | Should -BeOfType [string]
         "$($f.SenderName) $($f.SenderAddress) $($f.SearchKey) $($f.Received.ToString('s')) $($f.Received.Kind)" | Should -Be '=N s@x.test U0s= 2026-12-24T01:02:03 Utc'
+    }
+
+    It 'who has called a meeting comes with the invitation and with the calendar entry' {
+        $script:Box.Items = @((& $script:NewItem 'I1' 'F1' '<a@x.test>' 'S0VZ' 'IPM.Schedule.Meeting.Request'), (& $script:NewItem 'C1' 'f2' '' 'S0VZ' 'IPM.Appointment'))
+        $script:Box.Items[0].Organizer = 'boss@x.test'; $script:Box.Items[1].Organizer = 'other@x.test'
+        $r = & $script:Look @{ MessageId = '<a@x.test>'; MeetingKey = 'S0VZ' }
+        (@($r.Found | Sort-Object ItemId | ForEach-Object { "$($_.ItemId) $($_.Organizer) $($_.MeetingKey) $($_.SearchKey)" }) -join ', ') | Should -Be 'C1 other@x.test S0VZ U0s=, I1 boss@x.test S0VZ U0s='
+        (& $script:Look).Found[0].Organizer | Should -Be 'boss@x.test'
     }
 
     It 'a control character in a subject, as Exchange sends it, does not stop the reading' {
@@ -584,6 +592,22 @@ Describe 'Many mailboxes' {
             Search-EwsMailboxList -Connection $script:Connection -Mailbox $many -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
         }
         "$($c.Checked)" | Should -Be $Want
+    }
+
+    It 'what stays from an earlier part keeps the age of that part: <Name>' -TestCases @(
+        @{ Name = 'read whole now'; Old = 1; State = 'Checked'; Again = $false; Part = 2 }
+        @{ Name = 'refused now, with a message from before'; Old = 1; State = 'NotChecked'; Again = $false; Part = 1 }
+        @{ Name = 'refused now, nothing from before'; Old = 0; State = 'NotChecked'; Again = $false; Part = 2 }
+        @{ Name = 'only the calendar was read again'; Old = 1; State = 'Checked'; Again = $true; Part = 1 }
+    ) {
+        $p = New-SearchProgress -Mailbox @([PSCustomObject]@{ Address = 'm1@x.test' })
+        $p['m1@x.test'].Part = 1
+        if ($Old) { $p['m1@x.test'].Found = @([PSCustomObject]@{ ItemId = 'i1' }) }
+        $c = New-SearchControl -Mailbox @() -Progress $p
+        $c.Part = 2; $c.Again = $Again
+        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = $State; $r.Kind = $(if ($State -eq 'Checked') { '' } else { 'Refused' })
+        Save-MailboxResult -Control $c -Progress $p -Key 'm1@x.test' -Result $r
+        $p['m1@x.test'].Part | Should -Be $Part
     }
 
     It 'a job that ends after Continue has begun changes nothing any more' {

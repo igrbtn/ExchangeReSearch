@@ -7,7 +7,7 @@ BeforeDiscovery {
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
@@ -427,7 +427,7 @@ Describe 'Settings tab' {
             if ($named) { $c.GetAttribute('IsEnabled') | Should -Be '' -Because $named }
             else { "$($c.GetAttribute('IsEnabled')) $($c.GetAttribute('ToolTip'))" | Should -Be 'False Not available in this version' -Because $c.OuterXml }
         }
-        foreach ($name in 'TxtQuarantine', 'TxtPlanValid', 'TxtSharedLog') {
+        foreach ($name in 'TxtQuarantine', 'TxtSharedLog') {
             $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$name']")
             $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -Match 'Saved, but not used yet' -Because $name
         }

@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Incident tab, steps 1 and 2: find a message in all mailboxes and show to whom it was
-    delivered. The steps after that belong to later versions and are switched off.
+    Incident tab, steps 1 to 3: find a message in all mailboxes, show to whom it was delivered,
+    and make a plan (gui/Plan.ps1). The steps after that belong to later versions and are
+    switched off.
 .DESCRIPTION
     Message tracking and the search run at the same time and do not wait for each other. What
     tracking brings only changes the order in which mailboxes are read.
@@ -28,6 +29,8 @@ function Initialize-IncidentTab {
         List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
         Tracking = New-IncidentTracking
         Filling = $false
+        # gui/Plan.ps1: the folder and the plan, the incidents left unfinished, the one that is being opened
+        Record = New-IncidentRecord; Unfinished = $null; Opening = $null; Quarantine = $null
     }
     foreach ($text in $script:IncidentChoice.Keys) { [void]$ui.CmbShow.Items.Add($text) }
     $ui.CmbShow.SelectedItem = 'With the message'
@@ -39,8 +42,18 @@ function Initialize-IncidentTab {
     $ui.BtnStop.Add_Click({ Stop-Incident })
     $ui.BtnContinue.Add_Click({ Resume-Incident })
     $ui.BtnShowSimilar.Add_Click({ $script:App.Ui.Incident.CmbShow.SelectedItem = 'Similar messages'; Show-IncidentMailbox })
-    $ui.BtnNew.Add_Click({ Clear-Incident })
+    $ui.BtnNew.Add_Click({ Clear-Incident; Set-ShellReadStatus -Text 'Incident: Not searched yet' -Tab 'Incident' })
     $ui.BtnExport.Add_Click({ Export-IncidentMailbox })
+    $ui.BtnPlan.Add_Click({ Start-IncidentPlan })
+    $ui.BtnNewPlan.Add_Click({ Start-IncidentPlan -Exclude @(Get-PlanLeftOut) })
+    $ui.BtnSearchAgain.Add_Click({ Start-Incident })
+    $ui.BtnShowPlan.Add_Click({ Show-PlanView })
+    $ui.BtnBack.Add_Click({ $script:App.Incident.Record.View = 'Search'; if ($script:App.Incident.Record.Behind) { Show-IncidentTables } else { Show-Incident } })
+    $ui.BtnExportPlan.Add_Click({ Export-IncidentPlan })
+    $ui.BtnOpen.Add_Click({ Open-ChosenIncident })
+    $ui.GridUnfinished.Add_MouseDoubleClick({ Open-ChosenIncident })
+    $ui.BtnTakeOff.Add_Click({ Remove-ChosenIncident })
+    Add-ProblemMark -Button $ui.MarkUnfinished -Tab 'Incident' -Table 'Not finished'
     $ui.BtnAskAgain.Add_Click({ Restart-IncidentTracking })
     $ui.BtnExportDelivered.Add_Click({ Export-IncidentDelivery })
     Add-ProblemMark -Button $ui.MarkMailboxes -Tab 'Incident' -Table 'Mailboxes'
@@ -52,13 +65,14 @@ function Initialize-IncidentTab {
     Add-ShellTab -Title 'Incident' -Root $root -Actions @{
         Connected = { Update-MailboxList }
         Clear     = { Reset-IncidentServer }
-        Refresh   = { Update-MailboxList }
-        Export    = { Export-IncidentMailbox }
+        Refresh   = { Update-MailboxList; if ($script:App.Search.Incident.Phase -eq 'Draft') { Update-UnfinishedList } }
+        Export    = { if ($script:App.Incident.Record.View -eq 'Plan') { Export-IncidentPlan } else { Export-IncidentMailbox } }
         Find      = { [void]$script:App.Ui.Incident.TxtMessageId.Focus() }
         Shown     = { Show-IncidentScope }
         Tick      = { Update-IncidentProgress }
-        Closing   = { Stop-Incident -Reason 'the window was closed' }
+        Closing   = { Stop-Incident -Reason 'the window was closed'; Close-IncidentRecord -Reason 'the window was closed' }
     }
+    Update-UnfinishedList
 }
 
 function New-IncidentTracking {
@@ -152,7 +166,7 @@ function Show-IncidentScope {
 function Start-Incident {
     [CmdletBinding()]
     param()
-    if ($script:App.Search.Incident.Phase -eq 'Running') { return }
+    if ($script:App.Search.Incident.Phase -eq 'Running' -or $script:App.Incident.Record.Making) { return }
     try {
         $condition = Get-TabCondition -Tab 'Incident'
         $connection = Get-SearchConnection
@@ -166,7 +180,7 @@ function Start-Incident {
         }
     } catch { Show-SearchHint -Tab 'Incident' -Text "$_"; return }
     $target = "$(if ($list.Unit) { $list.Unit } else { 'Whole organization' }), $(Format-Count $scope.Rows.Count mailbox)"
-    try { $runs = Start-TabSearch -Tab 'Incident' -Condition $condition -Connection $connection -Mailbox $scope.Rows -Target $target -Where "$(Format-Count $scope.Rows.Count mailbox) $(if ($list.Unit) { "of the unit $($list.Unit)" } else { 'of the whole organization' })." -Doubt $scope.Doubt -Map $list.Answer.Map }
+    try { $runs = Start-TabSearch -Tab 'Incident' -Condition $condition -Connection $connection -Mailbox $scope.Rows -Target $target -Where "$(Format-Count $scope.Rows.Count mailbox) $(if ($list.Unit) { "of the unit $($list.Unit)" } else { 'of the whole organization' })." -Doubt $scope.Doubt -Unit $list.Unit -Map $list.Answer.Map }
     catch { Show-SearchHint -Tab 'Incident' -Text "Not searched. $_"; return }
     if (-not $runs) { return }
     $script:App.Incident.Filling = $true
@@ -281,7 +295,12 @@ function Resume-Incident {
     # Continue and Retry unchecked. Servers that have not answered for the deliveries are asked again too
     [CmdletBinding()]
     param()
+    $s = $script:App.Search.Incident
+    if ($script:App.Incident.Record.Making) { return }
+    if ($script:AppState.Connected -and $s.Server -ne $script:AppState.Server) { Show-SearchHint -Tab 'Incident' -Text "This search was made on $($s.Server), and the window is connected to $($script:AppState.Server). Press Search for a new one"; return }
     if (-not (Resume-TabSearch -Tab 'Incident')) { return }
+    # Opened from its folder: the servers were not asked in this window
+    if ($script:App.Incident.Tracking.Phase -eq 'Draft') { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition }
     $t = $script:App.Incident.Tracking
     # What still runs goes on for the same message
     if ($t.Phase -ne 'Running' -and -not $t.Ask.Why -and ($t.Failed -or $t.ServersError -or @(Get-TrackingServer -Control $t.Control | Where-Object { $_.State -ne 'Read' }).Count)) { Start-IncidentTracking -Condition $script:App.Search.Incident.Condition -Again }
@@ -294,12 +313,14 @@ function Clear-Incident {
     [CmdletBinding()]
     param()
     Stop-Incident
+    Close-IncidentRecord
     Clear-TabSearch -Tab 'Incident'
     $script:App.Incident.Tracking = New-IncidentTracking
     Set-ShellProblem -Tab 'Incident' -Table 'Delivered to' -State @{ Problems = @() }
     Show-Incident
     Show-IncidentTables
     Show-IncidentScope
+    Update-UnfinishedList
 }
 
 function Reset-IncidentServer {
@@ -312,8 +333,15 @@ function Reset-IncidentServer {
     $s = $script:App.Search.Incident
     $why = if ($server) { "the window has connected to $server" } else { 'disconnected' }
     Stop-Incident -Reason $why
+    Stop-IncidentPlan -Reason $why
     $script:App.Incident.List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
-    if ($server -and $s.Server -ne $server) { Clear-Incident } else { Set-TabSearchServer -Tab 'Incident'; Show-IncidentTables }
+    if ($server -and $s.Server -ne $server -and (Get-OpenPlan)) {
+        # The plan stays on the page and says why it cannot be used
+        $null = Test-IncidentPlan
+        $script:App.Incident.Record.View = 'Plan'
+        Show-IncidentTables
+    }
+    elseif ($server -and $s.Server -ne $server) { Clear-Incident } else { Set-TabSearchServer -Tab 'Incident'; Show-IncidentTables }
     Show-IncidentScope
 }
 
@@ -326,6 +354,9 @@ function Update-IncidentProgress {
     if ($t.Phase -eq 'Running' -and $t.Done -ne $t.Control.Done) { Update-IncidentTracking; Show-IncidentDelivery }
     if ($s.Phase -eq 'Running') { Show-Incident }
     if (Test-TabSearchDraw -Search $s) { Show-IncidentTables }
+    $r = $script:App.Incident.Record
+    if ($s.Phase -eq 'Ended' -and $r.View -eq 'Search' -and [datetime]::UtcNow -ge $r.NextAge) { $r.NextAge = [datetime]::UtcNow.AddMinutes(1); Show-Incident }
+    Update-IncidentPlan
 }
 
 # --- What the page shows -----------------------------------------------------
@@ -338,6 +369,22 @@ function Show-Incident {
     $s = $script:App.Search.Incident
     $ui.BtnShowSimilar.Visibility = if ((Get-TabSearchView -Search $s).CanShowSimilar) { 'Visible' } else { 'Collapsed' }
     $ui.BtnList.IsEnabled = $script:AppState.Connected -and $s.Phase -ne 'Running'
+    $r = $script:App.Incident.Record
+    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack') { $ui[$name].Visibility = 'Collapsed' }
+    if ($r.Making) { $ui.BtnSearch.IsEnabled = $false; $ui.BtnContinue.Visibility = 'Collapsed' }
+    $ends = $s.Phase -eq 'Ended' -and -not $r.Making
+    $planned = $r.View -eq 'Plan' -and $r.Plan
+    $ui.BtnPlan.Visibility = if ($ends -and -not $r.Plan -and $s.Control.Messages -gt 0) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnShowPlan.Visibility = if ($ends -and $r.Plan -and -not $planned) { 'Visible' } else { 'Collapsed' }
+    if ($planned) {
+        foreach ($name in 'BtnContinue', 'BtnShowSimilar', 'LblForwarded') { $ui[$name].Visibility = 'Collapsed' }
+        Show-IncidentPlan
+    }
+    else {
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
+    }
+    Show-IncidentArea
 }
 
 function Show-IncidentTables {
@@ -345,10 +392,15 @@ function Show-IncidentTables {
     param()
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     Show-Incident
+    $r = $script:App.Incident.Record
+    $s = $script:App.Search.Incident
+    # Below a plan nobody sees them: one after the other in later turns, or thousands of
+    # messages would hold the window
+    if ($r.View -eq 'Plan' -and $r.Plan) { $r.Behind = @('Show-IncidentMailbox', 'Show-IncidentDelivery'); $s.Drawn = $s.Control.Changes; return }
+    $r.Behind = @()
     Show-IncidentMailbox
     Show-IncidentDelivery
     # Both tables count: the next drawing waits longer when this one was slow
-    $s = $script:App.Search.Incident
     if ($s.Phase -ne 'Draft') { Set-TabSearchDrawn -Search $s -Changes $s.Drawn -Ms $watch.ElapsedMilliseconds }
 }
 
@@ -373,11 +425,14 @@ function Show-IncidentMailbox {
     # Only the mailboxes that have such a row: looking at all of them takes too long while it runs
     $set = if ($show -eq 'NotChecked') { if ($s.Phase -eq 'Running') { 'Failed' } } elseif ($show -ne 'All') { 'Hits' }
     if ($set) { $of.Address = [string[]]@(Get-ControlAddress -Control $s.Control -List $set) }
-    $answer = Get-MailboxRow @of
-    Set-GridTable -Grid $ui.GridMailboxes -Table (ConvertTo-DataTable @($answer.Rows))
-    $ui.LblMailboxes.Text = "$choice ($($answer.Total))"
-    $ui.LblMailboxesInfo.Text = if ($answer.Total -gt $answer.Rows.Count) { "Only the first $($answer.Rows.Count) rows are shown, the exported file has all" } else { '' }
-    $ui.LblNoMailboxes.Text = if ($answer.Total) { '' } elseif ($s.Phase -eq 'Running') { 'Nothing so far' } else { switch ($show) { 'Found' { 'No message was found in the mailboxes that were checked' } 'NotChecked' { 'All mailboxes were checked' } default { 'None' } } }
+    # An incident that was just opened brings its table along. A search that goes on has another control
+    $ready = $s.Control.Ready
+    if ($ready -and $ready.Show -ceq $show -and $ready.Changes -eq $changes -and $s.Phase -eq 'Ended') { $total = $ready.Total; $count = $ready.Count; $table = $ready.Table }
+    else { $answer = Get-MailboxRow @of; $total = $answer.Total; $count = $answer.Rows.Count; $table = ConvertTo-DataTable @($answer.Rows) }
+    Set-GridTable -Grid $ui.GridMailboxes -Table $table
+    $ui.LblMailboxes.Text = "$choice ($total)"
+    $ui.LblMailboxesInfo.Text = if ($total -gt $count) { "Only the first $count rows are shown, the exported file has all" } else { '' }
+    $ui.LblNoMailboxes.Text = if ($total) { '' } elseif ($s.Phase -eq 'Running') { 'Nothing so far' } else { switch ($show) { 'Found' { 'No message was found in the mailboxes that were checked' } 'NotChecked' { 'All mailboxes were checked' } default { 'None' } } }
     Set-TabSearchDrawn -Search $s -Changes $changes -Ms $watch.ElapsedMilliseconds
 }
 

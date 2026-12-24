@@ -126,6 +126,19 @@ $script:AnswerBox = {
     param([byte[]]$Bytes)
     $ask = [xml][System.Text.Encoding]::UTF8.GetString($Bytes)
     $op = @(Get-EwsNode $ask '/s:Envelope/s:Body/*')[0]
+    if ($op.LocalName -eq 'GetItem') {
+        # Whole headers: Head of an item, or its Mid
+        $script:Box.Asked += "GetItem $(@(Get-EwsNode $op 'm:ItemIds/*').Count)"
+        $script:Box.Mailbox += Get-EwsText $ask '//t:SmtpAddress'
+        $answers = foreach ($p in Get-EwsNode $op 'm:ItemIds/*') {
+            $i = @($script:Box.Items | Where-Object { $_.Id -ceq $p.Id })[0]
+            if (-not $i -or $i.Head -eq 'gone') { '<m:GetItemResponseMessage ResponseClass="Error"><m:MessageText>text</m:MessageText><m:ResponseCode>ErrorItemNotFound</m:ResponseCode><m:Items/></m:GetItemResponseMessage>'; continue }
+            "<m:GetItemResponseMessage ResponseClass=`"Success`"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id=`"$($i.Id)`"/><t:InternetMessageId>$([System.Security.SecurityElement]::Escape($(if ($i.Head) { $i.Head } else { $i.Mid })))</t:InternetMessageId></t:Message></m:Items></m:GetItemResponseMessage>"
+        }
+        $text = & $script:Envelope "<m:GetItemResponse><m:ResponseMessages>$($answers -join '')</m:ResponseMessages></m:GetItemResponse>"
+        if ($script:Box.Tamper) { $text = & $script:Box.Tamper $text }
+        return [PSCustomObject]@{ Status = 200; Type = 'text/xml'; Body = [System.Text.Encoding]::UTF8.GetBytes($text); Certificate = $null }
+    }
     $view = @(Get-EwsNode $op 'm:IndexedPageFolderView | m:IndexedPageItemView')[0]
     $offset = [int]$view.Offset
     $size = [math]::Min([int]$view.MaxEntriesReturned, $script:Box.Limit)
@@ -145,6 +158,7 @@ $script:AnswerBox = {
                 if ($i.Folder -cne $p.Id -or ($mid -and $i.Mid.IndexOf($mid[0], [StringComparison]::OrdinalIgnoreCase) -lt 0) -or ($keys -and $i.Key -cnotin $keys)) { continue }
                 $kind = if ($i.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
                 $key = if ($i.Key) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($i.Key)</t:Value></t:ExtendedProperty>" } else { '' }
+                if ($i.Organizer -and @(Get-EwsNode $op "m:ItemShape//t:ExtendedFieldURI[@PropertyTag='0x5D02']").Count) { $key += "<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x5d02`"/><t:Value>$($i.Organizer)</t:Value></t:ExtendedProperty>" }
                 "<t:$kind><t:ItemId Id=`"$($i.Id)`"/><t:ParentFolderId Id=`"$($i.Folder)`"/><t:ItemClass>$($i.Class)</t:ItemClass><t:Subject>$(& $x $i.Subject)</t:Subject><t:DateTimeReceived>2026-12-24T01:02:03Z</t:DateTimeReceived><t:Size>2049</t:Size><t:HasAttachments>false</t:HasAttachments>$key<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>U0s=</t:Value></t:ExtendedProperty><t:From><t:Mailbox><t:Name>$(& $x '=N')</t:Name><t:EmailAddress>s@x.test</t:EmailAddress></t:Mailbox></t:From><t:InternetMessageId>$(& $x $i.Mid)</t:InternetMessageId></t:$kind>"
             }
         }

@@ -1,5 +1,5 @@
 <!-- The incident: find one message in all mailboxes. Texts and states: docs/design.md, section 3.
-     Steps 3 to 6 belong to later versions and are switched off. -->
+     Steps 4 to 6 belong to later versions and are switched off. -->
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <UserControl.Resources>
@@ -17,6 +17,20 @@
         <DataTrigger Binding="{Binding RowLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
       </Style.Triggers>
     </Style>
+    <!-- The numbers of a plan are read whole, not cut -->
+    <Style x:Key="CellWrap" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Setter Property="TextTrimming" Value="None"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="CellStateWrap" TargetType="TextBlock" BasedOn="{StaticResource CellState}">
+      <Setter Property="TextTrimming" Value="None"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="CellRead" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding ReadLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
   </UserControl.Resources>
 
   <DockPanel Margin="12,6,12,8">
@@ -29,9 +43,9 @@
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="2" Style="{DynamicResource StepText}"/></Border>
         <TextBlock Text="Delivered to" Style="{DynamicResource TitleText}"/>
       </StackPanel>
-      <StackPanel Style="{DynamicResource StepArea}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True">
+      <StackPanel Style="{DynamicResource StepArea}">
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="3" Style="{DynamicResource StepText}"/></Border>
-        <StackPanel VerticalAlignment="Center"><TextBlock Text="Plan"/><TextBlock Text="not in this version" Foreground="{DynamicResource BrushMuted}"/></StackPanel>
+        <TextBlock Text="Plan" Style="{DynamicResource TitleText}"/>
       </StackPanel>
       <StackPanel Style="{DynamicResource StepArea}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True">
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="4" Style="{DynamicResource StepText}"/></Border>
@@ -49,6 +63,11 @@
     <Border x:Name="StateBar" DockPanel.Dock="Top" Style="{DynamicResource StateBar}">
       <DockPanel>
         <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+          <Button x:Name="BtnPlan" Content="Make plan" Visibility="Collapsed" ToolTip="List exactly the messages that would be deleted. Nothing is copied or deleted" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnShowPlan" Content="Show plan" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+          <Button x:Name="BtnBack" Content="Back to the search" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnStop" Content="Stop" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnContinue" Content="Continue" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnShowSimilar" Content="Show similar" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
@@ -57,10 +76,11 @@
         <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="LblState" Text="Not searched yet" AutomationProperties.LiveSetting="Polite" Style="{DynamicResource StateTitle}"/>
           <TextBlock x:Name="LblDetail" TextWrapping="Wrap" Visibility="Collapsed"/>
+          <TextBlock x:Name="LblForwarded" TextWrapping="Wrap" Visibility="Collapsed"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <WrapPanel DockPanel.Dock="Top">
+    <WrapPanel x:Name="AreaFields" DockPanel.Dock="Top">
       <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
         <TextBlock Text="Message-ID:" Style="{DynamicResource LabelText}"/>
         <TextBox x:Name="TxtMessageId" Width="360" Style="{DynamicResource TextField}" AutomationProperties.Name="Message-ID"/>
@@ -85,7 +105,7 @@
       <Button x:Name="BtnSimilar" Content="Find similar" ToolTip="Enter sender and subject of the chosen message instead of its Message-ID" Style="{DynamicResource Btn}"/>
       <TextBlock x:Name="LblZone" Style="{DynamicResource MutedText}"/>
     </WrapPanel>
-    <DockPanel DockPanel.Dock="Top">
+    <DockPanel x:Name="AreaScope" DockPanel.Dock="Top">
       <TextBlock Text="Only this unit (OU):" Style="{DynamicResource LabelText}"/>
       <TextBox x:Name="TxtUnit" Width="240" Style="{DynamicResource TextField}" ToolTip="Empty: the whole organization. Otherwise a name such as contoso.com/Staff" AutomationProperties.Name="Only this unit"/>
       <Button x:Name="BtnList" Content="Read list" Style="{DynamicResource Btn}"/>
@@ -97,6 +117,73 @@
       <TextBlock Text="Not available in this version: it only reads." Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <Grid Margin="0,4,0,0">
+    <Border x:Name="AreaUnfinished" Visibility="Collapsed" Style="{DynamicResource Panel}">
+      <DockPanel>
+        <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}">
+          <DockPanel>
+            <Button x:Name="BtnTakeOff" Content="Take off the list" DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="The folder of the incident stays, only this list does not show it any more" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnOpen" Content="Open" DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Show it as it was left. No server is asked" Style="{DynamicResource Btn}"/>
+            <TextBlock x:Name="LblUnfinished" Text="Not finished" Style="{DynamicResource BarTitle}"/>
+            <Button x:Name="MarkUnfinished" HorizontalAlignment="Left" Style="{DynamicResource ProblemMark}"/>
+          </DockPanel>
+        </Border>
+        <Border DockPanel.Dock="Top" Style="{DynamicResource PanelHead}"><TextBlock x:Name="LblUnfinishedInfo" TextWrapping="Wrap" Style="{DynamicResource LevelText}"/></Border>
+        <DataGrid x:Name="GridUnfinished" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Incidents that are not finished">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="Incident" Binding="{Binding Incident}" Width="120" MinWidth="110" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="State" Binding="{Binding State}" Width="2.4*" MinWidth="180" ElementStyle="{StaticResource CellState}"/>
+            <DataGridTextColumn Header="Reason" Binding="{Binding Why}" Width="1.4*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="Searched for" Binding="{Binding Condition}" Width="2*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="Server" Binding="{Binding Server}" Width="1*" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="Last change" Binding="{Binding Changed}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+          </DataGrid.Columns>
+        </DataGrid>
+      </DockPanel>
+    </Border>
+    <Grid x:Name="AreaPlan" Visibility="Collapsed">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="1.3*"/></Grid.ColumnDefinitions>
+      <Border Style="{DynamicResource Panel}">
+        <DockPanel>
+          <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}">
+            <DockPanel>
+              <Button x:Name="BtnExportPlan" Content="Export list..." DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Every message of the plan, and what is not in it with the reason" Style="{DynamicResource Btn}"/>
+              <TextBlock x:Name="LblPlan" Text="Plan" Style="{DynamicResource BarTitle}"/>
+              <TextBlock x:Name="LblPlanInfo" Margin="10,0,0,0" Style="{DynamicResource StateText}"/>
+            </DockPanel>
+          </Border>
+          <DataGrid x:Name="GridPlan" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes of the plan">
+            <DataGrid.Columns>
+              <DataGridTemplateColumn Header="Include" Width="65" MinWidth="65" SortMemberPath="Include">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate><CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding Include, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{Binding Mailbox}"/></DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2.2*" MinWidth="150" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Messages" Binding="{Binding Messages}" Width="75" MinWidth="75" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Calendar" Binding="{Binding Calendar}" Width="70" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1.3*" MinWidth="75" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Received" Binding="{Binding Received}" Width="150" MinWidth="100" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="100" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Hold" Binding="{Binding Hold}" Width="1.1*" MinWidth="80" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="Archive" Binding="{Binding Archive}" Width="70" MinWidth="65" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Read" Binding="{Binding Read}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellRead}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </DockPanel>
+      </Border>
+      <Border Grid.Column="2" Style="{DynamicResource Panel}">
+        <DockPanel>
+          <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}"><TextBlock Text="Numbers of the plan" Style="{DynamicResource BarTitle}"/></Border>
+          <DataGrid x:Name="GridNumbers" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource TableWrapped}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Numbers of the plan">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="What" Binding="{Binding Name}" Width="1*" MinWidth="120" ElementStyle="{StaticResource CellWrap}"/>
+              <DataGridTextColumn Header="Number" Binding="{Binding Value}" Width="1.1*" MinWidth="80" ElementStyle="{StaticResource CellStateWrap}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </DockPanel>
+      </Border>
+    </Grid>
+    <Grid x:Name="AreaSearch">
       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
       <Border Style="{DynamicResource Panel}">
         <DockPanel>
@@ -149,6 +236,7 @@
           </Grid>
         </DockPanel>
       </Border>
+    </Grid>
     </Grid>
   </DockPanel>
 </UserControl>

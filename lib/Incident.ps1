@@ -11,8 +11,8 @@
 function Format-Count {
     # '1 mailbox', '3 mailboxes'
     [CmdletBinding()]
-    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message')][string]$Of)
-    "$Count $Of$(if ($Count -ne 1) { if ($Of -eq 'mailbox') { 'es' } else { 's' } })"
+    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'calendar entry', 'hour')][string]$Of)
+    "$Count $(if ($Count -eq 1) { $Of } else { switch ($Of) { 'mailbox' { 'mailboxes' } 'calendar entry' { 'calendar entries' } default { "${Of}s" } } })"
 }
 
 function Format-LocalTime {

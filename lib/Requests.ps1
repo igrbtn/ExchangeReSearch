@@ -237,3 +237,75 @@ function New-SearchExportRequest {
         Parameters    = @{ Progress = $Progress; Condition = $Condition; Show = $Show; Path = $Path }
     }
 }
+
+function New-IncidentListRequest {
+    # The incidents in the folder of the operator that are not finished. Answers with Read-IncidentList
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
+
+    @{
+        Name          = 'Read the incidents that are not finished'
+        Slot          = 'IncidentList'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($Root)
+            Read-IncidentList -Root $Root
+        }
+        Parameters    = @{ Root = $Root }
+    }
+}
+
+function New-IncidentRequest {
+    # One incident from its folder. Answers with Read-Incident; asks no server. Most: rows the page shows
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000)
+
+    @{
+        Name          = "Open $(Split-Path $Path -Leaf)"
+        Slot          = 'IncidentOpen'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($Path, $Most)
+            Read-Incident -Path $Path -Most $Most
+        }
+        Parameters    = @{ Path = $Path; Most = $Most }
+    }
+}
+
+function New-PlanRequest {
+    # Make a plan. With: parameters of New-DeletionPlan
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = "Make $Name"
+        Slot        = 'Plan'
+        ScriptBlock = {
+            param($With)
+            New-DeletionPlan @With
+        }
+        Parameters  = @{ With = $With }
+    }
+}
+
+function New-PlanExportRequest {
+    # Write the list of a plan into a file, read from the plan itself after its SHA-256 was compared
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][string]$Path, [string]$Reason)
+
+    @{
+        Name          = 'Export the plan'
+        Slot          = 'PlanExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($PlanPath, $Sha256, $Path, $Reason)
+            $rows = @(ConvertTo-PlanExport -Path $PlanPath -Sha256 $Sha256 -Reason $Reason)
+            Export-CsvFile -Data $rows -Path $Path
+            $rows.Count
+        }
+        Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Path = $Path; Reason = $Reason }
+    }
+}

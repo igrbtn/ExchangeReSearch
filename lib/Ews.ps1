@@ -15,7 +15,9 @@
 #>
 
 # What the client may ask a server for. All of it only reads; a test holds this list
-$script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem')
+$script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem', 'GetItem')
+# All that GetItem may ask for: the header Message-ID. FindItem cuts it after 255 characters
+$script:EwsHeaderField = 'message:InternetMessageId'
 
 $script:EwsNamespaces = @{
     s = 'http://schemas.xmlsoap.org/soap/envelope/'
@@ -318,6 +320,16 @@ function Assert-EwsReadOnly {
     $names = @($found | ForEach-Object { $_.LocalName })
     if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or $script:EwsOperations -cnotcontains $names[0]) {
         throw (New-EwsFailure -Kind Failed -Text "This program only reads, the request was not sent: $($names -join ', ')")
+    }
+    if ($names[0] -cne 'GetItem') { return }
+    foreach ($n in Get-EwsNode $found[0] './/*') {
+        $ok = switch -CaseSensitive ($n.LocalName) {
+            { $_ -cin 'ItemShape', 'AdditionalProperties', 'ItemIds', 'ItemId' } { $true }
+            'BaseShape' { $n.InnerText -ceq 'IdOnly' }
+            'FieldURI' { $n.GetAttribute('FieldURI') -ceq $script:EwsHeaderField }
+            default { $false }
+        }
+        if (-not $ok) { throw (New-EwsFailure -Kind Failed -Text "Of a message this program reads only the header Message-ID this way, the request was not sent: $($n.LocalName) $($n.GetAttribute('FieldURI'))") }
     }
 }
 

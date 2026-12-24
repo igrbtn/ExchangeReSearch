@@ -31,13 +31,31 @@ AfterAll { foreach ($s in $script:Servers) { $s.Stop() } }
 
 Describe 'What may be sent' {
     It 'only these operations, and all of them read: each new one is a decision' {
-        $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem')
+        $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem', 'GetItem')
     }
 
-    It '<Name> does not leave this computer' -TestCases @('DeleteItem', 'MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'ExportItems', 'UploadItems', 'MarkAllItemsAsRead', 'GetItem', 'finditem' | ForEach-Object { @{ Name = $_ } }) {
+    It '<Name> does not leave this computer' -TestCases @('DeleteItem', 'MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'ExportItems', 'UploadItems', 'MarkAllItemsAsRead', 'getitem', 'finditem' | ForEach-Object { @{ Name = $_ } }) {
         Mock Send-EwsBytes { throw 'sent' }
         $c = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'
         { Invoke-EwsRequest -Connection $c -Request (New-EwsRequest -Name $Name) } | Should -Throw "This program only reads, the request was not sent: $Name"
+    }
+
+    It 'GetItem may ask for the header Message-ID and for nothing else: <Name>' -TestCases @(
+        @{ Name = 'the header'; Ok = $true; Change = {} }
+        @{ Name = 'a larger form'; Ok = $false; Change = { param($op) @(Get-EwsNode $op './/t:BaseShape')[0].InnerText = 'AllProperties' } }
+        @{ Name = 'the text'; Ok = $false; Change = { param($op) @(Get-EwsNode $op './/t:FieldURI')[0].SetAttribute('FieldURI', 'item:Body') } }
+        @{ Name = 'one field more'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:FieldURI' @{ FieldURI = 'item:Attachments' } } }
+        @{ Name = 'a property by its number'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:ExtendedFieldURI' @{ PropertyTag = '0x1000'; PropertyType = 'String' } } }
+        @{ Name = 'the whole message'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op 'm:ItemShape')[0] 't:IncludeMimeContent' -Text 'true' } }
+    ) {
+        Mock Send-EwsBytes { throw 'sent' }
+        $r = New-EwsRequest -Name 'GetItem'
+        $shape = Add-EwsNode $r.Operation 'm:ItemShape'
+        $null = Add-EwsNode $shape 't:BaseShape' -Text 'IdOnly'
+        $null = Add-EwsNode (Add-EwsNode $shape 't:AdditionalProperties') 't:FieldURI' @{ FieldURI = 'message:InternetMessageId' }
+        $null = Add-EwsNode (Add-EwsNode $r.Operation 'm:ItemIds') 't:ItemId' @{ Id = 'i1' }
+        & $Change $r.Operation
+        { Invoke-EwsRequest -Connection (New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx') -Request $r } | Should -Throw $(if ($Ok) { 'sent' } else { 'Of a message this program reads only the header*' })
     }
 
     It 'a second operation behind an allowed one is refused as well' {
