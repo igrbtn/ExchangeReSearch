@@ -19,6 +19,18 @@ Describe 'Conditions of a search' {
         @(Get-EwsNode $x '//t:Contains[@ContainmentMode="Substring" and @ContainmentComparison="IgnoreCase"]/t:Constant' | ForEach-Object { $_.Value }) -join '|' | Should -BeExactly 'a@x.test'
     }
 
+    It 'what was pasted around a MessageId is refused with a text that says it: <Given>' -TestCases @(
+        @{ Given = 'Message-ID: a@x.test'; Say = "Leave out 'Message-ID:'*" }, @{ Given = 'Message-ID: <a@x.test>'; Say = "Leave out 'Message-ID:'*" }, @{ Given = 'messageid:a@x.test'; Say = "Leave out 'messageid:'*" }
+        @{ Given = 'mailto:a@x.test'; Say = "Leave out 'mailto:'*" }
+        @{ Given = 'a@x.test,'; Say = "Leave out the ',' at the end*" }, @{ Given = '<a@x.test>;'; Say = "Leave out the ';' at the end*" }
+        @{ Given = '"a@x.test"'; Say = '*quotes*' }, @{ Given = '"<a@x.test>"'; Say = '*quotes*' }, @{ Given = "'a@x.test'"; Say = '*quotes*' }, @{ Given = '"a@x.test'; Say = '*quotes*' }
+        @{ Given = 'a@x.test b@x.test'; Say = '*more than one MessageId*' }, @{ Given = '<a@x.test> <b@x.test>'; Say = '*more than one MessageId*' }, @{ Given = 'a@x.test, b@x.test'; Say = '*more than one MessageId*' }
+    ) { { New-SearchCondition -MessageId $Given } | Should -Throw $Say }
+
+    It 'what only looks strange is taken: <Given>' -TestCases @(@{ Given = '<sp ace@x.test>'; Want = 'sp ace@x.test' }, @{ Given = '"q r"@x.test'; Want = '"q r"@x.test' }, @{ Given = '<urn:a@x.test>'; Want = 'urn:a@x.test' }, @{ Given = 'a@b@x.test'; Want = 'a@b@x.test' }) {
+        (New-SearchCondition -MessageId $Given).MessageId | Should -BeExactly $Want
+    }
+
     It 'a character that cannot be seen is refused with its number: <Code>' -TestCases @(@{ Code = '200B' }, @{ Code = 'FEFF' }, @{ Code = '0430' }, @{ Code = '0009' }) {
         { New-SearchCondition -MessageId "<a$([char][Convert]::ToInt32($Code, 16))@x.test>" } | Should -Throw "*U+$Code*"
     }
@@ -104,20 +116,78 @@ Describe 'A mailbox that was read' {
         & $script:Short (& $script:Look @{ MessageId = '<a@x.test>'; MeetingKey = 'S0VZ' }) | Should -Be 'Checked||C1'
     }
 
-    It 'however the sender has written the MessageId, it is found, and a longer one is not' {
-        $all = '<a@x.test>', 'a@x.test', '<<a@x.test>>', '<a@x.test', '< A@X.test >', '(c)<a@x.test>', '<ba@x.test>', '<a@x.test.y>', '<b.a@x.test>', '<a@x.testa>', '<a@xxtest>'
-        $n = 0
-        $script:Box.Items = @(foreach ($m in $all) { $n++; & $script:NewItem "I$n" 'F1' $m })
-        foreach ($given in 'a@x.test', '<a@x.test>', '<<a@x.test>>') { & $script:Short (& $script:Look @{ MessageId = $given }) | Should -Be 'Checked||I1,I2,I3,I4,I5,I6' }
-        # FindItem gives only 255 characters of a long one
+    It 'however the sender has written the MessageId, it is found: <Header>' -TestCases @(
+        @{ Header = '<a@x.test>' }, @{ Header = 'a@x.test' }, @{ Header = '<<a@x.test>>' }, @{ Header = '<a@x.test' }, @{ Header = '< A@X.test >' }, @{ Header = 'A@X.test' }, @{ Header = '(c)<A@X.test>' }, @{ Header = 'x < a@x.test > y' }
+    ) {
+        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' $Header)
+        foreach ($given in 'a@x.test', '<a@x.test>', '<<a@x.test>>') {
+            $r = & $script:Look @{ MessageId = $given }
+            & $script:Short $r | Should -Be 'Checked||I1'
+            "$($r.Found[0].Exact) $($r.NotExact.Count)" | Should -Be 'True 0'
+        }
+    }
+
+    It 'another MessageId that contains it is marked and kept apart, and the mailbox is not clean: <Header>' -TestCases @(
+        @{ Header = '<urn:a@x.test>' }, @{ Header = '<list,a@x.test>' }, @{ Header = '<a@x.test:25>' }, @{ Header = '<"q"a@x.test>' }, @{ Header = '<other@y> (re a@x.test)' }
+        @{ Header = '<ba@x.test>' }, @{ Header = '<a@x.test.y>' }, @{ Header = '<b.a@x.test>' }, @{ Header = '<a@x.testa>' }, @{ Header = '<sp a@x.test>' }
+    ) {
+        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' $Header)
+        $r = & $script:Look
+        & $script:Short $r | Should -Be 'Checked|NotExact|'
+        "$($r.NotExact[0].ItemId) $($r.NotExact[0].Exact) $($r.NotExact.Count)" | Should -Be 'I1 False 1'
+        $r.Reason | Should -BeLike '1 message(s) with another MessageId*never deleted'
+        $s = Get-SearchSummary -Progress @{ a = $r }
+        "$($s.Checked) $($s.Messages) $($s.NotExact) $($s.Clean)" | Should -Be '1 0 1 False'
+    }
+
+    It 'a header that FindItem has cut: exact only when all of it that can be seen is the start of the id' {
         $long = "$('l' * 300)@x.test"
         $script:Box.Items = @(& $script:NewItem 'I1' 'F1' "<$long>")
         $script:Box.Tamper = { param($t) $t.Replace("&lt;$long&gt;", "&lt;$('l' * 254)") }
         & $script:Short (& $script:Look @{ MessageId = $long }) | Should -Be 'Checked||I1'
-        $script:Box.Tamper = $null
-        # Characters that mean something in a pattern
-        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' '<a+b(1)$[x@x.test>')
+        # The same length, another beginning
+        $script:Box.Tamper = { param($t) $t.Replace("&lt;$long&gt;", "&lt;k$('l' * 253)") }
+        & $script:Short (& $script:Look @{ MessageId = $long }) | Should -Be 'Checked|NotExact|'
+        # A short id somewhere in what was cut off
+        $foreign = "$('L' * 300)-data@x.test"
+        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' "<$foreign>")
+        $script:Box.Tamper = { param($t) $t.Replace("&lt;$foreign&gt;", "&lt;$('L' * 254)") }
+        & $script:Short (& $script:Look) | Should -Be 'Checked|NotExact|'
+        # A short header that is only the start of the id was not cut
+        Test-MessageId -Text '<a@x' -Id 'a@x.test' | Should -BeFalse
+    }
+
+    It 'characters that mean something in a pattern are only characters' {
+        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' '(c)<a+b(1)$[x@x.test>')
         & $script:Short (& $script:Look @{ MessageId = 'a+b(1)$[x@x.test' }) | Should -Be 'Checked||I1'
+    }
+
+    It 'an invitation with another MessageId brings no calendar entry along' {
+        $script:Box.Items = @(
+            & $script:NewItem 'I1' 'F1' '<urn:a@x.test>' 'S0VZ' 'IPM.Schedule.Meeting.Request'
+            & $script:NewItem 'C1' 'f2' '' 'S0VZ' 'IPM.Appointment')
+        $r = & $script:Look
+        "$(& $script:Short $r) $($r.NotExact.Count)" | Should -Be 'Checked|NotExact| 1'
+    }
+
+    It 'the calendar entry of an exact invitation is found, not listed a second time as not exact' {
+        $script:Box.Items = @(
+            & $script:NewItem 'I1' 'F1' '<a@x.test>' 'S0VZ' 'IPM.Schedule.Meeting.Request'
+            & $script:NewItem 'C1' 'f2' '<urn:a@x.test>' 'S0VZ' 'IPM.Appointment')
+        $r = & $script:Look
+        "$(& $script:Short $r) $($r.NotExact.Count)" | Should -Be 'Checked||I1,C1 0'
+    }
+
+    It 'one that is not exact and moves while it is read makes another pass too, and is kept when a pass breaks off' {
+        $script:Box.Items = @(& $script:NewItem 'I1' 'F1' '<urn:a@x.test>')
+        $script:N = 0
+        $script:Box.Fail['FindFolder msgfolderroot'] = { param($o) $script:N++; if ($script:N -eq 2) { $script:Box.Items = @(& $script:NewItem 'I1b' 'F1' '<urn:a@x.test>') }; $null }
+        $r = & $script:Look
+        "$($r.State) $($r.NotExact.ItemId) $script:N" | Should -Be 'Checked I1b 3'
+        $script:N = 0
+        $script:Box.Fail['FindFolder msgfolderroot'] = { param($o) $script:N++; if ($script:N -gt 1) { 'ErrorInternalServerError' } }
+        $r = & $script:Look
+        "$($r.State) $($r.Kind) $($r.NotExact.ItemId)" | Should -Be 'NotChecked Partial I1b'
     }
 
     It 'texts of a mail stay texts' {

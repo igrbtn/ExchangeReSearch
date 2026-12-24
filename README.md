@@ -30,7 +30,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Operator log**: a CSV file with time, domain, operator, computer, action, target, result and details. Connecting and saving settings are logged. If the entry cannot be written, the action is refused and the reason is shown.
 - **EWS address**: found after Connect, first on the connected server, then under the names the directory gives. Another one can be typed. The logon goes only to that address, a redirect is not followed.
 - **Certificate**: one that Windows does not trust is refused, with the reason. **Trust this certificate** accepts exactly this certificate for exactly this server; it is written to the operator log and can be taken back. There is no switch that turns the check off.
-- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder` and `FindItem` and refuses every other operation. **Check rights** opens the quarantine mailbox as a trial; no page searches mail yet. The code that will search counts a mailbox as checked only when two readings in a row have given the same folders and messages: a message can move while it is read.
+- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder` and `FindItem` and refuses every other operation. **Check rights** opens the quarantine mailbox as a trial; no page searches mail yet. The code that will search counts a mailbox as checked only when two readings in a row have given the same folders and messages: a message can move while it is read. A message whose MessageId only contains the one searched for is listed apart and will never be deleted.
 
 ## Requirements
 

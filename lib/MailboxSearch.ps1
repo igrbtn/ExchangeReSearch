@@ -7,7 +7,7 @@
     of the mailbox, of its archive and of Recoverable Items of both has answered to the last
     page twice in a row with the same folders and messages, and NotChecked with a kind and a
     reason in every other case, also when something was found in it. Only Checked with nothing
-    found means that the message is not there.
+    in Found and in NotExact means that the message is not there.
     Everything here reads. Texts of messages are data: they are never run or built into a
     command.
 #>
@@ -22,7 +22,9 @@ function New-SearchCondition {
     .PARAMETER MessageId
         With <> or without. The sender decides about this header: it can have no brackets or
         two pairs. A mailbox keeps it as it came, the SMTP answer of the server adds a pair.
-        So the text inside is looked for, and Test-MessageId drops the longer ones around it.
+        So the text inside is looked for, and Test-MessageId tells the exact ones from the rest.
+        What is pasted together with an id is refused: searched for as a part of it, it would
+        be found nowhere.
     .PARAMETER Sender
         Part of the name or of the address in From or Sender, not both as in 'Name <address>'.
     .PARAMETER Subject
@@ -40,6 +42,10 @@ function New-SearchCondition {
     $id = "$MessageId".Trim()
     if ($id) {
         foreach ($c in $id.ToCharArray()) { if ([int]$c -lt 32 -or [int]$c -gt 126) { throw "The MessageId has a character in it that does not belong there: U+$(([int]$c).ToString('X4')). Copy it again, or type it" } }
+        if ($id -match '^(Message-?ID|mailto)\s*:') { throw "Leave out '$($Matches[0])' and enter only the MessageId, such as <name@contoso.com>" }
+        if ($id -match '[,;]$') { throw "Leave out the '$($Matches[0])' at the end of the MessageId" }
+        if ($id -match '["'']$' -or $id -match '^"[^"]*$') { throw 'Leave out the quotes around the MessageId' }
+        if ($id -match '@[^\s,;]*[\s,;].*@') { throw 'This is more than one MessageId. Enter one of them' }
         $id = $id.TrimStart('<').TrimEnd('>').Trim()
         if (-not $id -or $id -match '[<>]') { throw "'$MessageId' is not one MessageId such as <name@contoso.com>" }
     }
@@ -62,13 +68,15 @@ function New-SearchCondition {
 }
 
 function Test-MessageId {
-    # The server looks for a part of the text: a@x.test is also in <data@x.test>. Only what ends where the id ends is it
+    # Whether this header is exactly the id. The server looks for a part of the text: a@x.test
+    # is also in <data@x.test> and in <urn:a@x.test>, which are other messages
     [CmdletBinding()]
     param([string]$Text, [Parameter(Mandatory)][string]$Id)
-    # FindItem cuts texts after 255 characters. The server has compared the whole one
-    if ($Text.Length -ge 255) { return $true }
-    $more = "[\w!#`$%&'*+/=?^``{|}~.@-]"
-    $Text -match "(?<!$more)$([regex]::Escape($Id))(?!$more)"
+    $bare = $Text.Trim('<', '>', ' ', "`t")
+    if ($bare -eq $Id) { return $true }
+    if ([regex]::IsMatch($Text, "<\s*$([regex]::Escape($Id))\s*>", 'IgnoreCase, CultureInvariant')) { return $true }
+    # FindItem cuts texts after 255 characters: then all that can be seen has to be the start of the id
+    $Text.Length -ge 255 -and $Id.Length -gt $bare.Length -and $Id.StartsWith($bare, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 # Where a sender can be: the field From, then the name and the address of From and of Sender
@@ -250,10 +258,11 @@ function Get-MailboxFact {
 }
 
 function New-MailboxResult {
-    # A mailbox nobody has read yet
+    # A mailbox nobody has read yet. Found is what was searched for. NotExact is what the server
+    # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @() }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @() }
 }
 
 function ConvertFrom-EwsItem {
@@ -280,6 +289,8 @@ function ConvertFrom-EwsItem {
         FolderId      = $folderId
         ItemId        = (Get-EwsNode $Node './t:ItemId').GetAttribute('Id')
         ItemClass     = $class
+        # False in NotExact
+        Exact         = $true
         MessageId     = Get-EwsText $Node './t:InternetMessageId'
         SearchKey     = "$($extended.SearchKey)"
         MeetingKey    = "$($extended.MeetingKey)"
@@ -317,8 +328,8 @@ $script:EwsPasses = 5
 function Read-EwsMailbox {
     <#
     .SYNOPSIS
-        One pass over all folders of a mailbox. Fills Pass: Found (by id), Missing (what was
-        not read) and Seen (ids of the folders and of what was found).
+        One pass over all folders of a mailbox. Fills Pass: Found and NotExact (by id), Missing
+        (what was not read) and Seen (ids of the folders and of both).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Pass)
@@ -332,6 +343,7 @@ function Read-EwsMailbox {
         }
     )
     $found = $Pass.Found
+    $other = $Pass.NotExact
     $missing = $Pass.Missing
     $miss = { param($Place, $Kind, $Text) $null = $missing.Add([PSCustomObject]@{ Kind = $(if ($Place.Archive) { 'Archive' } else { $Kind }); Text = "$($Place.Name): $Text" }) }
     $take = {
@@ -341,7 +353,7 @@ function Read-EwsMailbox {
             foreach ($id in $r.Nodes.Keys) {
                 if ($found.Contains($id)) { continue }
                 $item = ConvertFrom-EwsItem -Node $r.Nodes[$id] -Address $Address -Place $Place -Paths $Place.Paths
-                if ($Ask.Condition -and $Ask.Condition.MessageId -and -not (Test-MessageId -Text $item.MessageId -Id $Ask.Condition.MessageId)) { continue }
+                if ($Ask.Condition -and $Ask.Condition.MessageId -and -not (Test-MessageId -Text $item.MessageId -Id $Ask.Condition.MessageId)) { $item.Exact = $false; $other[$id] = $item; continue }
                 $found[$id] = $item
             }
         }
@@ -367,7 +379,9 @@ function Read-EwsMailbox {
         foreach ($id in @($found.Keys)) { if ($found[$id].ItemClass -notlike 'IPM.Appointment*' -and $before -cnotcontains $id) { $found.Remove($id) } }
     }
     foreach ($item in $found.Values) { if ($item.ItemClass -like 'IPM.Appointment*' -and $keys -ccontains $item.MeetingKey) { $item.Type = 'Meeting' } }
-    $all = [string[]]@(@($folders) + '/' + @($found.Values | ForEach-Object { "$($_.FolderId)/$($_.ItemId)" }))
+    # The calendar entry of an exact invitation is found by its key, whatever its MessageId is
+    foreach ($id in @($other.Keys)) { if ($found.Contains($id)) { $other.Remove($id) } }
+    $all = [string[]]@(@($folders) + '/' + @(@($found.Values) + @($other.Values) | ForEach-Object { "$($_.FolderId)/$($_.ItemId)/$($_.Exact)" }))
     [array]::Sort($all, [System.StringComparer]::Ordinal)
     $Pass.Seen = $all -join "`n"
 }
@@ -376,8 +390,9 @@ function Search-EwsMailbox {
     <#
     .SYNOPSIS
         Look for messages in every folder of one mailbox. Returns Address, State (Checked or
-        NotChecked), Kind and Reason of what was not read, and Found. Never throws: whatever
-        goes wrong makes the mailbox NotChecked.
+        NotChecked), Kind and Reason of what was not read, Found and NotExact. Never throws:
+        whatever goes wrong makes the mailbox NotChecked. A Checked mailbox with something in
+        NotExact has the Kind NotExact and says so in Reason: it is not clean.
     .DESCRIPTION
         The mailbox is in use meanwhile: a message can move from a folder that was not read yet
         into one that was. So all of it is read again until two passes in a row are the same.
@@ -391,7 +406,7 @@ function Search-EwsMailbox {
     $result = New-MailboxResult -Address $Address
     $seen = $null
     for ($n = 1; ; $n++) {
-        $pass = @{ Found = (New-Object System.Collections.Specialized.OrderedDictionary); Missing = (New-Object System.Collections.ArrayList); Seen = '' }
+        $pass = @{ Found = (New-Object System.Collections.Specialized.OrderedDictionary); NotExact = (New-Object System.Collections.Specialized.OrderedDictionary); Missing = (New-Object System.Collections.ArrayList); Seen = '' }
         try { Read-EwsMailbox -Connection $Connection -Address $Address -HasArchive $HasArchive -Condition $Condition -Pass $pass }
         catch {
             $f = Get-EwsFailure $_
@@ -406,14 +421,20 @@ function Search-EwsMailbox {
         if ($missing.Count -gt 0) {
             # What an earlier pass has found is not hidden by one that broke off
             if ($pass.Found.Count -ge @($result.Found).Count) { $result.Found = @($pass.Found.Values) }
+            if ($pass.NotExact.Count -ge @($result.NotExact).Count) { $result.NotExact = @($pass.NotExact.Values) }
             $result.Kind = $missing[0].Kind
             $result.Reason = "$($missing[0].Text)$(if ($missing.Count -gt 1) { " (and $($missing.Count - 1) more)" })"
             return $result
         }
         $result.Found = @($pass.Found.Values)
+        $result.NotExact = @($pass.NotExact.Values)
         if ($same) {
             $result.State = 'Checked'
             $result.Kind = $result.Reason = ''
+            if ($result.NotExact.Count -gt 0) {
+                $result.Kind = 'NotExact'
+                $result.Reason = "$($result.NotExact.Count) message(s) with another MessageId that contains the one searched for. Look at them: they are not the same message and are never deleted"
+            }
             return $result
         }
     }
@@ -459,8 +480,8 @@ function Search-EwsMailboxList {
 function Get-SearchSummary {
     <#
     .SYNOPSIS
-        Counts of a search: Mailboxes, Checked, NotChecked, Messages, and Clean, which needs
-        every mailbox read and nothing found.
+        Counts of a search: Mailboxes, Checked, NotChecked, Messages, NotExact, and Clean, which
+        needs every mailbox read, nothing found and nothing in NotExact.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Progress)
@@ -469,5 +490,6 @@ function Get-SearchSummary {
     try { $all = @($Progress.Values) } finally { [System.Threading.Monitor]::Exit($Progress.SyncRoot) }
     $read = @($all | Where-Object { $_.State -eq 'Checked' }).Count
     $items = @($all | ForEach-Object { $_.Found } | Where-Object { $_ }).Count
-    [PSCustomObject]@{ Mailboxes = $all.Count; Checked = $read; NotChecked = $all.Count - $read; Messages = $items; Clean = $all.Count -gt 0 -and $read -eq $all.Count -and $items -eq 0 }
+    $other = @($all | ForEach-Object { $_.NotExact } | Where-Object { $_ }).Count
+    [PSCustomObject]@{ Mailboxes = $all.Count; Checked = $read; NotChecked = $all.Count - $read; Messages = $items; NotExact = $other; Clean = $all.Count -gt 0 -and $read -eq $all.Count -and $items -eq 0 -and $other -eq 0 }
 }
