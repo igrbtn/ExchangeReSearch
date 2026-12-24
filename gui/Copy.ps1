@@ -16,6 +16,8 @@ $script:CopyCloseSec = 100
 $script:CopyMostRows = 300
 # While it runs they are drawn again and again
 $script:CopyMostRunning = 100
+# With more messages than this the table comes a moment after the button: 54 of them held the window for 0.7 s
+$script:CopyAtOnce = 20
 
 function New-CopyRecord {
     # What the tab holds of the copies of its plan. Control: New-CopyControl
@@ -315,7 +317,7 @@ function Show-PlanCopy {
     if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
     # Not together with what has just been pressed or has just ended. A tick that was posted
     # meanwhile would follow at once, before the window has answered anybody
-    if (-not $c.Later -and $c.Control.Total -gt $script:CopyMostRows) { $c.Later = $true; $c.NextDraw = [datetime]::UtcNow.AddMilliseconds(400); return }
+    if (-not $c.Later -and $c.Control.Total -gt $script:CopyAtOnce) { $c.Later = $true; $c.NextDraw = [datetime]::UtcNow.AddMilliseconds(400); return }
     $c.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $changes = $c.Control.Changes

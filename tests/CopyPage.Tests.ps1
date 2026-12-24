@@ -205,8 +205,13 @@ Describe 'While it copies and after it' {
         @((Get-CopyRow -Control $c.Control -Most 2).Rows | ForEach-Object No) -join ',' | Should -Be '3,1'
         Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 3 -Outcome OK)
         @((Get-CopyRow -Control $c.Control).Rows | ForEach-Object No) -join ',' | Should -Be '1,2,3'
-        $most = $script:CopyMostRows
+        $most = $script:CopyMostRows; $once = $script:CopyAtOnce; $running = $script:CopyMostRunning
         try {
+            $script:CopyAtOnce = 2
+            $script:Tab.GridCopies.Items = @()
+            Show-PlanCopy
+            $script:Tab.GridCopies.Items.Count | Should -Be 0 -Because 'also when all rows are shown'
+            $c.Later = $false; $c.NextDraw = [datetime]::MinValue
             $script:CopyMostRows = 2
             $script:Tab.GridCopies.Items = @()
             Show-PlanCopy
@@ -220,7 +225,7 @@ Describe 'While it copies and after it' {
             $script:Tab.GridCopies.Items.Count | Should -Be 2
             $script:Tab.LblPlanInfo.Text | Should -Be 'Only 2 of 3 are shown, the exported list has all'
             # Fewer while it runs: they are drawn every two seconds then
-            $running = $script:CopyMostRunning; $script:CopyMostRunning = 1
+            $script:CopyMostRunning = 1
             $c.Phase = 'Running'; $c.Drawn = -1; $c.NextDraw = [datetime]::MinValue
             & $script:App.Tabs[0].Tick
             $c.NextDraw = [datetime]::MinValue
@@ -232,7 +237,7 @@ Describe 'While it copies and after it' {
             & $again | Should -Be 0
             Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 1 -Outcome FAILED -Reason 'x')
             & $again | Should -Be 1
-        } finally { $script:CopyMostRows = $most; $script:CopyMostRunning = $running; $c.Phase = 'Ended' }
+        } finally { $script:CopyMostRows = $most; $script:CopyAtOnce = $once; $script:CopyMostRunning = $running; $c.Phase = 'Ended' }
     }
 
     It 'Copy incomplete: named, red, and Retry copy asks for the rest only' {
