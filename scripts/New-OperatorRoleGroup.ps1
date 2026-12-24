@@ -1,0 +1,168 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Create the role group of the operators of ExchangeReSearch. Without -Apply it only shows
+    what it would do.
+.DESCRIPTION
+    The group gets two roles, ApplicationImpersonation and View-Only Recipients, and a
+    management scope: the mailboxes the operators may open.
+
+    READ THIS FIRST. ApplicationImpersonation lets every member open the full content of
+    every mailbox in the scope and change it, not only with ExchangeReSearch but with any
+    program that speaks EWS, and the owner of the mailbox does not notice. Keep the scope
+    and the list of members as small as the work allows. View-Only Recipients reads the
+    properties of all mailboxes of the organization; the scope does not limit that.
+
+    Nothing that exists is changed. A group or a scope of this name that is different is
+    reported and the script stops. A second run with the same values changes nothing.
+
+    Run it with an account that may manage roles (Organization Management), in the Exchange
+    Management Shell or with -Server from any computer of the domain.
+.PARAMETER OrganizationalUnit
+    The scope is every mailbox in this OU and below it. Can be used with -RecipientFilter.
+.PARAMETER RecipientFilter
+    The scope is every mailbox this filter matches, for example "CustomAttribute1 -ne 'VIP'".
+.PARAMETER WholeOrganization
+    The scope is every mailbox there is. Has to be said, it is never assumed.
+.PARAMETER QuarantineMailbox
+    Address of the quarantine mailbox, to check that it is in the scope: it has to be.
+.PARAMETER Member
+    Accounts to put into a new group. The members of an existing group are not changed.
+.PARAMETER Server
+    Exchange server to connect to. Without it the commands of the current session are used.
+.PARAMETER Apply
+    Do it.
+.EXAMPLE
+    .\New-OperatorRoleGroup.ps1 -Server ex01.contoso.com -OrganizationalUnit contoso.com/Staff -QuarantineMailbox quarantine@contoso.com -Member CONTOSO\anna
+    Shows what would be created.
+.EXAMPLE
+    .\New-OperatorRoleGroup.ps1 -Server ex01.contoso.com -WholeOrganization -Member CONTOSO\anna -Apply
+#>
+[CmdletBinding()]
+param(
+    [string]$Server,
+    [string]$OrganizationalUnit,
+    [string]$RecipientFilter,
+    [switch]$WholeOrganization,
+    [string]$QuarantineMailbox,
+    [string[]]$Member = @(),
+    [ValidateNotNullOrEmpty()][string]$GroupName = 'ExchangeReSearch Operators',
+    [ValidateNotNullOrEmpty()][string]$ScopeName = 'ExchangeReSearch Operators Scope',
+    [switch]$Apply
+)
+
+$ErrorActionPreference = 'Stop'
+$roles = @('ApplicationImpersonation', 'View-Only Recipients')
+$commands = @('Get-RoleGroup', 'New-RoleGroup', 'Get-RoleGroupMember', 'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'New-ManagementScope', 'Get-OrganizationalUnit', 'Get-Mailbox')
+$Member = @($Member | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+function Get-FilterText {
+    # Exchange gives a filter back with other brackets and spaces
+    param([string]$Text)
+    ($Text -replace '[()\s]').ToLowerInvariant()
+}
+
+if ($WholeOrganization -and ($OrganizationalUnit -or $RecipientFilter)) { throw 'Use either -WholeOrganization or -OrganizationalUnit and -RecipientFilter.' }
+if (-not ($WholeOrganization -or $OrganizationalUnit -or $RecipientFilter)) { throw 'Say which mailboxes the operators may open: -OrganizationalUnit, -RecipientFilter or -WholeOrganization.' }
+
+$session = $null
+$module = $null
+try {
+    if ($Server) {
+        if ($Server -notmatch '\A[A-Za-z0-9_.-]+\z') { throw "'$Server' is not a server name." }
+        $session = New-PSSession -ConfigurationName Microsoft.Exchange -ConnectionUri "http://$Server/PowerShell/" -Authentication Kerberos
+        $module = Import-PSSession -Session $session -CommandName $commands -DisableNameChecking -AllowClobber
+    }
+    $lacking = @($commands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+    if ($lacking) { throw "These commands are missing: $($lacking -join ', '). Run this in the Exchange Management Shell or with -Server, with an account that may manage roles." }
+
+    'WARNING. The role ApplicationImpersonation opens the FULL CONTENT of EVERY mailbox in the scope to every member of this group,'
+    'for reading and for changing, also with other programs than ExchangeReSearch, and the owner of the mailbox does not notice.'
+    ''
+
+    # --- What is wanted ---
+    $root = ''
+    $filter = ''
+    $find = @{ ResultSize = 'Unlimited' }
+    if (-not $WholeOrganization) {
+        $filter = if ($RecipientFilter) { $RecipientFilter } else { "RecipientType -eq 'UserMailbox'" }
+        if ($OrganizationalUnit) {
+            $unit = @(Get-OrganizationalUnit -Identity $OrganizationalUnit)
+            if ($unit.Count -ne 1) { throw "'$OrganizationalUnit' is the name of $($unit.Count) OUs. Give the full name, such as contoso.com/Staff." }
+            $root = "$($unit[0].CanonicalName)"
+            $find.OrganizationalUnit = $root
+        }
+        $find.Filter = $filter
+    }
+    $inside = @(Get-Mailbox @find -WarningAction SilentlyContinue | ForEach-Object { "$($_.PrimarySmtpAddress)" })
+    "Group:   $GroupName"
+    "Roles:   $($roles -join ', ')"
+    if ($WholeOrganization) { 'Scope:   THE WHOLE ORGANIZATION' }
+    else { "Scope:   $ScopeName - $(if ($root) { "OU $root, " })filter $filter" }
+    "         $($inside.Count) mailboxes now"
+    "Members: $(if ($Member) { $Member -join ', ' } else { 'none' })"
+    if (-not $QuarantineMailbox) { 'Quarantine mailbox: not given, so it was not checked. It has to be in the scope.' }
+    elseif ($inside -contains $QuarantineMailbox) { "Quarantine mailbox: $QuarantineMailbox is in the scope" }
+    else { throw "The quarantine mailbox $QuarantineMailbox is not in the scope: nothing could be copied to it. Nothing was changed." }
+    ''
+
+    # --- What is there ---
+    $different = @()
+    $scope = if (-not $WholeOrganization) { @(Get-ManagementScope | Where-Object { "$($_.Name)" -eq $ScopeName })[0] }
+    if ($scope) {
+        if ("$($scope.RecipientRoot)" -ne $root) { $different += "scope '$ScopeName' has the OU '$($scope.RecipientRoot)', not '$root'" }
+        if ((Get-FilterText $scope.RecipientFilter) -ne (Get-FilterText $filter)) { $different += "scope '$ScopeName' has the filter '$($scope.RecipientFilter)', not '$filter'" }
+    }
+    $group = @(Get-RoleGroup | Where-Object { "$($_.Name)" -eq $GroupName })[0]
+    $newMember = @()
+    if ($group) {
+        $given = @(Get-ManagementRoleAssignment -RoleAssignee $GroupName | Where-Object { "$($_.RoleAssigneeName)" -eq $GroupName })
+        $names = @($given | ForEach-Object { "$($_.Role)" } | Select-Object -Unique)
+        foreach ($r in $names) { if ($r -notin $roles) { $different += "group '$GroupName' also has the role '$r'" } }
+        foreach ($r in $roles) { if ($r -notin $names) { $different += "group '$GroupName' does not have the role '$r'" } }
+        foreach ($a in $given) {
+            $has = if ("$($a.CustomRecipientWriteScope)") { "scope '$($a.CustomRecipientWriteScope)'" } else { 'the whole organization' }
+            $want = if ($WholeOrganization) { 'the whole organization' } else { "scope '$ScopeName'" }
+            if ("$($a.Role)" -in $roles -and $has -ne $want) { $different += "role '$($a.Role)' of the group is for $has, not for $want" }
+            if ("$($a.Enabled)" -eq 'False') { $different += "role '$($a.Role)' of the group is switched off" }
+        }
+        # By any of the names an account has
+        $there = @(Get-RoleGroupMember -Identity $GroupName -ResultSize Unlimited | ForEach-Object { "$($_.SamAccountName)"; "$($_.Alias)"; "$($_.Name)"; "$($_.PrimarySmtpAddress)"; "$($_.DistinguishedName)" } | Where-Object { $_ })
+        $newMember = @($Member | Where-Object { $_ -notin $there -and ($_ -split '\\')[-1] -notin $there -and ($_ -split '@')[0] -notin $there })
+    }
+    if ($different) {
+        'What exists is different:'
+        foreach ($d in $different) { "- $d" }
+        throw 'Nothing was changed. Correct it by hand, or use another -GroupName and -ScopeName.'
+    }
+
+    # --- Do it ---
+    if ($group) {
+        if ($newMember) { "Not in the group: $($newMember -join ', '). This script does not change the members of an existing group. Use: Add-RoleGroupMember '$GroupName' -Member <account>" }
+        'The group exists with these roles and this scope. Nothing was changed.'
+        return
+    }
+    $steps = @(if (-not $WholeOrganization -and -not $scope) { "create the management scope '$ScopeName'" }; "create the role group '$GroupName' with the two roles$(if ($Member) { " and $($Member.Count) member(s)" })")
+    if (-not $Apply) {
+        'It would:'
+        foreach ($s in $steps) { "- $s" }
+        'Nothing was changed. Run it again with -Apply to do it.'
+        return
+    }
+    if (-not $WholeOrganization -and -not $scope) {
+        $new = @{ Name = $ScopeName; RecipientRestrictionFilter = $filter }
+        if ($root) { $new.RecipientRoot = $root }
+        $null = New-ManagementScope @new
+        "Created: management scope '$ScopeName'"
+    }
+    $new = @{ Name = $GroupName; Roles = $roles; Description = 'Operators of ExchangeReSearch. ApplicationImpersonation opens the full content of every mailbox in the scope.' }
+    if (-not $WholeOrganization) { $new.CustomRecipientWriteScope = $ScopeName }
+    if ($Member) { $new.Members = $Member }
+    $null = New-RoleGroup @new
+    "Created: role group '$GroupName'"
+    'The roles work in new sessions; Exchange can take some minutes to notice them.'
+}
+finally {
+    if ($module) { Remove-Module -ModuleInfo $module -Force -ErrorAction SilentlyContinue }
+    if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
+}

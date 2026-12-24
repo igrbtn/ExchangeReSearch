@@ -20,6 +20,7 @@ $script:SettingsNotes = @()
 # Names of the values that were not possible, and why the file could not be read at all
 $script:SettingsRejected = @()
 $script:SettingsUnread = ''
+$script:InSettingsLock = $false
 
 # --- Settings ----------------------------------------------------------------
 
@@ -46,6 +47,10 @@ function Get-DefaultSettings {
         MailboxesAtOnce   = 4
         # Section 7: a copy of the operator log
         SharedLogFolder   = ''
+        # Empty: found after each Connect
+        EwsAddress        = ''
+        # 'server|SHA-256' of certificates that only the operator trusts, one for a server
+        TrustedCertificates = @()
     }
 }
 
@@ -61,6 +66,12 @@ function Get-SettingError {
         'QuarantineMailbox' { if ($text -and $text -notmatch '^[^@\s<>"]+@[^@\s<>"]+$') { "Quarantine mailbox: '$text' is not an address such as quarantine@contoso.com" } }
         'PlanValidMinutes' { if (-not $whole -or $number -lt 1 -or $number -gt 240) { "Plan is valid for: '$text' is not a whole number from 1 to 240" } }
         'MailboxesAtOnce' { if (-not $whole -or $number -lt 1 -or $number -gt 8) { "Mailboxes checked at once: '$text' is not a whole number from 1 to 8" } }
+        # Only this path: the logon goes there
+        'EwsAddress' {
+            $uri = $null
+            if ($text -and -not ([uri]::TryCreate($text, 'Absolute', [ref]$uri) -and $uri.Scheme -eq 'https' -and -not $uri.UserInfo -and $text -match '^https://[A-Za-z0-9._-]+(:\d+)?/EWS/Exchange\.asmx$')) { "EWS address: '$text' is not an address such as https://mail.contoso.com/EWS/Exchange.asmx" }
+        }
+        'TrustedCertificates' { foreach ($one in @($Value)) { if ($one -and "$one" -notmatch '^[^|\s]+\|[0-9A-Fa-f]{64}$') { "Trusted certificates: '$one' is not a server and a SHA-256"; break } } }
         'SharedLogFolder' { if ($text -and ($text -notmatch '^(\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+|[A-Za-z]:\\)' -or $text.Substring(2) -match '[:*?"<>|]')) { "Shared log folder: '$text' is not a full path such as \\server\share\folder" } }
     }
 }
@@ -68,7 +79,9 @@ function Get-SettingError {
 function Invoke-SettingsLocked {
     # Two open windows share the files. One of them reading while the other writes gets half
     # a file. Without the lock (a hung window, no right to it) the code runs all the same.
+    # Inside itself it neither locks nor waits again: a hung window costs its two seconds once.
     param([Parameter(Mandatory)][scriptblock]$Code)
+    if ($script:InSettingsLock) { & $Code; return }
     $mutex = $null
     $mine = $false
     try {
@@ -78,8 +91,10 @@ function Invoke-SettingsLocked {
     # A window died with the lock: it is ours now
     catch [System.Threading.AbandonedMutexException] { $mine = $true }
     catch { Write-Verbose "settings lock: $_" }
+    $script:InSettingsLock = $true
     try { & $Code }
     finally {
+        $script:InSettingsLock = $false
         if ($mine) { try { $mutex.ReleaseMutex() } catch {} }
         if ($mutex) { $mutex.Dispose() }
     }

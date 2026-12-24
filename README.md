@@ -2,7 +2,7 @@
 
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
-**Version 2 is in work. This is 2.0.0-alpha1: it does not search or delete yet.** It is the frame of the new program: the window, the connection, the settings and the operator log. Everything that is not there yet is switched off in the window and says so.
+**Version 2 is in work. This is 2.0.0-alpha2: it does not search or delete yet.** It is the frame of the new program: the window, the connection, the settings and the operator log. Everything that is not there yet is switched off in the window and says so.
 
 > [!CAUTION]
 > **v1.4.0: do not press WhatIf in the Org-Wide Delete confirmation dialog, nor in the Show Script window it opens. It does not simulate, it runs the real deletion.**
@@ -16,7 +16,7 @@ Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher
 
 A tool for the case "a phishing message has reached many mailboxes": find it in every mailbox of the organization, keep a copy in quarantine, remove it, and prove that it is gone. For Exchange Server 2019 and SE. The design is in [docs/design.md](docs/design.md), the decisions in [docs/decisions.md](docs/decisions.md) (both in Russian).
 
-## What 2.0.0-alpha1 does
+## What 2.0.0-alpha2 does
 
 | Tab | Now |
 |-----|-----|

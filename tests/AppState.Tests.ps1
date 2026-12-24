@@ -112,7 +112,7 @@ Describe 'Late answers' {
         $text = Get-Content (Join-Path $script:RepoRoot 'lib/Requests.ps1') -Raw
         $functions = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null).FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -like 'New-*Request' }, $true)
         $slots = foreach ($f in $functions) { "$([regex]::Match($f.Extent.Text, '(?m)^\s+Slot\s+= (.+)$').Groups[1].Value)" }
-        $slots -join ' ' | Should -Be "'Connect' 'Audit'" -Because 'this version has two reads and no action'
+        $slots -join ' ' | Should -Be "'Connect' 'Audit' 'EwsCheck' 'Rights' 'Search'" -Because 'this version has reads and no action'
     }
 }
 

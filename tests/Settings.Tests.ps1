@@ -110,6 +110,24 @@ Describe 'Settings' {
         Should -Invoke Save-AppSettings -Times 0
     }
 
+    It 'a window that hangs with the lock costs its wait once, not at every step inside' {
+        $name = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Settings.ps1')), 'Global\\[\w.]+').Value + [Environment]::UserName
+        $ready = New-Object System.Threading.ManualResetEvent $false
+        $done = New-Object System.Threading.ManualResetEvent $false
+        # A mutex belongs to a thread: another one of this process will do
+        $other = [powershell]::Create()
+        $null = $other.AddScript('param($Name, $Ready, $Done) $m = New-Object System.Threading.Mutex $false, $Name; $null = $m.WaitOne(20000); $null = $Ready.Set(); $null = $Done.WaitOne(30000); $m.ReleaseMutex()').AddArgument($name).AddArgument($ready).AddArgument($done)
+        $run = $other.BeginInvoke()
+        try {
+            $ready.WaitOne(20000) | Should -BeTrue
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            Update-RecentServers -Server 'EX1'
+            $sw.Elapsed.TotalSeconds | Should -BeGreaterThan 1.5
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 3.8
+        } finally { $null = $done.Set(); $null = $other.EndInvoke($run); $other.Dispose() }
+        (Get-AppSettings).LastServer | Should -Be 'EX1'
+    }
+
     It 'two processes that save different values at the same time lose none' {
         Save-AppSettings -Settings @{ LastServer = 'keep' }
         $loop = {

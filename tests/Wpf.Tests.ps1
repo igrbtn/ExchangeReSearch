@@ -139,7 +139,7 @@ Describe 'Code of the window' {
     It 'the window, the start script and the documents show the same version' {
         foreach ($rel in 'gui/xaml/MainWindow.xaml', 'ExchangeReSearch.ps1', 'README.md', 'CLAUDE.md') {
             $found = @([regex]::Matches([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot $rel)), '(?<![\d.])2\.\d+\.\d+(-\w+)?') | ForEach-Object Value | Select-Object -Unique)
-            $found | Should -Be '2.0.0-alpha1' -Because $rel
+            $found | Should -Be '2.0.0-alpha2' -Because $rel
         }
     }
 }

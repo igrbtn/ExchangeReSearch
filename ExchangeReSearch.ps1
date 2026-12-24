@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
-    ExchangeReSearch v2.0.0-alpha1 - find a message in the mailboxes of an Exchange
-    organization and remove it. This version is the frame: window, connection, settings
-    and operator log. It does not search, copy, delete or change mail.
+    ExchangeReSearch v2.0.0-alpha2 - find a message in the mailboxes of an Exchange
+    organization and remove it. This version has the window, the connection, the
+    settings with a check of EWS and of the rights, and the operator log. The search is
+    there for the next version, no page starts it. It does not copy, delete or change mail.
 .DESCRIPTION
     Starts from any folder, with -File, and by a right click, Run with PowerShell. Takes no
     parameters; the environment variable EXCHANGE_SERVER fills in the server name. Works
@@ -12,7 +13,7 @@
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1
 .NOTES
-    Version: 2.0.0-alpha1
+    Version: 2.0.0-alpha2
     Start checks copied from ExchangeRetry 0.11.2
 #>
 
@@ -60,7 +61,7 @@ if ("$([System.Threading.Thread]::CurrentThread.GetApartmentState())" -ne 'STA')
 
 $part = ''
 try {
-    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Views.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
+    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Ews.ps1', 'lib/MailboxSearch.ps1', 'lib/Rights.ps1', 'lib/Views.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
         'lib/Requests.ps1', 'lib/Connection.ps1', 'gui/XamlLoader.ps1', 'gui/Dialogs.ps1', 'gui/Tables.ps1', 'gui/Problems.ps1',
         'gui/Shell.ps1', 'gui/tabs/Planned.ps1', 'gui/tabs/Audit.ps1', 'gui/tabs/Settings.ps1') {
         . (Join-Path $scriptRoot $part)

@@ -8,7 +8,7 @@
 .NOTES
     Copied from ExchangeRetry 0.11.2
     Changed: jobs never load an Exchange snap-in, only the module of the remote session;
-    other lib files are loaded into the runspace of a job.
+    other lib files are loaded into the runspace of a job; a job can be stopped.
 #>
 
 # --- Job Tracker -------------------------------------------------------------
@@ -55,7 +55,7 @@ function Write-AsyncLog {
     # One line of the job log. A window that cannot show it must not break the job.
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('START', 'DONE', 'WARN', 'FAIL', 'ERROR', 'STALE')][string]$Level,
+        [Parameter(Mandatory)][ValidateSet('START', 'DONE', 'WARN', 'FAIL', 'ERROR', 'STALE', 'STOP')][string]$Level,
         [Parameter(Mandatory)][AllowEmptyString()][string]$Text
     )
     if (-not $script:AsyncWriteLog) { return }
@@ -84,7 +84,7 @@ function Get-AsyncExchangeModule {
 $script:AsyncInitScriptText = @'
 param([string]$ExchangeReSearchLibRoot, [string]$ExchangeReSearchWorkDir, [string]$ExchangeReSearchRemoteModule, [hashtable]$ExchangeReSearchLink)
 Set-Location -LiteralPath $ExchangeReSearchWorkDir
-foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1') {
+foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Rights.ps1') {
     . (Join-Path $ExchangeReSearchLibRoot $ExchangeReSearchLib)
 }
 if ($ExchangeReSearchRemoteModule) {
@@ -248,6 +248,27 @@ function Start-AsyncJob {
     Update-AsyncProgress
 
     return $job
+}
+
+function Stop-AsyncJob {
+    <#
+    .SYNOPSIS
+        The operator stops a job: its answer is dropped and no callback runs. Does not wait for
+        its end. Returns whether it was running.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Job)
+    if ($Job.Status -ne 'Running') { return $false }
+    $Job.Status = 'Stopped'
+    $Job.EndTime = Get-Date
+    $Job.Duration = $Job.EndTime - $Job.StartTime
+    Write-AsyncLog STOP "#$($Job.Id) $($Job.Name) ($([math]::Round($Job.Duration.TotalSeconds, 1))s)"
+    try { Start-AsyncCleanup -PowerShell $Job.PowerShell -Runspace $Job.Runspace -Stop $Job.PowerShell.BeginStop($null, $null) }
+    catch { Write-AsyncLog WARN "#$($Job.Id) $($Job.Name): its session was not closed: $_" }
+    $Job.PowerShell = $Job.Runspace = $Job.Link = $Job.AsyncResult = $null
+    Update-AsyncProgress
+    Clear-CompletedJobs
+    $true
 }
 
 $script:AsyncCleanupScript = @'
