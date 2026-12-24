@@ -17,6 +17,15 @@ Describe 'Script syntax' {
         }
     }
 
+    It 'stops no job with BeginStop in the thread of the window' {
+        # It held the window for up to 2.5 s. Workers.ps1 runs inside a job, there it may wait
+        $bad = foreach ($rel in $script:AllScripts | Where-Object { $_ -ne 'lib/Workers.ps1' }) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot $rel), [ref]$null, [ref]$null)
+            foreach ($c in $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) { if ("$($c.Member)" -eq 'BeginStop') { "${rel}:$($c.Extent.StartLineNumber)" } }
+        }
+        $bad | Should -BeNullOrEmpty
+    }
+
     It 'has no value of a hashtable that is an if without else' {
         # PowerShell 7 parses it, Windows PowerShell 5.1 does not when another key follows
         $bad = foreach ($rel in $script:AllScripts) {
