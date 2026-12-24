@@ -714,6 +714,17 @@ Describe 'After a restart' {
         @($script:Tab.GridPlan.Items).Count | Should -Be 0
     }
 
+    It 'a plan whose file cannot be read as a plan is out of date, also when its sum fits' {
+        & $script:Planned; & $script:Restart
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnOpen'
+        $j = & $script:LastJob 'IncidentOpen'
+        $a = Read-Incident -Path $j.Request.Parameters.Path
+        $a.Plan = $null; $a.PlanError = 'plan-001.jsonl has a line of a kind this version does not know: x'
+        & $j.OnComplete $a $j.State
+        & $script:State | Should -BeLike 'The plan is out of date: plan-001.jsonl has a line of a kind this version does not know: x. Search again|Warning|*'
+    }
+
     It 'a damaged journal can be looked at: nothing is added, and a new search has a folder of its own' {
         & $script:Planned
         $path = $script:App.Incident.Record.Folder.Path

@@ -361,7 +361,8 @@ function Read-IncidentFile {
     $why = Test-IncidentFile -Path $Path -Sha256 $Sha256 -Content $content
     if ($why) { throw $why }
     # All of them in one call: thousands of calls take seconds
-    $rows = try { @($content.Text.TrimEnd("`n") -split "`n" | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ }) } catch { @() }
+    # @() outside: one line alone would lose its list, and PowerShell 5.1 gives such an object no Count
+    $rows = @(try { $content.Text.TrimEnd("`n") -split "`n" | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { $_ } } catch { })
     if ($rows.Count -eq 0 -or $rows.Count -ne $content.Lines -or $content.Kind -cne $Kind -or $rows[0].kind -cne $Kind) { throw "$(Split-Path $Path -Leaf) is not a whole file of the kind $Kind" }
     if ($rows[0].version -isnot [ValueType] -or $rows[0].version -gt $script:IncidentFormat) { throw "$(Split-Path $Path -Leaf) was written by a newer version of the program (format $($rows[0].version), this version knows $script:IncidentFormat)" }
     [PSCustomObject]@{ Fact = $rows[0]; Rows = @($rows | Select-Object -Skip 1); Text = @($content.Text.TrimEnd("`n") -split "`n" | Select-Object -Skip 1); Sha256 = $content.Sha256 }

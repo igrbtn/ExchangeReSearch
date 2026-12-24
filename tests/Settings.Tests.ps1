@@ -28,6 +28,7 @@ Describe 'Settings' {
     It 'without a file: the defaults of the design, no note, and nothing is written' {
         $s = Get-AppSettings
         "$($s.PlanValidMinutes) $($s.MailboxesAtOnce) '$($s.QuarantineMailbox)' '$($s.SharedLogFolder)'" | Should -Be "15 4 '' ''"
+        $s.SearchValidHours | Should -Be 4
         $script:SettingsNotes | Should -BeNullOrEmpty
         Get-UnusedSetting | Should -BeNullOrEmpty
         $script:AppDataPath | Should -Not -Exist
@@ -147,6 +148,8 @@ Describe 'Settings' {
     It '<Name> <Value>: <Good>' -TestCases @(
         @{ Name = 'QuarantineMailbox'; Value = ''; Good = $true }, @{ Name = 'QuarantineMailbox'; Value = ' q@x.test '; Good = $true }, @{ Name = 'QuarantineMailbox'; Value = 'quarantine'; Good = $false }, @{ Name = 'QuarantineMailbox'; Value = 'a b@x'; Good = $false }
         @{ Name = 'PlanValidMinutes'; Value = 1; Good = $true }, @{ Name = 'PlanValidMinutes'; Value = '240'; Good = $true }, @{ Name = 'PlanValidMinutes'; Value = '0'; Good = $false }, @{ Name = 'PlanValidMinutes'; Value = '241'; Good = $false }, @{ Name = 'PlanValidMinutes'; Value = '1.5'; Good = $false }, @{ Name = 'PlanValidMinutes'; Value = ''; Good = $false }
+        @{ Name = 'SearchValidHours'; Value = '1'; Good = $true }, @{ Name = 'SearchValidHours'; Value = 24; Good = $true }, @{ Name = 'SearchValidHours'; Value = 0; Good = $false }, @{ Name = 'SearchValidHours'; Value = 25; Good = $false }, @{ Name = 'SearchValidHours'; Value = 'x'; Good = $false }
+        @{ Name = 'TrustedCertificates'; Value = "ex1|$('A' * 64)"; Good = $true }, @{ Name = 'TrustedCertificates'; Value = "ex1|$('A' * 64)`n"; Good = $false }
         @{ Name = 'MailboxesAtOnce'; Value = '8'; Good = $true }, @{ Name = 'MailboxesAtOnce'; Value = '9'; Good = $false }, @{ Name = 'MailboxesAtOnce'; Value = '99999999999'; Good = $false }
         @{ Name = 'SharedLogFolder'; Value = '\\fs\log\a'; Good = $true }, @{ Name = 'SharedLogFolder'; Value = 'D:\log'; Good = $true }, @{ Name = 'SharedLogFolder'; Value = 'log'; Good = $false }, @{ Name = 'SharedLogFolder'; Value = '\\fs'; Good = $false }, @{ Name = 'SharedLogFolder'; Value = 'D:\a?b'; Good = $false }
     ) {

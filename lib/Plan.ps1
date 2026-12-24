@@ -625,10 +625,12 @@ function ConvertTo-SearchText {
     $lines = New-Object System.Collections.ArrayList $Progress.Count
     $plain = New-Object regex '\A[ !#-\[\]-~]*\z'
     foreach ($r in $Progress.Values) {
-        $text = $r.Address, $r.State, $r.Kind, $r.Reason, $r.NextKind, $r.NextReason
         # One look at all six: most of them have nothing that JSON would write in another way
-        $text = if ($plain.IsMatch([string]::Concat([object[]]$text))) { foreach ($v in $text) { "`"$v`"" } } else { foreach ($v in $text) { ConvertTo-Json -InputObject "$v" -Compress } }
-        $null = $lines.Add("{`"t`":`"mailbox`",`"address`":$($text[0]),`"state`":$($text[1]),`"kind`":$($text[2]),`"reason`":$($text[3]),`"nextKind`":$($text[4]),`"nextReason`":$($text[5]),`"late`":$([int]$r.Late),`"part`":$([int]$r.Part)}")
+        if ($plain.IsMatch("$($r.Address)$($r.State)$($r.Kind)$($r.Reason)$($r.NextKind)$($r.NextReason)")) {
+            $null = $lines.Add("{`"t`":`"mailbox`",`"address`":`"$($r.Address)`",`"state`":`"$($r.State)`",`"kind`":`"$($r.Kind)`",`"reason`":`"$($r.Reason)`",`"nextKind`":`"$($r.NextKind)`",`"nextReason`":`"$($r.NextReason)`",`"late`":$([int]$r.Late),`"part`":$([int]$r.Part)}")
+        } else {
+            $null = $lines.Add((ConvertTo-Json -Compress -InputObject ([ordered]@{ t = 'mailbox'; address = "$($r.Address)"; state = "$($r.State)"; kind = "$($r.Kind)"; reason = "$($r.Reason)"; nextKind = "$($r.NextKind)"; nextReason = "$($r.NextReason)"; late = [int]$r.Late; part = [int]$r.Part })))
+        }
         foreach ($i in $r.Found) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
         foreach ($i in $r.NotExact) { if ($i) { $null = $lines.Add($(if ($i.Json) { $i.Json } else { ConvertTo-ItemText -Item $i -First ([ordered]@{ t = 'item' }) })) } }
     }

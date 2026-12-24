@@ -202,6 +202,14 @@ Describe 'A mailbox that was read' {
         "$($f.SenderName) $($f.SenderAddress) $($f.SearchKey) $($f.Received.ToString('s')) $($f.Received.Kind)" | Should -Be '=N s@x.test U0s= 2026-12-24T01:02:03 Utc'
     }
 
+    It 'who has called a meeting comes with the invitation and with the calendar entry' {
+        $script:Box.Items = @((& $script:NewItem 'I1' 'F1' '<a@x.test>' 'S0VZ' 'IPM.Schedule.Meeting.Request'), (& $script:NewItem 'C1' 'f2' '' 'S0VZ' 'IPM.Appointment'))
+        $script:Box.Items[0].Organizer = 'boss@x.test'; $script:Box.Items[1].Organizer = 'other@x.test'
+        $r = & $script:Look @{ MessageId = '<a@x.test>'; MeetingKey = 'S0VZ' }
+        (@($r.Found | Sort-Object ItemId | ForEach-Object { "$($_.ItemId) $($_.Organizer) $($_.MeetingKey) $($_.SearchKey)" }) -join ', ') | Should -Be 'C1 other@x.test S0VZ U0s=, I1 boss@x.test S0VZ U0s='
+        (& $script:Look).Found[0].Organizer | Should -Be 'boss@x.test'
+    }
+
     It 'a control character in a subject, as Exchange sends it, does not stop the reading' {
         $script:Box.Items = @(& $script:NewItem 'I1' 'F1' '<a@x.test>' '' 'IPM.Note' 'aZZb')
         $script:Box.Tamper = { param($t) $t.Replace('aZZb', 'a&#x1;b') }
