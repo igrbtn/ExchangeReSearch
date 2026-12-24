@@ -53,6 +53,7 @@ function Start-Request {
         if ($reason) { throw "$($Request.Name) not done: $reason" }
     }
     if ($Request.Quiet) { $job['Quiet'] = $true }
+    if ($Request.NoExchange) { $job['NoExchange'] = $true }
     $job['State'] = $State + @{ Stamp = $Stamp }
     try {
         # Each of them holds memory until the silent server is given up. A Connect must stay possible
@@ -138,19 +139,101 @@ function New-RightsRequest {
     }
 }
 
-function New-MailboxSearchRequest {
-    # Look for messages in these mailboxes. Progress (New-SearchProgress) has the answer, also
-    # when the job is stopped: then the rest is still NotChecked
+function New-WorkerInit {
+    # For the threads of a job (Invoke-Worker): the same start as that of a job
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Progress)
+    param([switch]$Exchange)
+    New-AsyncInitScript -ScriptRoot $PSScriptRoot -WorkingDirectory $PWD.Path -RemoteModule $(if ($Exchange) { "$(Get-AsyncExchangeModule)" } else { '' })
+}
+
+function New-MailboxListRequest {
+    # The mailboxes of the organization or of one unit. Answers with Read-MailboxList
+    [CmdletBinding()]
+    param([string]$Unit)
 
     @{
-        Name        = "Search $($Mailbox.Count) mailboxes"
-        Slot        = 'Search'
+        Name        = 'Read the list of mailboxes'
+        Slot        = 'MailboxList'
         ScriptBlock = {
-            param($Connection, $Mailbox, $Condition, $Progress)
-            Search-EwsMailboxList -Connection $Connection -Mailbox $Mailbox -Condition $Condition -Progress $Progress
+            param($Unit)
+            Read-MailboxList -Unit $Unit -Link $ExchangeReSearchLink
         }
-        Parameters  = @{ Connection = $Connection; Mailbox = $Mailbox; Condition = $Condition; Progress = $Progress }
+        Parameters  = @{ Unit = $Unit }
+    }
+}
+
+function New-MailboxSearchRequest {
+    # Look for messages in the mailboxes of the control. Progress (New-SearchProgress) has the
+    # answer, also when the job is stopped: then the rest is still NotChecked
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Condition,
+        [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [int]$AtOnce = 1
+    )
+
+    @{
+        Name        = "Search $($Control.Queue.Count) of $(Format-Count $Mailbox.Count mailbox)"
+        Slot        = 'Search'
+        # Reads through EWS only
+        NoExchange  = $true
+        ScriptBlock = {
+            param($Connection, $Mailbox, $Condition, $Progress, $Control, $AtOnce, $Init)
+            Search-EwsMailboxList -Connection $Connection -Mailbox $Mailbox -Condition $Condition -Progress $Progress -Control $Control -AtOnce $AtOnce -Init $Init
+        }
+        Parameters  = @{ Connection = $Connection; Mailbox = $Mailbox; Condition = $Condition; Progress = $Progress; Control = $Control; AtOnce = $AtOnce; Init = (New-WorkerInit) }
+    }
+}
+
+function New-OneMailboxRequest {
+    # Look for messages in one mailbox, by any name that Exchange knows of it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Identity, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control)
+
+    @{
+        Name        = "Search $Identity"
+        Slot        = 'OneMailbox'
+        ScriptBlock = {
+            param($Connection, $Identity, $Condition, $Progress, $Control)
+            Search-OneMailbox -Connection $Connection -Identity $Identity -Condition $Condition -Progress $Progress -Control $Control
+        }
+        Parameters  = @{ Connection = $Connection; Identity = $Identity; Condition = $Condition; Progress = $Progress; Control = $Control }
+    }
+}
+
+function New-TrackingRequest {
+    # To whom the message was delivered, from every server of the control (New-TrackingControl)
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)]$Ask)
+
+    @{
+        Name        = "Message tracking on $($Control.Queue.Count) server(s)"
+        Slot        = 'Tracking'
+        # The threads have the sessions, this one only waits for them
+        NoExchange  = $true
+        ScriptBlock = {
+            param($Control, $Ask, $Init)
+            Read-TrackingServer -Control $Control -Ask $Ask -Init $Init -Link $ExchangeReSearchLink
+        }
+        Parameters  = @{ Control = $Control; Ask = $Ask; Init = (New-WorkerInit -Exchange) }
+    }
+}
+
+function New-SearchExportRequest {
+    # Write the result of a search into a file: one row per message
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][string]$Show, [Parameter(Mandatory)][string]$Path)
+
+    @{
+        Name          = 'Export the list'
+        Slot          = 'SearchExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($Progress, $Condition, $Show, $Path)
+            $rows = @(ConvertTo-SearchExport -Progress $Progress -Condition $Condition -Show $Show)
+            if ($rows.Count -gt 0) { Export-CsvFile -Data $rows -Path $Path }
+            $rows.Count
+        }
+        Parameters    = @{ Progress = $Progress; Condition = $Condition; Show = $Show; Path = $Path }
     }
 }

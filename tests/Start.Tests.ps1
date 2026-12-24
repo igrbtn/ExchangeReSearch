@@ -23,7 +23,7 @@ BeforeAll {
             $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($file))
             if ($rel -ne $Omit) { [System.IO.File]::WriteAllText($file, '') }
         }
-        $tabs = 'function Initialize-PlannedTab { param($XamlRoot, $Title) "TAB $Title;" }', 'function Initialize-AuditTab { param($XamlRoot) "TAB Audit;" }', 'function Initialize-SettingsTab { param($XamlRoot) "TAB Settings;" }'
+        $tabs = 'function Initialize-IncidentTab { param($XamlRoot) "TAB Incident;" }', 'function Initialize-MailboxTab { param($XamlRoot) "TAB Mailbox;" }', 'function Initialize-PlannedTab { param($XamlRoot, $Title) "TAB $Title;" }', 'function Initialize-AuditTab { param($XamlRoot) "TAB Audit;" }', 'function Initialize-SettingsTab { param($XamlRoot) "TAB Settings;" }'
         $stand = @('function Get-AppSettings { @{ LastServer = "saved" } }', 'function Initialize-Shell { param($Settings) $script:App = @{}; "SETTINGS $($Settings.LastServer)" }',
             'function New-ShellWindow { param($XamlRoot) "XAML $(Test-Path (Split-Path (Split-Path $XamlRoot)))" }',
             'function Show-ShellWindow { $script:App.Opened = $true; "SHOWN $env:EXCHANGE_SERVER" }') + $tabs + $Shell

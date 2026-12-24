@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Settings', 'Ews', 'MailboxSearch') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Connection = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx' -BusyRetries 1
@@ -24,6 +24,9 @@ Describe 'Conditions of a search' {
         @{ Given = 'mailto:a@x.test'; Say = "Leave out 'mailto:'*" }
         @{ Given = 'a@x.test,'; Say = "Leave out the ',' at the end*" }, @{ Given = '<a@x.test>;'; Say = "Leave out the ';' at the end*" }
         @{ Given = '"a@x.test"'; Say = '*quotes*' }, @{ Given = '"<a@x.test>"'; Say = '*quotes*' }, @{ Given = "'a@x.test'"; Say = '*quotes*' }, @{ Given = '"a@x.test'; Say = '*quotes*' }
+        @{ Given = 'In-Reply-To: <a@x.test>'; Say = "Leave out 'In-Reply-To:'*" }, @{ Given = 'X-Message-ID: a@x.test'; Say = "Leave out 'X-Message-ID:'*" }, @{ Given = 'Message ID: a@x.test'; Say = "Leave out 'Message ID:'*" }, @{ Given = 'References: a@x.test'; Say = "Leave out 'References:'*" }
+        @{ Given = '(a@x.test)'; Say = '*' }, @{ Given = '[a@x.test]'; Say = '*' }, @{ Given = '{a@x.test}'; Say = '*' }, @{ Given = 'a@x.test (copy)'; Say = '*(copy)*' }, @{ Given = '<a@x.test> (copy)'; Say = '*' }
+        @{ Given = 'a@x.test|b@x.test'; Say = '*more than one MessageId*' }, @{ Given = '&lt;a@x.test&gt;'; Say = '*' }, @{ Given = '`a@x.test`'; Say = '*' }
         @{ Given = 'a@x.test b@x.test'; Say = '*more than one MessageId*' }, @{ Given = '<a@x.test> <b@x.test>'; Say = '*more than one MessageId*' }, @{ Given = 'a@x.test, b@x.test'; Say = '*more than one MessageId*' }
     ) { { New-SearchCondition -MessageId $Given } | Should -Throw $Say }
 
@@ -349,6 +352,27 @@ Describe 'A mailbox that was not read to its end is never clean' {
     }
 }
 
+Describe 'How exact a header is' {
+    It '<Header>: <Want>' -TestCases @(
+        @{ Header = '<a@x.test>'; Want = $true }, @{ Header = 'a@x.test'; Want = $true }, @{ Header = '<A@X.test>'; Want = $true }
+        @{ Header = '<a@x.test> <b@x.test>'; Want = $false }, @{ Header = '<b@x.test> <a@x.test>'; Want = $false }, @{ Header = '<a@x.test><a@x.test>'; Want = $false }
+    ) { Test-MessageId -Text $Header -Id 'a@x.test' | Should -Be $Want }
+
+    It 'a header of 255 characters or more is cut, one less is whole' {
+        "$(Test-MessageIdCut -Text ('x' * 254)) $(Test-MessageIdCut -Text ('x' * 255)) $(Test-MessageIdCut -Text ('x' * 300))" | Should -Be 'False True True'
+    }
+
+    It 'a message with a cut header carries the flag, with its size; a whole one does not' {
+        & $script:NewBox
+        Mock Send-EwsBytes { & $script:AnswerBox $Bytes }
+        $id = 'l' * 300 + '@x.test'
+        $script:Box.Items = @(& $script:NewItem 'cut' 'F1' ('<' + $id.Substring(0, 254)))
+        $script:Box.Items += & $script:NewItem 'whole' 'F1' '<a@x.test>'
+        $r = & $script:Look @{ Subject = 'S' }
+        @($r.Found | Sort-Object ItemId | ForEach-Object { "$($_.ItemId) $($_.Cut) $($_.Size)" }) -join ',' | Should -Be 'cut True 2049,whole False 2049'
+    }
+}
+
 Describe 'Many mailboxes' {
     BeforeAll {
         $script:List = @(foreach ($i in 1..6) { [PSCustomObject]@{ Address = "m$i@x.test"; HasArchive = $false } })
@@ -403,5 +427,91 @@ Describe 'Many mailboxes' {
         $script:Guid = [guid]::Empty; (Get-MailboxFact -Identity 'a').HasArchive | Should -BeFalse
         $script:Guid = [guid]::NewGuid(); (Get-MailboxFact -Identity 'a').HasArchive | Should -BeTrue
         $script:Guid = $null; (Get-MailboxFact -Identity 'a').HasArchive | Should -BeTrue
+    }
+
+    It 'the counts stand for the results at every moment, also after a second round' {
+        Mock Search-EwsMailbox { $r = New-MailboxResult -Address $Address; $r.State = 'Checked'; if ($Address -eq 'm2@x.test') { $r.Found = @([PSCustomObject]@{ ItemId = 'i'; ItemClass = 'IPM.Note'; Exact = $true; InRecoverable = $true; Cut = $true }) }; if ($Address -eq 'm3@x.test') { $r.State = 'NotChecked'; $r.Kind = 'Refused' }; $r }
+        $p = New-SearchProgress -Mailbox $script:List
+        $c = New-SearchControl -Mailbox $script:List -Progress $p
+        Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        "$($c.Checked) $($c.Messages) $($c.With) $($c.Recoverable) $($c.Cut) $($c.Hits.Keys -join ',') $($c.Failed.Keys -join ',')" | Should -Be '5 1 1 1 1 m2@x.test m3@x.test'
+    }
+
+    It 'the ones that tracking has named are read first, none twice and none left out' {
+        $script:Read = @()
+        Mock Search-EwsMailbox { $script:Read += $Address; $r = New-MailboxResult -Address $Address; $r.State = 'Checked'; $r }
+        $p = New-SearchProgress -Mailbox $script:List
+        $c = New-SearchControl -Mailbox $script:List -Progress $p
+        Set-SearchFirst -Control $c -Address 'm5@x.test', 'stranger@x.test', $null, 'M4@x.test', 'm5@x.test'
+        Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        $script:Read -join ',' | Should -Be 'm5@x.test,m4@x.test,m1@x.test,m2@x.test,m3@x.test,m6@x.test'
+    }
+
+    It 'after Stop a result that comes late changes nothing' {
+        $p = New-SearchProgress -Mailbox $script:List
+        $c = New-SearchControl -Mailbox $script:List -Progress $p
+        Stop-SearchControl -Control $c
+        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = 'Checked'
+        Save-MailboxResult -Control $c -Progress $p -Key 'm1@x.test' -Result $r
+        "$($c.Checked) $($p['m1@x.test'].State) $(Get-NextMailbox -Control $c)" | Should -Be '0 NotChecked '
+    }
+
+    It 'going on reads only what is not checked, and keeps what was found' {
+        Mock Search-EwsMailbox { $r = New-MailboxResult -Address $Address; $r.State = if ($Address -eq 'm2@x.test') { 'NotChecked' } else { 'Checked' }; if ($r.State -ne 'Checked') { $r.Kind = 'Refused'; $r.Found = @([PSCustomObject]@{ ItemId = 'old'; ItemClass = 'IPM.Note'; Exact = $true }) }; $r }
+        $p = & $script:Run
+        $script:Read = @()
+        Mock Search-EwsMailbox { $script:Read += $Address; New-MailboxResult -Address $Address -Kind Refused -Reason 'still' }
+        $rest = @(Reset-UncheckedMailbox -Mailbox $script:List -Progress $p)
+        $c = New-SearchControl -Mailbox $rest -Progress $p
+        "$($c.Checked) $($c.Messages)" | Should -Be '5 1'
+        Search-EwsMailboxList -Connection $script:Connection -Mailbox $script:List -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        "$($script:Read -join ',') $($c.Checked) $($c.Messages) $($p['m2@x.test'].Found[0].ItemId) $($p['m2@x.test'].Reason)" | Should -Be 'm2@x.test 5 1 old still'
+    }
+
+    It 'an invitation that was found: the calendars of the others are read for its entry, and none is checked before that' {
+        $script:Read = @()
+        Mock Search-EwsMailbox {
+            $script:Read += "$Address$(if ($Condition.MeetingKey) { '+key' })"
+            $r = New-MailboxResult -Address $Address; $r.State = 'Checked'
+            if ($Condition.MeetingKey) { if ($Address -eq 'm6@x.test') { $r.State = 'NotChecked'; $r.Kind = 'Refused'; $r.Reason = 'x' } }
+            elseif ($Address -eq 'm1@x.test') { $r.Found = @([PSCustomObject]@{ ItemId = 'inv'; ItemClass = 'IPM.Schedule.Meeting.Request'; MeetingKey = 'SK=='; Exact = $true }) }
+            $r
+        }
+        $p = & $script:Run
+        $script:Read.Count | Should -Be 11
+        @($script:Read | Where-Object { $_ -like '*+key' }).Count | Should -Be 5
+        "$($p['m6@x.test'].State) $((Get-SearchSummary -Progress $p).Checked)" | Should -Be 'NotChecked 5'
+    }
+
+    It 'too few mailboxes for three in a row: all silent is a lost connection too' {
+        Mock Search-EwsMailbox { New-MailboxResult -Address $Address -Kind NoAnswer -Reason 'x' }
+        $few = @($script:List | Select-Object -First 2)
+        $p = New-SearchProgress -Mailbox $few
+        $c = New-SearchControl -Mailbox $few -Progress $p
+        Search-EwsMailboxList -Connection $script:Connection -Mailbox $few -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        $c.Lost | Should -Be 'the server did not answer'
+    }
+
+    It 'one mailbox: unknown to Exchange, and a connection that is gone' {
+        $p = New-SearchProgress -Mailbox @([PSCustomObject]@{ Address = 'who'; HasArchive = $true })
+        $c = New-SearchControl -Mailbox @([PSCustomObject]@{ Address = 'who'; HasArchive = $true }) -Progress $p
+        Mock Get-MailboxFact { throw 'who was not found' }
+        Search-OneMailbox -Connection $script:Connection -Identity 'who' -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        "$($p['who'].State) $($p['who'].Kind) $($p['who'].Reason) '$($c.Lost)'" | Should -Be "NotChecked NoMailbox who was not found ''"
+        Mock Get-MailboxFact { throw 'no connection to the server x' }
+        Search-OneMailbox -Connection $script:Connection -Identity 'who' -Condition (New-SearchCondition -Subject 's') -Progress $p -Control $c
+        $c.Lost | Should -Be 'the connection to the Exchange server was lost'
+    }
+
+    It 'one mailbox: exact messages and the others in two lists, none longer than the table takes' {
+        $box = @([PSCustomObject]@{ Address = 'a'; HasArchive = $true })
+        $p = New-SearchProgress -Mailbox $box
+        $c = New-SearchControl -Mailbox $box -Progress $p
+        Mock Get-MailboxFact { [PSCustomObject]@{ Address = 'a@x.test'; HasArchive = $false } }
+        & $script:NewBox
+        Mock Send-EwsBytes { & $script:AnswerBox $Bytes }
+        $script:Box.Items = @(foreach ($i in 1..3) { & $script:NewItem "e$i" 'F1' }) + @(& $script:NewItem 'n1' 'R1' '<aa@x.test>')
+        Search-OneMailbox -Connection $script:Connection -Identity 'a' -Condition (New-SearchCondition -MessageId 'a@x.test') -Progress $p -Control $c -Most 2
+        "$($c.MessageRows.Count) $($c.Messages) $($c.OtherRows[0].Match) $($c.OtherRows[0].Place) $($p['a'].State)" | Should -Be '2 3 another MessageId Recoverable Items Checked'
     }
 }

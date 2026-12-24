@@ -1,15 +1,15 @@
 # The tabs: the pages of later versions, Audit, Settings; and that nothing touches mail
 
 BeforeDiscovery {
-    $script:Planned = @('Incident', 'Mailbox', 'Export', 'Cleanup', 'eDiscovery' | ForEach-Object { @{ Title = $_ } })
+    $script:Planned = @('Export', 'Cleanup', 'eDiscovery' | ForEach-Object { @{ Title = $_ } })
 }
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
     $script:Program = @(Get-Item (Join-Path $script:RepoRoot 'ExchangeReSearch.ps1')) + @(foreach ($d in 'lib', 'gui') { Get-ChildItem (Join-Path $script:RepoRoot $d) -Recurse -File -Filter '*.ps1' })
     $script:Later = '\b(not available|not used yet|not written|not checked) ?(in this version)?'
@@ -44,7 +44,7 @@ Describe 'What this version must not do' {
     }
 
     It 'no command of the program searches, copies, deletes or changes mail, or creates an object' {
-        $allowed = 'Get-ExchangeServer', 'Get-Mailbox'
+        $allowed = 'Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog'
         $exchange = '^(Get|Set|New|Remove|Search|Start|Stop|Add|Enable|Disable|Restore|Suspend|Resume)-(Mailbox|MailboxSearch|MailboxFolder\w*|Mailbox\w*|Message\w*|Compliance\w*|RecoverableItems|Role\w*|Management\w*|Recipient|User|InboxRule|MoveRequest|Exchange\w*)$'
         $own = foreach ($f in $script:Program) { [regex]::Matches([System.IO.File]::ReadAllText($f.FullName), '(?m)^function (?:script:)?([\w-]+)') | ForEach-Object { $_.Groups[1].Value } }
         $called = foreach ($f in $script:Program) {
@@ -427,7 +427,7 @@ Describe 'Settings tab' {
             if ($named) { $c.GetAttribute('IsEnabled') | Should -Be '' -Because $named }
             else { "$($c.GetAttribute('IsEnabled')) $($c.GetAttribute('ToolTip'))" | Should -Be 'False Not available in this version' -Because $c.OuterXml }
         }
-        foreach ($name in 'TxtQuarantine', 'TxtAtOnce', 'TxtPlanValid', 'TxtSharedLog') {
+        foreach ($name in 'TxtQuarantine', 'TxtPlanValid', 'TxtSharedLog') {
             $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$name']")
             $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -Match 'Saved, but not used yet' -Because $name
         }

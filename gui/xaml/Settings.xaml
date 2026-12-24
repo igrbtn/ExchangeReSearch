@@ -48,7 +48,7 @@
                   <TextBlock Text="Mailboxes checked at once:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <TextBox x:Name="TxtAtOnce" Width="70" HorizontalAlignment="Left" Style="{DynamicResource TextField}" AutomationProperties.Name="Mailboxes checked at once"/>
                 </DockPanel>
-                <TextBlock Text="1 to 8. Saved, but not used yet: this version does not search." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="1 to 8. The next search on the page Incident uses it." Style="{DynamicResource LaterText}"/>
               </StackPanel>
             </DockPanel>
           </Border>

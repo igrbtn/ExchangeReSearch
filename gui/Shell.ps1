@@ -8,7 +8,7 @@
     fell silent while the mouse rested over a table, so none is used here.
 .NOTES
     Copied from ExchangeRetry 0.11.2
-    Changed: no scope, no auto-refresh, no log paths and accepted domains, no connection
+    Changed: a tab can follow its job (Tick); no scope, no auto-refresh, no log paths and accepted domains, no connection
     of its own inside the Exchange Management Shell; the badge counts the problems of all
     tabs; a tab is told when it is opened; an action that cannot be logged is refused.
 #>
@@ -37,6 +37,8 @@ function Initialize-Shell {
         # Set-GridTable is at work; last sorting by the name of the table
         FillingGrid     = $false
         GridSort        = @{}
+        # Last error of a tab that follows its job
+        TickError       = ''
     }
 }
 
@@ -55,6 +57,8 @@ function Add-ShellTab {
         Find      Ctrl+F: focus the filter
         Reset     Escape: empty the filter
         Shown     the tab was opened
+        Tick      several times a second: show how far a job is. Has to be quick
+        Closing   the window closes: end what runs, before its jobs are cut off
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)]$Root, [hashtable]$Actions = @{})
@@ -302,6 +306,8 @@ function Invoke-ShellTick {
     param()
     if ($script:App.Closing) { return }
     Invoke-AsyncPoll
+    try { Invoke-ShellTab -Action Tick; $script:App.TickError = '' }
+    catch { if ("$_" -ne $script:App.TickError) { $script:App.TickError = "$_"; Write-AsyncLog ERROR "progress: $_" } }
 }
 
 # Runs in a runspace of its own. The next tick is posted only when the last one has
@@ -525,6 +531,7 @@ function Close-Shell {
     $script:App.Closing = $true
     try { Stop-ShellPoller } catch {}
     try { Save-ShellSettings } catch {}
+    try { Invoke-ShellTab -Action Closing } catch {}
     Stop-AppJobs
 }
 

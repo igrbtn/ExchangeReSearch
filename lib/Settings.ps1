@@ -240,13 +240,14 @@ function Write-OperatorLog {
         One entry of the operator log. Throws when it is not on the disk: whoever asked for
         it must not go on.
     .PARAMETER Result
-        STARTED before the action, then OK or FAILED.
+        STARTED before the action, then OK or FAILED. A search can also be INCOMPLETE (some
+        mailboxes could not be checked) or STOPPED.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Action,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Target,
-        [Parameter(Mandatory)][ValidateSet('STARTED', 'OK', 'FAILED')][string]$Result,
+        [Parameter(Mandatory)][ValidateSet('STARTED', 'OK', 'INCOMPLETE', 'STOPPED', 'FAILED')][string]$Result,
         [string]$Details = ''
     )
 

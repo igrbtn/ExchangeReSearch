@@ -41,14 +41,14 @@ Describe 'XAML files' {
 
     It 'have every element the code uses, and the code uses every named one' {
         # The shell with MainWindow.xaml, each tab with the file of its name
-        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' })
-        $pairs.Count | Should -Be ($script:XamlFiles.Count - 6) -Because 'Theme.xaml and the five planned pages have no code'
+        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' }, @{ Area = 'Incident'; Xaml = 'Incident.xaml'; Code = 'Incident.ps1', 'Search.ps1' }, @{ Area = 'Mailbox'; Xaml = 'Mailbox.xaml'; Code = 'Mailbox.ps1', 'Search.ps1' })
+        $pairs.Count | Should -Be ($script:XamlFiles.Count - 4) -Because 'Theme.xaml and the three planned pages have no code'
         foreach ($p in $pairs) {
             $xml = & $script:ReadXml ($script:XamlFiles | Where-Object Name -EQ $p.Xaml)
             $names = @($xml.SelectNodes('//@*[local-name()="Name" and namespace-uri()="http://schemas.microsoft.com/winfx/2006/xaml"]') | ForEach-Object Value)
             $used = foreach ($f in $script:CodeFiles) {
                 (& $script:ReadAst $f).FindAll({ param($n) $n -is [System.Management.Automation.Language.MemberExpressionAst] }, $true) |
-                    Where-Object { "$($_.Expression)" -eq "`$script:App.Ui.$($p.Area)" -or ("$($_.Expression)" -eq '$ui' -and $f.Name -eq $p.Code) } | ForEach-Object { "$($_.Member)" }
+                    Where-Object { "$($_.Expression)" -eq "`$script:App.Ui.$($p.Area)" -or ("$($_.Expression)" -eq '$ui' -and $f.Name -in $p.Code) } | ForEach-Object { "$($_.Member)" }
             }
             $used = @($used | Select-Object -Unique)
             $used.Count | Should -BeGreaterThan 2 -Because $p.Area
@@ -139,7 +139,7 @@ Describe 'Code of the window' {
     It 'the window, the start script and the documents show the same version' {
         foreach ($rel in 'gui/xaml/MainWindow.xaml', 'ExchangeReSearch.ps1', 'README.md', 'CLAUDE.md') {
             $found = @([regex]::Matches([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot $rel)), '(?<![\d.])2\.\d+\.\d+(-\w+)?') | ForEach-Object Value | Select-Object -Unique)
-            $found | Should -Be '2.0.0-alpha2' -Because $rel
+            $found | Should -Be '2.0.0-alpha3' -Because $rel
         }
     }
 }

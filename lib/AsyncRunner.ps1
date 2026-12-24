@@ -8,7 +8,8 @@
 .NOTES
     Copied from ExchangeRetry 0.11.2
     Changed: jobs never load an Exchange snap-in, only the module of the remote session;
-    other lib files are loaded into the runspace of a job; a job can be stopped.
+    other lib files are loaded into the runspace of a job; a job can be stopped, and a job
+    without Exchange commands of its own does not load the module.
 #>
 
 # --- Job Tracker -------------------------------------------------------------
@@ -84,7 +85,7 @@ function Get-AsyncExchangeModule {
 $script:AsyncInitScriptText = @'
 param([string]$ExchangeReSearchLibRoot, [string]$ExchangeReSearchWorkDir, [string]$ExchangeReSearchRemoteModule, [hashtable]$ExchangeReSearchLink)
 Set-Location -LiteralPath $ExchangeReSearchWorkDir
-foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Rights.ps1') {
+foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1') {
     . (Join-Path $ExchangeReSearchLibRoot $ExchangeReSearchLib)
 }
 if ($ExchangeReSearchRemoteModule) {
@@ -189,7 +190,9 @@ function Start-AsyncJob {
         [scriptblock]$OnStale,
         # A read that is repeated all the time (Follow): the job log has only its
         # failures, and it does not hold up the auto-refresh
-        [switch]$Quiet
+        [switch]$Quiet,
+        # Calls no Exchange command: loading the module holds up the window
+        [switch]$NoExchange
     )
 
     $script:AsyncJobId++
@@ -203,7 +206,7 @@ function Start-AsyncJob {
 
     $link = [hashtable]::Synchronized(@{})
     $init = New-AsyncInitScript -Link $link -ScriptRoot $PSScriptRoot -WorkingDirectory $PWD.Path `
-        -RemoteModule $script:ExchangeRemoteModule
+        -RemoteModule $(if ($NoExchange) { '' } else { $script:ExchangeRemoteModule })
 
     $ps = [powershell]::Create()
     $ps.Runspace = $runspace
