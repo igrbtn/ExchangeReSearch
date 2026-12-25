@@ -7,7 +7,7 @@ BeforeDiscovery {
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
@@ -37,14 +37,14 @@ AfterAll {
 
 Describe 'What this version must not do' {
     It 'takes these commands from Exchange and no others: each new one is a decision' {
-        $script:ExchangeCommands | Should -Be @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog')
+        $script:ExchangeCommands | Should -Be @('Get-ExchangeServer', 'Get-Mailbox', 'Get-MailboxStatistics', 'Get-MessageTrackingLog')
         $text = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Remote.ps1'))
         @([regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')).Count | Should -Be 2
         foreach ($m in [regex]::Matches($text, '(?m)^[^#\r\n]*(?:Import|Export)-PSSession -Session[^\r\n]*')) { $m.Value | Should -Match '-CommandName \$CommandName ' }
     }
 
     It 'no command of the program searches, copies, deletes or changes mail, or creates an object' {
-        $allowed = 'Get-ExchangeServer', 'Get-Mailbox', 'Get-MessageTrackingLog'
+        $allowed = 'Get-ExchangeServer', 'Get-Mailbox', 'Get-MailboxStatistics', 'Get-MessageTrackingLog'
         $exchange = '^(Get|Set|New|Remove|Search|Start|Stop|Add|Enable|Disable|Restore|Suspend|Resume)-(Mailbox|MailboxSearch|MailboxFolder\w*|Mailbox\w*|Message\w*|Compliance\w*|RecoverableItems|Role\w*|Management\w*|Recipient|User|InboxRule|MoveRequest|Exchange\w*)$'
         $own = foreach ($f in $script:Program) { [regex]::Matches([System.IO.File]::ReadAllText($f.FullName), '(?m)^function (?:script:)?([\w-]+)') | ForEach-Object { $_.Groups[1].Value } }
         $called = foreach ($f in $script:Program) {
@@ -60,14 +60,16 @@ Describe 'What this version must not do' {
             $code = $code -replace '(?s)<#.*?#>'
             if ($f.Name -ne 'Ews.ps1') { $code | Should -Not -Match 'WebRequest|HttpClient|WebClient|TcpClient|Send-EwsBytes' -Because $f.Name }
             $code | Should -Not -Match 'ExchangeService|WebServices|Invoke-RestMethod|Invoke-WebRequest' -Because $f.Name
-            $code | Should -Not -Match '(Delete|Move|Copy|Create|Update|Send|Upload|Export|Archive|Mark)(Item|Items|Folder|AllItemsAsRead|AsJunk)\b|EmptyFolder' -Because $f.Name
+            $code | Should -Not -Match '(?-i:(?<![\w-])(Delete|Move|Copy|Create|Update|Send|Archive|Mark)(Item|Items|AllItemsAsRead|AsJunk)|(?<![\w-])(Delete|Move|Copy|Update|Empty)Folder)\b' -Because $f.Name
             $code | Should -Not -Match 'ServicePointManager\]::(ServerCertificateValidationCallback|CertificatePolicy)|SkipCertificateCheck' -Because $f.Name
             $code | Should -Not -Match 'PSSnapin|Exchange\.Management\.PowerShell|RemoteExchange\.ps1|ExInstall' -Because $f.Name
         }
+        # What writes is in two files and nowhere else
+        @($script:Program | Where-Object { [System.IO.File]::ReadAllText($_.FullName) -cmatch "'(CreateFolder|UploadItems)'" } | ForEach-Object Name | Sort-Object) -join ',' | Should -Be 'Ews.ps1,Quarantine.ps1'
         # Inside the client bytes leave by one function, and that is called behind the check
         $client = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Ews.ps1'))
         [regex]::Matches($client, '= Send-EwsBytes ').Count | Should -Be 1
-        $client.IndexOf('Assert-EwsReadOnly -Document $Request.Document') | Should -BeLessThan $client.IndexOf('= Send-EwsBytes ')
+        $client.IndexOf('Assert-EwsRequest -Document $Request.Document') | Should -BeLessThan $client.IndexOf('= Send-EwsBytes ')
     }
 
     It 'a job loads no snap-in, on a computer that has it either' {
@@ -94,7 +96,7 @@ Describe 'What this version must not do' {
         Mock New-PSSession { [PSCustomObject]@{ Name = 's' } }
         Mock Remove-PSSession {} -RemoveParameterType Session
         Mock Import-PSSession { throw (New-Object System.Management.Automation.ErrorRecord (New-Object System.ArgumentException 'Running the Get-Command command in a remote session returned no results.'), 'ErrorNoResultsFromRemoteEnd', 'InvalidResult', $null) } -RemoveParameterType Session
-        { Connect-ExchangeRemote -Server 'ex1' } | Should -Throw "*the logon has worked, but this account has no right to any command this program uses (Get-ExchangeServer, Get-Mailbox, Get-MessageTrackingLog)*New-OperatorRoleGroup.ps1*"
+        { Connect-ExchangeRemote -Server 'ex1' } | Should -Throw "*the logon has worked, but this account has no right to any command this program uses (Get-ExchangeServer, Get-Mailbox, Get-MailboxStatistics, Get-MessageTrackingLog)*New-OperatorRoleGroup.ps1*"
         Mock Import-PSSession { throw 'something else' } -RemoveParameterType Session
         { Connect-ExchangeRemote -Server 'ex1' } | Should -Throw '*something else'
     }
@@ -427,9 +429,9 @@ Describe 'Settings tab' {
             if ($named) { $c.GetAttribute('IsEnabled') | Should -Be '' -Because $named }
             else { "$($c.GetAttribute('IsEnabled')) $($c.GetAttribute('ToolTip'))" | Should -Be 'False Not available in this version' -Because $c.OuterXml }
         }
-        foreach ($name in 'TxtQuarantine', 'TxtSharedLog') {
-            $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$name']")
-            $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -Match 'Saved, but not used yet' -Because $name
+        foreach ($x in @('TxtQuarantine', 'Copies of the messages of a plan are put into this mailbox*'), @('TxtSharedLog', 'Saved, but not used yet*')) {
+            $field = $xml.SelectSingleNode("//*[@*[local-name()='Name']='$($x[0])']")
+            $field.SelectSingleNode("parent::*/following-sibling::*[1]").GetAttribute('Text') | Should -BeLike $x[1] -Because $x[0]
         }
     }
 }
@@ -531,7 +533,7 @@ Describe 'Check rights in Settings' {
     BeforeEach {
         & $script:OpenTab 'Settings'
         $script:Rights = { "$($script:Tab.LblRights.Tag)|$($script:Tab.LblRights.Text)|$($script:Tab.BtnRights.Content)" -replace '\d\d:\d\d:\d\d', 'T' }
-        $script:RightLines = { @(foreach ($i in 1..4) { $l = $script:Tab["LblRight$i"]; if ("$($l.Visibility)" -eq 'Visible') { "$($l.Tag)|$($l.Text)" } }) -join '; ' }
+        $script:RightLines = { @(foreach ($i in 1..5) { $l = $script:Tab["LblRight$i"]; if ("$($l.Visibility)" -eq 'Visible') { "$($l.Tag)|$($l.Text)" } }) -join '; ' }
     }
 
     It 'asks with the address that works and shows a line for each right' {

@@ -1,10 +1,12 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    The EWS client: one way to send a request, and it can only read.
+    The EWS client: one way to send a request. It reads mailboxes, and it adds copies to the
+    quarantine mailbox and to no other.
 .DESCRIPTION
     Every request goes through Invoke-EwsRequest, which refuses each operation that is not
-    in $script:EwsOperations. Requests are built and answers are read with the XML classes;
+    in $script:EwsOperations or $script:EwsWrites. Those of the second list go to the quarantine
+    mailbox only: Assert-EwsWrite looks into the settings itself and believes no caller. Requests are built and answers are read with the XML classes;
     a document type or an external entity in an answer is an error.
     A certificate that Windows does not trust is refused. The operator can trust one exact
     certificate for one server; the check belongs to the single request, nothing is switched
@@ -14,10 +16,16 @@
     Waiting is done in short steps: a job that is stopped ends within a moment.
 #>
 
-# What the client may ask a server for. All of it only reads; a test holds this list
-$script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem', 'GetItem')
-# All that GetItem may ask for: the header Message-ID. FindItem cuts it after 255 characters
+# What the client may ask any mailbox for. All of it only reads; a test holds this list
+$script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
+# What adds something. The quarantine mailbox only, and never sent twice by itself
+$script:EwsWrites = @('CreateFolder', 'UploadItems')
+# The header Message-ID. FindItem cuts it after 255 characters
 $script:EwsHeaderField = 'message:InternetMessageId'
+# All that GetItem may ask for beside the content (MIME)
+$script:EwsItemFields = @($script:EwsHeaderField, 'item:ItemClass', 'item:ParentFolderId')
+# Folders of the quarantine mailbox, by its address and their id, as the server has given them
+$script:EwsOwnFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
 $script:EwsNamespaces = @{
     s = 'http://schemas.xmlsoap.org/soap/envelope/'
@@ -31,7 +39,7 @@ function New-EwsFailure {
     <#
     .SYNOPSIS
         An error to throw. Kind: Refused, NoMailbox, Busy, TimedOut, NoAnswer, Cut,
-        Certificate, NotEws, Partial or Failed.
+        Certificate, NotEws, Partial, NotAllowed (by this program) or Failed.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Text, [string]$Code, [int]$WaitMs = -1)
@@ -175,14 +183,21 @@ function Wait-EwsPause {
     while (($left = ($until - [datetime]::UtcNow).TotalMilliseconds) -gt 0) { Start-Sleep -Milliseconds ([int][math]::Min(200, [math]::Ceiling($left))) }
 }
 
+function New-EwsGroupName {
+    # Never the same twice: requests of several threads run at the same time, and the first to end closes its group
+    "ExchangeReSearch $([guid]::NewGuid())"
+}
+
 function Send-EwsBytes {
     <#
     .SYNOPSIS
         One POST with the logon of the operator. Returns Status, Type, Body and Certificate
         of whatever the server answered; throws when there is no whole answer.
+    .NOTES
+        Bytes is not Mandatory: PowerShell 5.1 would look at each of them, seconds for 20 MB.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][byte[]]$Bytes, [string]$Mailbox)
+    param([Parameter(Mandatory)][hashtable]$Connection, [byte[]]$Bytes, [string]$Mailbox)
 
     Initialize-EwsType
     $name = $Connection.Uri.Authority
@@ -195,6 +210,7 @@ function Send-EwsBytes {
     $check = New-Object ExchangeReSearchCertificateCheck $Connection.Pin
     $request = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Connection.Uri)
     $response = $null
+    $group = ''
     $whole = $false
     try {
         $request.Method = 'POST'
@@ -206,15 +222,20 @@ function Send-EwsBytes {
         $request.AllowAutoRedirect = $false
         $request.Proxy = $null
         $request.ServerCertificateValidationCallback = $check.Callback
-        # An open connection is not checked again: one that a pin has let in serves only that pin
-        $request.ConnectionGroupName = "ExchangeReSearch $($Connection.Pin)"
+        # A connection of its own, closed in the end. The logon is bound to it anyway, so .NET opens a new
+        # one each time and leaves the old ones open. And a request that writes is not sent again by
+        # .NET, as it does when the server has closed a connection that was kept
+        $group = New-EwsGroupName
+        $request.ConnectionGroupName = $group
         $request.ServicePoint.ConnectionLimit = 16
         $request.ServicePoint.Expect100Continue = $false
         # Exchange finds the server of the mailbox by it
         if ($Mailbox) { $request.Headers.Add('X-AnchorMailbox', $Mailbox) }
         $request.ContentLength = $Bytes.Length
         $out = Wait-EwsTask -Task $request.GetRequestStreamAsync() -Until $until -Late $late
-        try { Wait-EwsTask -Task $out.WriteAsync($Bytes, 0, $Bytes.Length) -Until $until -Late $late } finally { $out.Dispose() }
+        # On .NET Framework this task has a result, an empty one. Let out it would make a list of the
+        # answer, and PowerShell would take the body of a list apart, byte by byte: 2 GB for 30 MB
+        try { $null = Wait-EwsTask -Task $out.WriteAsync($Bytes, 0, $Bytes.Length) -Until $until -Late $late } finally { $out.Dispose() }
         try { $response = Wait-EwsTask -Task $request.GetResponseAsync() -Until $until -Late $late }
         catch [System.Net.WebException] {
             # A status of 400 and more: SOAP faults come this way
@@ -223,8 +244,8 @@ function Send-EwsBytes {
         }
         $body = New-Object System.IO.MemoryStream
         $stream = $response.GetResponseStream()
-        $buffer = New-Object byte[] 65536
-        while (($n = Wait-EwsTask -Task $stream.ReadAsync($buffer, 0, $buffer.Length) -Until $until -Late $late) -gt 0) { $body.Write($buffer, 0, $n) }
+        # In one go: a loop here goes round for every few KB
+        $null = Wait-EwsTask -Task $stream.CopyToAsync($body) -Until $until -Late $late
         $whole = $true
         [PSCustomObject]@{ Status = [int]$response.StatusCode; Type = "$($response.ContentType)"; Body = $body.ToArray(); Certificate = $check }
     }
@@ -249,6 +270,7 @@ function Send-EwsBytes {
         # Closing alone would read the rest of the answer first
         if (-not $whole) { $request.Abort() }
         if ($response) { $response.Dispose() }
+        if ($group) { $null = $request.ServicePoint.CloseConnectionGroup($group) }
     }
 }
 
@@ -312,31 +334,86 @@ function Get-EwsText {
     if ($found.Count -gt 0) { $found[0].InnerText } else { '' }
 }
 
-function Assert-EwsReadOnly {
-    # The last look at a request before it is sent: one operation, and one that only reads
+function Assert-EwsRequest {
+    # The last look at a request before it is sent: one operation, and one that is allowed
     [CmdletBinding()]
-    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document)
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [string]$Mailbox)
     $found = @(Get-EwsNode $Document '/s:Envelope/s:Body/*')
     $names = @($found | ForEach-Object { $_.LocalName })
-    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or $script:EwsOperations -cnotcontains $names[0]) {
-        throw (New-EwsFailure -Kind Failed -Text "This program only reads, the request was not sent: $($names -join ', ')")
+    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or ($script:EwsOperations + $script:EwsWrites) -cnotcontains $names[0]) {
+        throw (New-EwsFailure -Kind Failed -Text "This program does not do that, the request was not sent: $($names -join ', ')")
     }
+    if ($script:EwsWrites -ccontains $names[0]) { Assert-EwsWrite -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($names[0] -cne 'GetItem') { return }
+    $content = $false
     foreach ($n in Get-EwsNode $found[0] './/*') {
         $ok = switch -CaseSensitive ($n.LocalName) {
             { $_ -cin 'ItemShape', 'AdditionalProperties', 'ItemIds', 'ItemId' } { $true }
             'BaseShape' { $n.InnerText -ceq 'IdOnly' }
-            'FieldURI' { $n.GetAttribute('FieldURI') -ceq $script:EwsHeaderField }
+            'IncludeMimeContent' { $content = $n.InnerText -cne 'false'; $true }
+            'FieldURI' { $script:EwsItemFields -ccontains $n.GetAttribute('FieldURI') }
+            # PR_SEARCH_KEY
+            'ExtendedFieldURI' { $n.Attributes.Count -eq 2 -and $n.GetAttribute('PropertyTag') -ceq '0x300B' }
             default { $false }
         }
-        if (-not $ok) { throw (New-EwsFailure -Kind Failed -Text "Of a message this program reads only the header Message-ID this way, the request was not sent: $($n.LocalName) $($n.GetAttribute('FieldURI'))") }
+        if (-not $ok) { throw (New-EwsFailure -Kind Failed -Text "Of a message this program does not read that, the request was not sent: $($n.LocalName) $($n.GetAttribute('FieldURI'))") }
     }
+    # Several of them would be in memory at the same time
+    if ($content -and @(Get-EwsNode $found[0] './/t:ItemId').Count -ne 1) { throw (New-EwsFailure -Kind Failed -Text 'The content is read of one message at a time, the request was not sent') }
+}
+
+function Assert-EwsWrite {
+    <#
+    .SYNOPSIS
+        Refuse every request that adds something, unless all of it goes to the quarantine
+        mailbox that stands in the settings now. Whoever calls, and whatever he says.
+    .DESCRIPTION
+        The mailbox that is opened has to be the quarantine. And the folder has to be one the
+        server has given for it, or the top of it: an id or a name of a folder in another
+        mailbox could be opened too, where the quarantine account has a right to it.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [Parameter(Mandatory)][System.Xml.XmlNode]$Operation, [string]$Mailbox)
+    $no = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing was written, the request was not sent: $Why") }
+    $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+    if ($script:SettingsUnread) { & $no "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
+    if (-not $set) { & $no 'no quarantine mailbox is set' }
+    $who = @(Get-EwsNode $Document '/s:Envelope/s:Header//t:ConnectingSID/*')
+    if ($who.Count -ne 1 -or $who[0].LocalName -cne 'SmtpAddress' -or $who[0].InnerText -ne $set -or $Mailbox -ne $set) { & $no "only the quarantine mailbox $set is written to, and this was for $(if ($who.Count) { $who[0].InnerText } else { 'the mailbox of the operator' })" }
+    $folders = 0
+    $other = ''
+    foreach ($n in Get-EwsNode $Operation './/*') {
+        $ok = switch -CaseSensitive ("$($Operation.LocalName) $($n.LocalName)") {
+            { $_ -cin 'CreateFolder ParentFolderId', 'CreateFolder Folders', 'CreateFolder Folder', 'CreateFolder FolderClass', 'CreateFolder DisplayName', 'UploadItems Items', 'UploadItems Data' } { $true }
+            { $_ -cin 'CreateFolder FolderId', 'UploadItems ParentFolderId' } { if ($_ -ceq 'UploadItems ParentFolderId' -or $n.HasAttribute('Id')) { $folders++ }; $script:EwsOwnFolders.Contains("$($set.ToLowerInvariant())|$($n.GetAttribute('Id'))") }
+            'CreateFolder DistinguishedFolderId' { $folders++; $n.GetAttribute('Id') -ceq 'msgfolderroot' -and -not $n.HasChildNodes }
+            # A new one, and a usual one: nothing that is there is written over
+            'UploadItems Item' { $n.Attributes.Count -eq 1 -and $n.GetAttribute('CreateAction') -ceq 'CreateNew' }
+            default { $false }
+        }
+        if (-not $ok) { $other = $n.LocalName; break }
+    }
+    if ($other) { & $no "$other is not one of a folder in the quarantine mailbox $set" }
+    if ($folders -eq 0) { & $no 'it does not say into which folder' }
+}
+
+function Add-EwsOwnFolder {
+    # Remember the folders of an answer for Assert-EwsWrite. They are those of the quarantine only
+    # when the question began at the top of it, or in a folder that is known already
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Xml.XmlNode]$Operation, [Parameter(Mandatory)][System.Xml.XmlDocument]$Answer, [Parameter(Mandatory)][string]$Mailbox)
+    $key = $Mailbox.ToLowerInvariant()
+    foreach ($n in Get-EwsNode $Operation './/t:FolderId | .//t:DistinguishedFolderId') {
+        if ($n.LocalName -ceq 'FolderId') { if (-not $script:EwsOwnFolders.Contains("$key|$($n.GetAttribute('Id'))")) { return } }
+        elseif ($n.HasChildNodes) { return }
+    }
+    foreach ($n in Get-EwsNode $Answer '//m:ResponseMessages//t:Folders/*/t:FolderId') { $null = $script:EwsOwnFolders.Add("$key|$($n.GetAttribute('Id'))") }
 }
 
 function ConvertFrom-EwsBody {
     # Bytes of an answer as an XmlDocument. No document type, nothing is fetched from outside
     [CmdletBinding()]
-    param([Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Body)
+    param([byte[]]$Body)
     $settings = New-Object System.Xml.XmlReaderSettings
     $settings.DtdProcessing = 'Prohibit'
     $settings.XmlResolver = $null
@@ -396,31 +473,37 @@ function Invoke-EwsRequest {
     .SYNOPSIS
         Send a request of New-EwsRequest and return the answer as an XmlDocument. The only
         way to a server. While that is busy the request waits as long as it asks for, and is
-        sent again, a limited number of times: reading may be repeated.
+        sent again, a limited number of times: reading may be repeated. What adds something is
+        sent once, whatever comes back.
     .PARAMETER About
         Filled with what else is known of the answer: Certificate, Ms.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Request, [string]$Mailbox, [hashtable]$About = @{})
 
-    Assert-EwsReadOnly -Document $Request.Document
+    Assert-EwsRequest -Document $Request.Document -Mailbox $Mailbox
+    $operation = $Request.Operation.LocalName
+    $once = $script:EwsWrites -ccontains $operation
     $memory = New-Object System.IO.MemoryStream
     $writer = [System.Xml.XmlWriter]::Create($memory, (New-Object System.Xml.XmlWriterSettings -Property @{ Encoding = (New-Object System.Text.UTF8Encoding $false) }))
     try { $Request.Document.Save($writer) } finally { $writer.Dispose() }
     $server = $Connection.Uri.Authority
+    $bytes = $memory.ToArray()
+    $memory = $null
     for ($try = 0; ; $try++) {
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            $answer = Send-EwsBytes -Connection $Connection -Bytes $memory.ToArray() -Mailbox $Mailbox
+            $answer = Send-EwsBytes -Connection $Connection -Bytes $bytes -Mailbox $Mailbox
             $About.Certificate = $answer.Certificate
             $About.Ms = $watch.ElapsedMilliseconds
-            $doc = Read-EwsAnswer -Answer $answer -Operation $Request.Operation.LocalName -Server $server
+            $doc = Read-EwsAnswer -Answer $answer -Operation $operation -Server $server
+            if ($Mailbox -and $Mailbox -eq "$($Connection.Quarantine)" -and $operation -clike '*Folder') { Add-EwsOwnFolder -Operation $Request.Operation -Answer $doc -Mailbox $Mailbox }
             Write-Output -InputObject $doc -NoEnumerate
             return
         }
         catch {
             $e = $_.Exception
-            if ($e.Data['EwsKind'] -ne 'Busy') { throw }
+            if ($e.Data['EwsKind'] -ne 'Busy' -or $once) { throw }
             $wait = [int]$e.Data['EwsWaitMs']
             if ($wait -lt 0) { $wait = 10000 * ($try + 1) }
             if ($wait -gt 1000 * $Connection.BusyMaxSec) { throw (New-EwsFailure -Kind Busy -Code $e.Data['EwsCode'] -Text "$server is busy and asks to wait $([int]($wait / 1000)) s, too long") }

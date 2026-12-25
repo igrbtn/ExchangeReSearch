@@ -3,8 +3,8 @@
 .SYNOPSIS
     What the account of the operator can do: Check rights of the Settings tab.
 .DESCRIPTION
-    Looks at the commands of the session and tries a read of the quarantine mailbox. Names of
-    role groups are not asked: a group may have lost its roles. Runs in a job, reads only.
+    Looks at the commands of the session, tries a read of the quarantine mailbox, and asks Exchange
+    whether it may be written to: nothing is left there. Names of role groups are not asked: a group may have lost its roles. Runs in a job, reads only.
 #>
 
 function New-RightRow {
@@ -51,15 +51,19 @@ function Get-OperatorRight {
     }
 
     $name = 'Reading mailboxes'
-    if (-not $Quarantine) { New-RightRow $name Unknown 'no quarantine mailbox is entered: it is the one that is read as a trial'; return }
-    if (-not $EwsAddress) { New-RightRow $name Unknown 'there is no EWS address that works, see EWS address'; return }
+    $write = 'Writing to the quarantine'
+    if (-not $Quarantine) { New-RightRow $name Unknown 'no quarantine mailbox is entered: it is the one that is read as a trial'; New-RightRow $write Unknown 'no quarantine mailbox is entered'; return }
+    if (-not $EwsAddress) { New-RightRow $name Unknown 'there is no EWS address that works, see EWS address'; New-RightRow $write Unknown 'there is no EWS address that works'; return }
     $r = Test-EwsAddress -Address $EwsAddress -Trusted $Trusted -Mailbox $Quarantine
-    if ($r.Ok) { New-RightRow $name Ok "the quarantine mailbox $Quarantine was opened through $EwsAddress. Whether it can be written to is not checked" }
+    if ($r.Ok) { New-RightRow $name Ok "the quarantine mailbox $Quarantine was opened through $EwsAddress" }
     elseif ($r.Code -match '^ErrorImpersonat|^ErrorAccessDenied') {
         New-RightRow $name Missing "$EwsAddress refuses $Quarantine ($($r.Code)). Without it no mailbox can be searched, and nothing can be copied, deleted or restored. The role ApplicationImpersonation gives it, and the quarantine mailbox must be in its scope."
     }
     elseif ($r.Kind -eq 'NoMailbox') { New-RightRow $name Unknown "$EwsAddress has no mailbox $Quarantine that can be opened ($($r.Code)). Correct the address of the quarantine mailbox" }
     else { New-RightRow $name Unknown "$(if (-not $found) { "$Quarantine is not among the mailboxes. " })$EwsAddress`: $($r.Text)" }
+    if (-not $r.Ok) { New-RightRow $write Unknown 'the quarantine mailbox could not be opened'; return }
+    $may = Get-WriteRight -Connection (New-EwsConnection -Address $EwsAddress -Trusted $Trusted -TimeoutSec 30 -BusyRetries 1 -BusyMaxSec 60) -Mailbox $Quarantine
+    New-RightRow $write $may.State $may.Text
 }
 
 function Get-RightsView {

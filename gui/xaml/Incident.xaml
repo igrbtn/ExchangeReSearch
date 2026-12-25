@@ -1,5 +1,5 @@
 <!-- The incident: find one message in all mailboxes. Texts and states: docs/design.md, section 3.
-     Steps 4 to 6 belong to later versions and are switched off. -->
+     Steps 5 and 6 belong to later versions and are switched off. -->
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <UserControl.Resources>
@@ -15,6 +15,7 @@
     <Style x:Key="CellState" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
       <Style.Triggers>
         <DataTrigger Binding="{Binding RowLevel}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource BrushTextWarning}"/></DataTrigger>
+        <DataTrigger Binding="{Binding RowLevel}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource BrushTextError}"/></DataTrigger>
       </Style.Triggers>
     </Style>
     <!-- The numbers of a plan are read whole, not cut -->
@@ -47,9 +48,9 @@
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="3" Style="{DynamicResource StepText}"/></Border>
         <TextBlock Text="Plan" Style="{DynamicResource TitleText}"/>
       </StackPanel>
-      <StackPanel Style="{DynamicResource StepArea}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True">
+      <StackPanel Style="{DynamicResource StepArea}">
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="4" Style="{DynamicResource StepText}"/></Border>
-        <StackPanel VerticalAlignment="Center"><TextBlock Text="Quarantine copy"/><TextBlock Text="not in this version" Foreground="{DynamicResource BrushMuted}"/></StackPanel>
+        <TextBlock Text="Quarantine copy" Style="{DynamicResource TitleText}"/>
       </StackPanel>
       <StackPanel Style="{DynamicResource StepArea}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True">
         <Border Style="{DynamicResource StepMark}"><TextBlock Text="5" Style="{DynamicResource StepText}"/></Border>
@@ -64,6 +65,10 @@
       <DockPanel>
         <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
           <Button x:Name="BtnPlan" Content="Make plan" Visibility="Collapsed" ToolTip="List exactly the messages that would be deleted. Nothing is copied or deleted" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnCopy" Content="Copy to quarantine..." Visibility="Collapsed" ToolTip="Copy the messages of the plan to the quarantine mailbox. They stay in the mailboxes. First it is checked and asked" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnStopCopy" Content="Stop" Visibility="Collapsed" ToolTip="The copy of the message at hand is finished, no other one is begun" Style="{DynamicResource Btn}"/>
+          <Button x:Name="BtnCheckUnknown" Content="Check unknown" Visibility="Collapsed" ToolTip="Look into the quarantine: which copies are there, and how many. Nothing is copied" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnContinueCopy" Content="Continue" Visibility="Collapsed" ToolTip="Copy the messages without a proven copy. What was copied is not copied again" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnShowPlan" Content="Show plan" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
@@ -113,8 +118,8 @@
     </DockPanel>
     <TextBlock x:Name="LblHint" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,2" Visibility="Collapsed" Style="{DynamicResource LevelText}"/>
     <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-      <Button Content="Copy to quarantine and delete..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
-      <TextBlock Text="Not available in this version: it only reads." Style="{DynamicResource MutedText}"/>
+      <Button Content="Delete from the mailboxes..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
+      <TextBlock Text="Not available in this version: it copies to the quarantine and deletes nothing." Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <Grid Margin="0,4,0,0">
     <Border x:Name="AreaUnfinished" Visibility="Collapsed" Style="{DynamicResource Panel}">
@@ -146,11 +151,24 @@
         <DockPanel>
           <Border DockPanel.Dock="Top" Style="{DynamicResource PanelBar}">
             <DockPanel>
-              <Button x:Name="BtnExportPlan" Content="Export list..." DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Every message of the plan, and what is not in it with the reason" Style="{DynamicResource Btn}"/>
+              <Button x:Name="BtnExportPlan" Content="Export list..." DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Every message of the plan, after a copy with its copy and both hashes" Style="{DynamicResource Btn}"/>
               <TextBlock x:Name="LblPlan" Text="Plan" Style="{DynamicResource BarTitle}"/>
               <TextBlock x:Name="LblPlanInfo" Margin="10,0,0,0" Style="{DynamicResource StateText}"/>
             </DockPanel>
           </Border>
+          <Grid>
+          <DataGrid x:Name="GridCopies" Visibility="Collapsed" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Copies in the quarantine">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="No." Binding="{Binding No}" Width="55" MinWidth="55" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2*" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Folder" Binding="{Binding Folder}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="State" Binding="{Binding Outcome}" Width="150" MinWidth="140" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="Bytes" Binding="{Binding Bytes}" Width="80" MinWidth="70" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="SHA-256" Binding="{Binding Sha256}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="SHA-256 of the copy" Binding="{Binding CopySha256}" Width="142" MinWidth="142" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.4*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
+            </DataGrid.Columns>
+          </DataGrid>
           <DataGrid x:Name="GridPlan" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes of the plan">
             <DataGrid.Columns>
               <DataGridTemplateColumn Header="Include" Width="65" MinWidth="65" SortMemberPath="Include">
@@ -169,6 +187,7 @@
               <DataGridTextColumn Header="Read" Binding="{Binding Read}" Width="1*" MinWidth="60" ElementStyle="{StaticResource CellRead}"/>
             </DataGrid.Columns>
           </DataGrid>
+          </Grid>
         </DockPanel>
       </Border>
       <Border Grid.Column="2" Style="{DynamicResource Panel}">

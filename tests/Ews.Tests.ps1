@@ -1,5 +1,5 @@
 # The EWS client against a TLS server on this computer: addresses, certificates, busy, silent
-# and broken servers, and that nothing but reading can be sent
+# and broken servers, and that nothing is written but into the quarantine
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
@@ -30,23 +30,27 @@ BeforeAll {
 AfterAll { foreach ($s in $script:Servers) { $s.Stop() } }
 
 Describe 'What may be sent' {
-    It 'only these operations, and all of them read: each new one is a decision' {
-        $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem', 'GetItem')
+    It 'only these operations: each new one is a decision' {
+        $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
+        $script:EwsWrites | Should -Be @('CreateFolder', 'UploadItems')
     }
 
-    It '<Name> does not leave this computer' -TestCases @('DeleteItem', 'MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'ExportItems', 'UploadItems', 'MarkAllItemsAsRead', 'getitem', 'finditem' | ForEach-Object { @{ Name = $_ } }) {
+    It '<Name> does not leave this computer, not for the quarantine either' -TestCases @('DeleteItem', 'MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'DeleteFolder', 'MoveFolder', 'UpdateFolder', 'MarkAllItemsAsRead', 'getitem', 'finditem', 'uploaditems' | ForEach-Object { @{ Name = $_ } }) {
         Mock Send-EwsBytes { throw 'sent' }
+        Mock Get-AppSettings { @{ QuarantineMailbox = 'quar@x.test' } }
         $c = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'
-        { Invoke-EwsRequest -Connection $c -Request (New-EwsRequest -Name $Name) } | Should -Throw "This program only reads, the request was not sent: $Name"
+        { Invoke-EwsRequest -Connection $c -Request (New-EwsRequest -Name $Name -Mailbox 'quar@x.test') -Mailbox 'quar@x.test' } | Should -Throw "This program does not do that, the request was not sent: $Name"
     }
 
-    It 'GetItem may ask for the header Message-ID and for nothing else: <Name>' -TestCases @(
-        @{ Name = 'the header'; Ok = $true; Change = {} }
-        @{ Name = 'a larger form'; Ok = $false; Change = { param($op) @(Get-EwsNode $op './/t:BaseShape')[0].InnerText = 'AllProperties' } }
-        @{ Name = 'the text'; Ok = $false; Change = { param($op) @(Get-EwsNode $op './/t:FieldURI')[0].SetAttribute('FieldURI', 'item:Body') } }
-        @{ Name = 'one field more'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:FieldURI' @{ FieldURI = 'item:Attachments' } } }
-        @{ Name = 'a property by its number'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:ExtendedFieldURI' @{ PropertyTag = '0x1000'; PropertyType = 'String' } } }
-        @{ Name = 'the whole message'; Ok = $false; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op 'm:ItemShape')[0] 't:IncludeMimeContent' -Text 'true' } }
+    It 'GetItem may ask for what proves a copy and for nothing else: <Name>' -TestCases @(
+        @{ Name = 'the header'; Say = 'sent'; Change = {} }
+        @{ Name = 'class, folder and search key'; Say = 'sent'; Change = { param($op) $m = @(Get-EwsNode $op './/t:AdditionalProperties')[0]; $null = Add-EwsNode $m 't:FieldURI' @{ FieldURI = 'item:ItemClass' }; $null = Add-EwsNode $m 't:FieldURI' @{ FieldURI = 'item:ParentFolderId' }; $null = Add-EwsNode $m 't:ExtendedFieldURI' @{ PropertyTag = '0x300B'; PropertyType = 'Binary' } } }
+        @{ Name = 'the content of one message'; Say = 'sent'; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op 'm:ItemShape')[0] 't:IncludeMimeContent' -Text 'true' } }
+        @{ Name = 'the content of two messages'; Say = 'The content is read of one message at a time*'; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op 'm:ItemShape')[0] 't:IncludeMimeContent' -Text 'true'; $null = Add-EwsNode @(Get-EwsNode $op 'm:ItemIds')[0] 't:ItemId' @{ Id = 'i2' } } }
+        @{ Name = 'a larger form'; Say = 'Of a message*BaseShape*'; Change = { param($op) @(Get-EwsNode $op './/t:BaseShape')[0].InnerText = 'AllProperties' } }
+        @{ Name = 'the text'; Say = 'Of a message*item:Body'; Change = { param($op) @(Get-EwsNode $op './/t:FieldURI')[0].SetAttribute('FieldURI', 'item:Body') } }
+        @{ Name = 'one field more'; Say = 'Of a message*item:Attachments'; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:FieldURI' @{ FieldURI = 'item:Attachments' } } }
+        @{ Name = 'a property by its number'; Say = 'Of a message*ExtendedFieldURI*'; Change = { param($op) $null = Add-EwsNode @(Get-EwsNode $op './/t:AdditionalProperties')[0] 't:ExtendedFieldURI' @{ PropertyTag = '0x1000'; PropertyType = 'String' } } }
     ) {
         Mock Send-EwsBytes { throw 'sent' }
         $r = New-EwsRequest -Name 'GetItem'
@@ -55,7 +59,7 @@ Describe 'What may be sent' {
         $null = Add-EwsNode (Add-EwsNode $shape 't:AdditionalProperties') 't:FieldURI' @{ FieldURI = 'message:InternetMessageId' }
         $null = Add-EwsNode (Add-EwsNode $r.Operation 'm:ItemIds') 't:ItemId' @{ Id = 'i1' }
         & $Change $r.Operation
-        { Invoke-EwsRequest -Connection (New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx') -Request $r } | Should -Throw $(if ($Ok) { 'sent' } else { 'Of a message this program reads only the header*' })
+        { Invoke-EwsRequest -Connection (New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx') -Request $r } | Should -Throw $Say
     }
 
     It 'a second operation behind an allowed one is refused as well' {
@@ -72,6 +76,109 @@ Describe 'What may be sent' {
         @(Get-EwsNode $again '//t:Constant').Count | Should -Be 1
         (Get-EwsNode $again '//t:Constant').Value | Should -BeExactly $evil
         Get-EwsText $again '//t:SmtpAddress' | Should -BeExactly 'a@x.test</t:SmtpAddress>'
+    }
+}
+
+Describe 'Nothing is written but into the quarantine' {
+    BeforeEach {
+        $script:Set = 'quar@x.test'
+        $script:Unread = ''
+        Mock Get-AppSettings { $script:SettingsUnread = $script:Unread; @{ QuarantineMailbox = $script:Set } }
+        $script:EwsOwnFolders.Clear()
+        $null = $script:EwsOwnFolders.Add('quar@x.test|Q1')
+        $script:Sent = 0
+        Mock Send-EwsBytes { $script:Sent++; throw 'sent' }
+        $script:To = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'
+        $script:Upload = {
+            param([string]$Mailbox = 'quar@x.test', [string]$Folder = 'Q1', [string]$Action = 'CreateNew')
+            $r = New-EwsRequest -Name 'UploadItems' -Mailbox $Mailbox
+            $i = Add-EwsNode (Add-EwsNode $r.Operation 'm:Items') 't:Item' @{ CreateAction = $Action }
+            if ($Folder) { $null = Add-EwsNode $i 't:ParentFolderId' @{ Id = $Folder } }
+            $null = Add-EwsNode $i 't:Data' -Text 'AA=='
+            $r
+        }
+        $script:Create = {
+            param([string]$Mailbox = 'quar@x.test', [string]$Folder)
+            $r = New-EwsRequest -Name 'CreateFolder' -Mailbox $Mailbox
+            $p = Add-EwsNode $r.Operation 'm:ParentFolderId'
+            if ($Folder) { $null = Add-EwsNode $p 't:FolderId' @{ Id = $Folder } } else { $null = Add-EwsNode $p 't:DistinguishedFolderId' @{ Id = 'msgfolderroot' } }
+            $null = Add-EwsNode (Add-EwsNode (Add-EwsNode $r.Operation 'm:Folders') 't:Folder') 't:DisplayName' -Text 'x'
+            $r
+        }
+        $script:Answer = { param([string]$Text) [PSCustomObject]@{ Status = 200; Type = 'text/xml'; Body = [System.Text.Encoding]::UTF8.GetBytes((& $script:Envelope $Text)); Certificate = $null } }
+    }
+    AfterAll { $script:SettingsUnread = '' }
+
+    It 'into the quarantine it is sent: <Name>' -TestCases @(@{ Name = 'a copy'; Do = { & $script:Upload } }, @{ Name = 'a folder at the top'; Do = { & $script:Create } }, @{ Name = 'a folder below'; Do = { & $script:Create -Folder 'Q1' } }) {
+        { Invoke-EwsRequest -Connection $script:To -Request (& $Do) -Mailbox 'QUAR@x.test' } | Should -Throw 'sent'
+        $script:Sent | Should -Be 1
+    }
+
+    It 'the client itself refuses, whoever asks: <Name>' -TestCases @(
+        @{ Name = 'a copy into another mailbox'; Do = { & $script:Upload -Mailbox 'a@x.test' }; For = 'a@x.test'; Say = '*only the quarantine mailbox quar@x.test is written to, and this was for a@x.test' }
+        @{ Name = 'a folder in another mailbox'; Do = { & $script:Create -Mailbox 'a@x.test' }; For = 'a@x.test'; Say = '*and this was for a@x.test' }
+        @{ Name = 'the caller names the quarantine, the request another one'; Do = { & $script:Upload -Mailbox 'a@x.test' }; For = 'quar@x.test'; Say = '*and this was for a@x.test' }
+        @{ Name = 'the request names the quarantine, the caller another one'; Do = { & $script:Upload }; For = 'a@x.test'; Say = '*only the quarantine*' }
+        @{ Name = 'a request with two mailboxes'; Do = { $r = & $script:Upload; $sid = @(Get-EwsNode $r.Document '//t:ConnectingSID')[0]; $null = Add-EwsNode $sid 't:SmtpAddress' -Text 'a@x.test'; $r }; For = 'quar@x.test'; Say = '*only the quarantine*' }
+        @{ Name = 'the mailbox of the operator'; Do = { & $script:Upload -Mailbox '' }; For = 'quar@x.test'; Say = '*for the mailbox of the operator' }
+        @{ Name = 'a folder of an unknown mailbox'; Do = { & $script:Upload -Folder 'F1' }; For = 'quar@x.test'; Say = '*ParentFolderId is not one of a folder in the quarantine*' }
+        @{ Name = 'an id that differs only in case'; Do = { & $script:Upload -Folder 'q1' }; For = 'quar@x.test'; Say = '*ParentFolderId is not one of*' }
+        @{ Name = 'no folder at all'; Do = { & $script:Upload -Folder '' }; For = 'quar@x.test'; Say = '*does not say into which folder' }
+        @{ Name = 'a folder below one of an unknown mailbox'; Do = { & $script:Create -Folder 'F1' }; For = 'quar@x.test'; Say = '*FolderId is not one of*' }
+        @{ Name = 'the top of a mailbox that is named inside'; Do = { $r = & $script:Create; $null = Add-EwsNode (Add-EwsNode @(Get-EwsNode $r.Operation './/t:DistinguishedFolderId')[0] 't:Mailbox') 't:EmailAddress' -Text 'a@x.test'; $r }; For = 'quar@x.test'; Say = '*DistinguishedFolderId is not one of*' }
+        @{ Name = 'the inbox'; Do = { $r = & $script:Create; @(Get-EwsNode $r.Operation './/t:DistinguishedFolderId')[0].SetAttribute('Id', 'inbox'); $r }; For = 'quar@x.test'; Say = '*DistinguishedFolderId is not one of*' }
+        @{ Name = 'writing over a message'; Do = { & $script:Upload -Action 'Update' }; For = 'quar@x.test'; Say = '*Item is not one of*' }
+        @{ Name = 'writing over a message by its id'; Do = { $r = & $script:Upload; $null = Add-EwsNode @(Get-EwsNode $r.Operation './/t:Item')[0] 't:ItemId' @{ Id = 'i1' }; $r }; For = 'quar@x.test'; Say = '*ItemId is not one of*' }
+    ) {
+        $why = $null
+        try { $null = Invoke-EwsRequest -Connection $script:To -Request (& $Do) -Mailbox $For } catch { $why = $_ }
+        "$why" | Should -BeLike $Say
+        (Get-EwsFailure $why).Kind | Should -Be 'NotAllowed'
+        $script:Sent | Should -Be 0
+    }
+
+    It 'without a quarantine in the settings nothing is written: <Name>' -TestCases @(@{ Name = 'none'; Set = ''; Unread = '' }, @{ Name = 'another one meanwhile'; Set = 'new@x.test'; Unread = '' }, @{ Name = 'settings that cannot be read'; Set = 'quar@x.test'; Unread = 'damaged' }) {
+        $script:Set = $Set; $script:Unread = $Unread
+        { Invoke-EwsRequest -Connection $script:To -Request (& $script:Upload) -Mailbox 'quar@x.test' } | Should -Throw 'Nothing was written*'
+        $script:Sent | Should -Be 0
+    }
+
+    It 'what writes is sent once, also when the server is busy, and what reads again' {
+        Mock Send-EwsBytes {
+            $script:Sent++
+            $name = if ([System.Text.Encoding]::UTF8.GetString($Bytes) -match 'UploadItems') { 'UploadItems' } else { 'ExportItems' }
+            & $script:Answer "<m:${name}Response><m:ResponseMessages><m:${name}ResponseMessage ResponseClass=`"Error`"><m:MessageText>x</m:MessageText><m:ResponseCode>ErrorServerBusy</m:ResponseCode></m:${name}ResponseMessage></m:ResponseMessages></m:${name}Response>"
+        }
+        Mock Start-Sleep {}
+        { Invoke-EwsRequest -Connection $script:To -Request (& $script:Upload) -Mailbox 'quar@x.test' } | Should -Throw '*ErrorServerBusy*'
+        $script:Sent | Should -Be 1
+        $script:Sent = 0
+        $r = New-EwsRequest -Name 'ExportItems' -Mailbox 'a@x.test'
+        $null = Add-EwsNode (Add-EwsNode $r.Operation 'm:ItemIds') 't:ItemId' @{ Id = 'i1' }
+        { Invoke-EwsRequest -Connection $script:To -Request $r -Mailbox 'a@x.test' } | Should -Throw '*ErrorServerBusy*'
+        $script:Sent | Should -BeGreaterThan 1
+    }
+
+    It 'folders are known from answers for the quarantine only' {
+        $script:EwsOwnFolders.Clear()
+        Mock Send-EwsBytes {
+            $script:Sent++
+            & $script:Answer "<m:FindFolderResponse><m:ResponseMessages><m:FindFolderResponseMessage ResponseClass=`"Success`"><m:ResponseCode>NoError</m:ResponseCode><m:RootFolder><t:Folders><t:Folder><t:FolderId Id=`"N$($script:Sent)`"/></t:Folder></t:Folders></m:RootFolder></m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse>"
+        }
+        $script:To.Quarantine = 'quar@x.test'
+        $find = {
+            param($Mailbox, $Id)
+            $r = New-EwsRequest -Name 'FindFolder' -Mailbox $Mailbox
+            $p = Add-EwsNode $r.Operation 'm:ParentFolderIds'
+            if ($Id) { $null = Add-EwsNode $p 't:FolderId' @{ Id = $Id } } else { $null = Add-EwsNode $p 't:DistinguishedFolderId' @{ Id = 'msgfolderroot' } }
+            $null = Invoke-EwsRequest -Connection $script:To -Request $r -Mailbox $Mailbox
+        }
+        & $find 'a@x.test'
+        & $find 'quar@x.test' 'F1'
+        $script:EwsOwnFolders.Count | Should -Be 0
+        & $find 'quar@x.test'
+        & $find 'quar@x.test' 'N3'
+        @($script:EwsOwnFolders | Sort-Object) -join ' ' | Should -BeExactly 'quar@x.test|N3 quar@x.test|N4'
     }
 }
 
@@ -109,8 +216,38 @@ Describe 'The certificate' {
         $script:Server.Requests.Count | Should -Be 0
     }
 
-    # Guards the result. That .NET opens a new connection for each request would be enough for it
-    # today; ConnectionGroupName in Send-EwsBytes says the same in case it does not some day
+    It 'the answer is one object, whatever is sent' {
+        & $script:Say @{ Body = $script:FolderOk }
+        $r = @(Send-EwsBytes -Connection (New-EwsConnection -Address $script:Address -Trusted $script:Trust) -Bytes ([byte[]](1, 2, 3)))
+        "$($r.Count) $($r[0].Status) $($r[0].Body.GetType().Name) $($r[0].Body.Length)" | Should -Be "1 200 Byte[] $([System.Text.Encoding]::UTF8.GetByteCount($script:FolderOk))"
+    }
+
+    It 'a request is sent once, also when the server ends the connection after it' {
+        & $script:Say @{ Body = $script:FolderOk }, @{ Mode = 'drop' }, @{ Body = $script:FolderOk }
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1))
+        { Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) } | Should -Throw
+        $script:Server.Requests.Count | Should -Be 2
+    }
+
+    # Only .NET Framework tells how many there are
+    It 'no connection stays open after its request' -Skip:($PSVersionTable.PSEdition -eq 'Core') {
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        foreach ($i in 1..5) { & $script:Say @{ Body = $script:FolderOk }; $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) }
+        [System.Net.ServicePointManager]::FindServicePoint([uri]$script:Address).CurrentConnections | Should -Be 0
+    }
+
+    It 'each request has a group of connections of its own' {
+        $names = [System.Collections.Generic.HashSet[string]]::new()
+        foreach ($i in 1..50) { $null = $names.Add((New-EwsGroupName)) }
+        $names.Count | Should -Be 50
+        Mock New-EwsGroupName { 'x' }
+        $c = New-EwsConnection -Address $script:Address -Trusted $script:Trust
+        foreach ($i in 1..2) { & $script:Say @{ Body = $script:FolderOk }; $null = Send-EwsBytes -Connection $c -Bytes ([byte[]](1)) }
+        Should -Invoke New-EwsGroupName -Times 2 -Exactly
+    }
+
+    # Guards the result. That each request has a connection of its own is enough for it
     It 'a connection that the trust has opened does not serve a request without it' {
         & $script:Say @{ Body = $script:FolderOk }, @{ Body = $script:FolderOk }
         (& $script:Test).Ok | Should -BeTrue

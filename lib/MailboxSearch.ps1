@@ -167,9 +167,10 @@ $script:EwsPageSize = 1000
 $script:EwsParents = 100
 
 function New-EwsFindRequest {
-    # FindFolder below a folder, or FindItem in these folders. A name such as msgfolderroot is one of Exchange, the rest are ids
+    # FindFolder below a folder, or FindItem in these folders. A name such as msgfolderroot is one of Exchange, the rest are ids.
+    # Count: how many messages are in each folder too
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('FindFolder', 'FindItem')][string]$Name, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string[]]$Parent, [int]$Offset, [hashtable]$Condition, [string[]]$Key)
+    param([Parameter(Mandatory)][ValidateSet('FindFolder', 'FindItem')][string]$Name, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string[]]$Parent, [int]$Offset, [hashtable]$Condition, [string[]]$Key, [switch]$Count)
 
     $request = New-EwsRequest -Name $Name -With @{ Traversal = $(if ($Name -eq 'FindFolder') { 'Deep' } else { 'Shallow' }) } -Mailbox $Mailbox
     $op = $request.Operation
@@ -178,7 +179,7 @@ function New-EwsFindRequest {
         $shape = Add-EwsNode $op 'm:FolderShape'
         $null = Add-EwsNode $shape 't:BaseShape' -Text 'IdOnly'
         $more = Add-EwsNode $shape 't:AdditionalProperties'
-        foreach ($f in 'folder:DisplayName', 'folder:ParentFolderId') { $null = Add-EwsNode $more 't:FieldURI' @{ FieldURI = $f } }
+        foreach ($f in @('folder:DisplayName', 'folder:ParentFolderId') + @(if ($Count) { 'folder:TotalCount' })) { $null = Add-EwsNode $more 't:FieldURI' @{ FieldURI = $f } }
         $null = Add-EwsNode $op 'm:IndexedPageFolderView' $page
     } else {
         $shape = Add-EwsNode $op 'm:ItemShape'
@@ -363,6 +364,8 @@ function ConvertFrom-EwsItem {
         FolderPath    = if ($Paths.ContainsKey($folderId)) { $Paths[$folderId] } else { '\' }
         FolderId      = $folderId
         ItemId        = (Get-EwsNode $Node './t:ItemId').GetAttribute('Id')
+        # Another one after every change, a mark as read too
+        ChangeKey     = (Get-EwsNode $Node './t:ItemId').GetAttribute('ChangeKey')
         ItemClass     = $class
         # False in NotExact
         Exact         = $true

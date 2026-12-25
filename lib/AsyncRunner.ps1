@@ -24,6 +24,9 @@ $script:AsyncCleaner = $null
 # With so many of them no read and no action is started any more (Start-Request)
 $script:AsyncCleanupLimit = 30
 
+# A job has handed over its answer since the caller last set this to false
+$script:AsyncAnswered = $false
+
 # How the window shows log lines and the number of running jobs (Set-AsyncUi)
 $script:AsyncWriteLog = $null
 $script:AsyncShowRunning = $null
@@ -85,7 +88,7 @@ function Get-AsyncExchangeModule {
 $script:AsyncInitScriptText = @'
 param([string]$ExchangeReSearchLibRoot, [string]$ExchangeReSearchWorkDir, [string]$ExchangeReSearchRemoteModule, [hashtable]$ExchangeReSearchLink)
 Set-Location -LiteralPath $ExchangeReSearchWorkDir
-foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1', 'Journal.ps1', 'Plan.ps1') {
+foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1', 'Journal.ps1', 'Plan.ps1', 'Quarantine.ps1') {
     . (Join-Path $ExchangeReSearchLibRoot $ExchangeReSearchLib)
 }
 if ($ExchangeReSearchRemoteModule) {
@@ -390,6 +393,7 @@ function Complete-AsyncJob {
         $Argument
     )
 
+    $script:AsyncAnswered = $true
     if ($script:AsyncJobEnded) {
         try { $null = & $script:AsyncJobEnded $Job (Get-ServerLink -Link $Job.Link) }
         catch { Write-AsyncLog ERROR "#$($Job.Id) $($Job.Name) connection: $_" }

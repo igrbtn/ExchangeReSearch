@@ -2,7 +2,7 @@
      in the header, no Scope and no Auto-refresh. -->
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ExchangeReSearch v2.0.0-alpha4"
+        Title="ExchangeReSearch v2.0.0-alpha5"
         Style="{DynamicResource ShellWindow}" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>

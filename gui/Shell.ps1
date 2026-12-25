@@ -305,7 +305,10 @@ function Invoke-ShellTick {
     [CmdletBinding()]
     param()
     if ($script:App.Closing) { return }
+    $script:AsyncAnswered = $false
     Invoke-AsyncPoll
+    # The answer of a job has had this turn: both together would hold the window too long
+    if ($script:AsyncAnswered) { return }
     try { Invoke-ShellTab -Action Tick; $script:App.TickError = '' }
     catch { if ("$_" -ne $script:App.TickError) { $script:App.TickError = "$_"; Write-AsyncLog ERROR "progress: $_" } }
 }
@@ -519,7 +522,12 @@ function Initialize-ShellHandlers {
         param($s, $e)
         if (Invoke-ShellKey -Key "$($e.Key)" -Ctrl ("$($e.KeyboardDevice.Modifiers)" -eq 'Control') -Repeat ([bool]$e.IsRepeat)) { $e.Handled = $true }
     })
-    $w.Add_Closing({ Close-Shell })
+    $w.Add_Closing({
+        param($s, $e)
+        # A tab may have something to finish. It closes the window itself after that
+        if (-not $script:App.Closing -and $script:App.HoldClose -and (& $script:App.HoldClose)) { $e.Cancel = $true; return }
+        Close-Shell
+    })
 }
 
 function Close-Shell {

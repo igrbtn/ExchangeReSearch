@@ -2,7 +2,7 @@
 
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
-**Version 2 is in work. This is 2.0.0-alpha4: it finds messages, shows to whom they were delivered and writes down what would be deleted. It does not copy, move or delete anything yet.** Everything that is not there yet is switched off in the window and says so.
+**Version 2 is in work. This is 2.0.0-alpha5: it finds messages, shows to whom they were delivered, writes down what would be deleted and puts a proven copy of each such message into the quarantine mailbox. It does not move or delete anything yet: after the copy the messages are still in the mailboxes.** Everything that is not there yet is switched off in the window and says so.
 
 > [!CAUTION]
 > **v1.4.0: do not press WhatIf in the Org-Wide Delete confirmation dialog, nor in the Show Script window it opens. It does not simulate, it runs the real deletion.**
@@ -16,11 +16,11 @@ Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher
 
 A tool for the case "a phishing message has reached many mailboxes": find it in every mailbox of the organization, keep a copy in quarantine, remove it, and prove that it is gone. For Exchange Server 2019 and SE. The design is in [docs/design.md](docs/design.md), the decisions in [docs/decisions.md](docs/decisions.md) (both in Russian).
 
-## What 2.0.0-alpha4 does
+## What 2.0.0-alpha5 does
 
 | Tab | Now |
 |-----|-----|
-| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted. Shows the incidents that are not finished. The steps after that are switched off |
+| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted, **Copy to quarantine** copies those messages and proves each copy. Shows the incidents that are not finished. Deleting is switched off |
 | Mailbox | Finds messages in one mailbox and lists them with folder, time, sender, subject, size and attachments; the archive and Recoverable Items are named |
 | Export, Cleanup, eDiscovery | The page of the later version, switched off |
 | Audit | Shows the operator log, with the entries of 1.4.0; filters, details, export to CSV |
@@ -32,7 +32,9 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Operator log**: a CSV file with time, domain, operator, computer, action, target, result and details. Connecting, saving settings and every search are logged. If the entry cannot be written, the action is refused and the reason is shown.
 - **EWS address**: found after Connect, first on the connected server, then under the names the directory gives. Another one can be typed. The logon goes only to that address, a redirect is not followed.
 - **Certificate**: one that Windows does not trust is refused, with the reason. **Trust this certificate** accepts exactly this certificate for exactly this server; it is written to the operator log and can be taken back. There is no switch that turns the check off.
-- **Mail**: the program can only read. Its EWS client sends `GetFolder`, `FindFolder`, `FindItem` and `GetItem` and refuses every other operation. `GetItem` asks for one thing, the whole MessageId where the search got only its beginning; the client refuses it for a body or anything else. **Check rights** opens the quarantine mailbox as a trial.
+- **Mail**: of the mailboxes that are searched the program only reads. Its EWS client sends `GetFolder`, `FindFolder`, `FindItem`, `GetItem` and `ExportItems`, and refuses every other operation. `GetItem` asks for what proves a copy: MessageId, class, folder, search key and, of one message at a time, the content for its hash.
+- **Writing**: `CreateFolder` and `UploadItems`, and only into the quarantine mailbox of Settings. The client itself compares each such request with the setting and refuses any other mailbox. There is no operation that deletes or moves.
+- **Check rights** opens the quarantine mailbox as a trial and says whether this account may write there. Nothing is written to find out.
 
 ## How it searches
 
@@ -59,6 +61,21 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - The SHA-256 of the file finds damage and an edited file. **It is not a signature**: someone who can write in the folder can also calculate a new one.
 - **Not finished** lists the searches of earlier runs that were stopped or did not read every mailbox, their plans, and damaged incidents. Opening one asks no server. **Take off the list** deletes no file. An incident that is open in one window cannot be opened in a second one.
 
+## The copy in the quarantine
+
+**Copy to quarantine** copies every message of the plan into the quarantine mailbox. **Nothing is deleted**: the messages stay in the mailboxes as they are, not even marked as read.
+
+- Before the start a window shows the number of messages, their size, the target, and each check with its result: the plan is unchanged, the quarantine is there and can be written to, it was not searched itself, its quota has room, how large the largest message is, and how many copies of the same messages earlier plans have left there. What the role of an operator does not show, such as the disk of the database, is "not known" and not taken as enough.
+- A copy is **proven** when it is read back and its MessageId, search key, length and SHA-256 of the content are those of the message, and it lies in the folder of that message. The same message from three mailboxes makes three copies.
+- Exchange adds one header line, `X-MS-Exchange-MessageSentRepresentingType: 1`, to the copy of an invitation, a cancelled meeting or an answer to one. Such a copy counts when all the rest is the same byte for byte, and it is marked "one header more".
+- A copy that differs is named and **stays in the quarantine**. **Retry copy** makes another one, two at the most for a message.
+- A message that was moved or deleted since the search is an outcome of its own, not an error.
+- **Stop** and closing the window finish the message at hand. After a lost answer or a killed program the incident opens as Interrupted; **Continue** looks into the quarantine first, so it makes no second copy. **Check unknown** only looks. One copy that the server does not give back does not stop the others.
+- At the end the program reads again what lies in the folders. A proven copy that is not there any more does not count, and anything else in them is named. When they could not be counted, or their number is another one, **Check copies** looks again.
+- In the quarantine there is one folder for the plan, `INC-<year>-<number> plan <number> <beginning of its SHA-256>`, and in it one for each message.
+- **Size of a message**: one that is larger than Exchange lets into the quarantine mailbox stays without a copy, and the page says so. Have an administrator set `MaxReceiveSize` and `MaxSendSize` of the quarantine mailbox to at least the size of the largest message; `Unlimited` there means the limit of the organization, which is often lower.
+- The quarantine holds real malicious messages. Decide who may open it.
+
 ## Requirements
 
 - Windows with a desktop, Windows PowerShell 5.1 (WPF does not work on Server Core)
@@ -76,7 +93,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 > [!WARNING]
 > `ApplicationImpersonation` opens the **full content of every mailbox in the scope** to every member of the group, for reading and for changing, with any program that speaks EWS and not only with this one. Keep the scope and the group small.
 
-- The scope is `-OrganizationalUnit`, `-RecipientFilter`, both, or `-WholeOrganization`, which has to be said. The quarantine mailbox must be in it.
+- The scope is `-OrganizationalUnit`, `-RecipientFilter`, both, or `-WholeOrganization`, which has to be said. The quarantine mailbox must be in it: the copies are written with the same role, no other one is needed.
 - The scope limits only `ApplicationImpersonation`. `View-Only Recipients` reads the properties of all mailboxes and `ExchangeReSearch Server List` the list of Exchange servers, both in the whole organization.
 - The script lists the members of a group that exists and names those that you did not give with `-Member`: they can open every mailbox of the scope too.
 - A second run changes nothing. A role, a group or a scope of the same name that is different is reported and left alone. One exception, and only with `-Apply`: a group of an earlier version has the whole role `View-Only Configuration`, which also contains `Retry-Queue`, `Resume-Queue` and `Set-ServerMonitor`, or no such role. The script names it, adds the small role and then takes the whole one away.
@@ -106,7 +123,7 @@ All in `%APPDATA%\EXRESearcher`:
 
 **A folder of an incident holds personal data**: the addresses of all mailboxes that were searched, and sender, subject, time, folder and MessageId of every message that was found. No text of a message and no attachment.
 
-- `journal.jsonl` is what was done, one line for each step. `scope-*.jsonl` are the mailboxes, `search-*.jsonl` the results, `plan-*.jsonl` the plans, `cut-*.jsonl` the end of a journal that a power cut left unfinished, `incident.lock` marks an open incident.
+- `journal.jsonl` is what was done, one line for each step. `scope-*.jsonl` are the mailboxes, `search-*.jsonl` the results, `plan-*.jsonl` the plans, `copies-*.jsonl` the lists of the copies with their hashes, `cut-*.jsonl` the end of a journal that a power cut left unfinished, `incident.lock` marks an open incident.
 - The rights are set when the folder is made: the operator, SYSTEM and the administrators of the computer. If somebody else has a right to it, the page names them.
 - The program never deletes such a folder. To remove one, close the program and delete the folder `INC-...`; to remove all, delete `incidents`. The operator log stays. An exported list lies where you saved it.
 - A damaged file is named. Such an incident stays in the list, can be looked at, and nothing is added to it. The same goes for a copy of a folder. Only a last line without its end, as after a power cut, is cut off when the incident is opened; it is kept in a file of its own.

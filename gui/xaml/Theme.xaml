@@ -353,6 +353,10 @@
         <Setter Property="Background" Value="{DynamicResource BrushBackWarning}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BrushTextWarning}"/>
       </Trigger>
+      <Trigger Property="Tag" Value="Error">
+        <Setter Property="Background" Value="{DynamicResource BrushBackError}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BrushTextError}"/>
+      </Trigger>
     </Style.Triggers>
   </Style>
   <Style x:Key="StateTitle" TargetType="TextBlock">

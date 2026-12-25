@@ -49,7 +49,7 @@ Describe 'The journal' {
         @{ Name = 'no JSON'; Do = { param($i) & $script:Append $i "xx`n" }; Say = 'line 3 of the journal is damaged'; Left = 2 }
         @{ Name = 'an empty line'; Do = { param($i) & $script:Append $i "`n" }; Say = 'line 3 of the journal is damaged'; Left = 2 }
         @{ Name = 'an entry is missing'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":5,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = 'in line 3 of the journal the entry 3 should be and 5 is'; Left = 3 }
-        @{ Name = 'an unknown kind'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CONFIRMED`"}`n" }; Say = '*does not know: CONFIRMED'; Left = 2 }
+        @{ Name = 'an unknown kind'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"VERIFY`"}`n" }; Say = '*does not know: VERIFY'; Left = 2 }
         @{ Name = 'an unknown action'; Do = { param($i) & $script:Append $i "{`"v`":1,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"INTENT`",`"action`":`"Delete`"}`n" }; Say = '*an action this version does not know: Delete'; Left = 3 }
         @{ Name = 'a newer version'; Do = { param($i) & $script:Append $i "{`"v`":2,`"n`":3,`"at`":`"2026-12-24T01:02:03Z`",`"type`":`"CLOSED`"}`n" }; Say = '*newer version of the program (format 2, this version knows 1)'; Left = 2 }
         @{ Name = 'an empty file'; Do = { param($i) [System.IO.File]::WriteAllText((Join-Path $i.Path 'journal.jsonl'), '') }; Say = 'the journal has no beginning'; Left = 0 }
@@ -162,6 +162,32 @@ Describe 'The journal' {
         [System.IO.File]::WriteAllText((Join-Path $i.Path 'cut-001.jsonl'), 'x')
         Repair-IncidentJournal -Incident $i
         $script:Told | Should -Be 'CUT  cut-001.jsonl ' -Because 'it may have been anything'
+        Close-Incident -Incident $i
+    }
+
+    It 'the program ended between the file of a cut and the cut: one file and one entry for one line' {
+        $i = & $script:Fresh
+        $file = Join-Path $i.Path 'journal.jsonl'
+        & $script:Append $i '{"v":1,"n":2,"at":"x"'
+        $torn = [System.IO.File]::ReadAllBytes($file)
+        Repair-IncidentJournal -Incident $i
+        # As it was then: the file is there, the line is not cut off
+        [System.IO.File]::WriteAllBytes($file, $torn)
+        Repair-IncidentJournal -Incident $i
+        "$([System.IO.Directory]::GetFiles($i.Path, 'cut-*').Count)|$(@((Read-IncidentJournal -Path $i.Path).Entries | Where-Object type -EQ 'CUT' | ForEach-Object file) -join ',')" | Should -Be '1|cut-001.jsonl'
+        # The file of another line, which nothing names, is not that of this one
+        $null = Write-IncidentFile -Path (Join-Path $i.Path 'cut-002.jsonl') -Kind 'cut' -Fact ([ordered]@{ incident = $i.Number; line = 9; from = 9; bytes = 1; text = 'z'; base64 = 'eg==' })
+        & $script:Append $i '{"v":1,"n":3,"at":"z"'
+        Repair-IncidentJournal -Incident $i
+        [System.IO.File]::Exists((Join-Path $i.Path 'cut-003.jsonl')) | Should -BeTrue
+        Close-Incident -Incident $i
+        # Another line needs a file of its own
+        $i = & $script:Fresh
+        & $script:Append $i '{"v":1,"n":2,"at":"x"'
+        Repair-IncidentJournal -Incident $i
+        & $script:Append $i '{"v":1,"n":3,"at":"y"'
+        Repair-IncidentJournal -Incident $i
+        (@((Read-IncidentJournal -Path $i.Path).Entries | Where-Object type -EQ 'CUT' | ForEach-Object file) -join ',') | Should -Be 'cut-001.jsonl,cut-002.jsonl'
         Close-Incident -Incident $i
     }
 
