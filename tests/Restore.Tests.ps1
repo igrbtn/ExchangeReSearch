@@ -239,6 +239,11 @@ Describe 'What the client itself refuses to move' {
         & $script:Moves | Should -Be 0
     }
 
+    It 'folders that could not all be read are an error, not a folder that is gone' {
+        Mock Read-EwsList { , @([PSCustomObject]@{ Error = 'it broke off'; Kind = 'Partial'; Nodes = @() }) }
+        { Read-EwsTree -Connection @{ Url = 'x' } -Mailbox 'a@x.test' -Root 'msgfolderroot' } | Should -Throw '*cannot be read: it broke off*'
+    }
+
     It 'the Inbox is allowed only when the folder of the plan is gone' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewRestoreCase -Of @(, @('a@x.test', 'i1', @{ Folder = 'F2' }))

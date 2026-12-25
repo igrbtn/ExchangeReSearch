@@ -96,6 +96,43 @@ Describe 'Which messages are restored' {
         "$($e.items -join ',')|$($e.found -join ',')|$($e.messages)" | Should -Be '1,2|3|3'
     }
 
+    It 'without a list nothing can be chosen: <Is>' -TestCases @(
+        @{ Of = @{ Answer = $null }; Is = 'Nothing was restored. the job gave no answer' }
+        @{ Of = @{ Answer = [PSCustomObject]@{ Total = 0; Table = $null } }; Is = 'Nothing was restored. No deleted message is left that could be put back' }
+        @{ Of = @{ Answer = $null; Failure = 'no file' }; Is = 'Nothing was restored. no file' }
+    ) {
+        & $script:Gone3
+        & $script:Click 'BtnRestore'
+        Complete-RestoreChoice -Choice $script:App.Incident.Record.Choice @Of
+        $script:Tab.LblHint.Text | Should -Be $Is
+        $script:App.Incident.Record.Choice | Should -BeNullOrEmpty
+        & $script:Ends | Should -Be 'True True True'
+    }
+
+    It 'a list that comes after Cancel is not shown' {
+        & $script:Gone3
+        & $script:Click 'BtnRestore'
+        $j = & $script:LastJob 'RestoreChoice'
+        & $script:Click 'BtnRestoreCancel'
+        $with = $j.Request.Parameters.With
+        $rows = @(Get-RestoreChoice @with)
+        $late = $j.State.Values | Where-Object { $_ -is [hashtable] } | Select-Object -First 1
+        & $j.OnComplete ([PSCustomObject]@{ Total = $rows.Count; Table = (ConvertTo-DataTable $rows) }) $j.State
+        $late.Table | Should -BeNullOrEmpty
+        $script:App.Incident.Record.Choice | Should -BeNullOrEmpty
+        "$($script:Tab.GridChoice.Visibility)" | Should -Be 'Collapsed'
+    }
+
+    It 'nothing is restored while <Name>' -TestCases @(
+        @{ Name = 'messages are deleted'; Do = { $script:App.Incident.Record.Delete.Phase = 'Running' }; Say = '*being deleted*' }
+        @{ Name = 'no plan was carried out'; Do = { $script:Was = $script:App.Incident.Record.Delete; $script:App.Incident.Record.Delete = $null }; Say = 'No message of a plan was deleted' }
+    ) {
+        & $script:Gone3
+        $was = $script:App.Incident.Record.Delete
+        & $Do
+        try { { Assert-RestoreStart } | Should -Throw $Say } finally { $script:App.Incident.Record.Delete = $was; $was.Phase = 'Ended' }
+    }
+
     It 'a deletion with an unknown outcome is looked at first' {
         & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'lost' } }
         & $script:Click 'BtnRestore'

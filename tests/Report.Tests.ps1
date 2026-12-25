@@ -323,6 +323,58 @@ Describe 'What is not proven is said' {
         $r.Notes | Should -Contain 'The last check, before the restore, found 2 messages left in the mailboxes'
     }
 
+    It 'the history: <Is>' -TestCases @(
+        @{ Of = @{ type = 'INTENT'; action = 'Search'; again = $true; text = 't'; where = 'w' }; Is = 'Search went on: t, w' }
+        @{ Of = @{ type = 'INTENT'; action = 'Search'; again = $false; text = 't'; where = 'w' }; Is = 'Search begun: t, w' }
+        @{ Of = @{ type = 'RESULT'; action = 'Search'; result = 'STOPPED'; reason = 'why' }; Is = 'Search ended: STOPPED, why' }
+        @{ Of = @{ type = 'CONFIRMED'; run = 2; check = $true }; Is = 'Run 2: looked for the copies without a known outcome' }
+        @{ Of = @{ type = 'CONFIRMED'; action = 'Delete'; run = 2; check = $true }; Is = 'Run 2: looked for the deleted messages without a known outcome' }
+        @{ Of = @{ type = 'CONFIRMED'; action = 'Delete'; run = 2; messages = 3 }; Is = 'Run 2: deletion of 3 messages confirmed, the number was typed' }
+        @{ Of = @{ type = 'CONFIRMED'; action = 'Restore'; run = 2; check = $true }; Is = 'Run 2: looked for the restored messages without a known outcome' }
+        @{ Of = @{ type = 'CONFIRMED'; action = 'Restore'; run = 2; messages = 3; found = @(1, 2) }; Is = 'Run 2: restore of 3 messages confirmed, the number was typed; 2 of them only found in Recoverable Items' }
+        @{ Of = @{ type = 'VERIFY'; counts = @{ read = 1; scope = 2; left = 3 }; reason = 'why' }; Is = 'Mailboxes checked again: 1 of 2 read, 3 messages left, why' }
+    ) { (Get-ReportHistory -Entry @([PSCustomObject]($Of + @{ Time = [datetime]::UtcNow }))).What | Should -Be $Is }
+
+    It 'who, where and what is doubtful stand in the report, and an unknown operator is not known' {
+        & $script:NewDeleteCase -Skip (ConvertTo-Json -Compress @{ t = 'skipped'; mailbox = 'a@x.test'; folder = '\Old'; archive = $true; skip = 'held back'; why = 'a similar message' })
+        $path = Join-Path $script:Case.Incident.Path 'journal.jsonl'
+        $old = [System.IO.File]::ReadAllText($path)
+        $r = & $script:Rep
+        & $script:FactOf $r 'Scope' | Should -BeLike 'the whole organization, *'
+        $r.Kept[0].Folder | Should -Be 'Archive \Old'
+        $r.Kept[0].Why | Should -Be 'held back: a similar message'
+        $html = ConvertTo-ReportPage -Report $r -Made 'x'
+        $html | Should -Match 'Found and kept out of the plan \(1\)'
+        $html | Should -Not -Match '<th>Restored to</th>'
+        $html | Should -Match "<div class=`"state( Warning| Error| Ok)?`">"
+        $n = 0
+        $lines = @(foreach ($line in $old.TrimEnd("`n") -split "`n") {
+            $e = $line | ConvertFrom-Json
+            if ($e.type -ceq 'INCIDENT') { $e.PSObject.Properties.Remove('operator') }
+            if ($e.type -ceq 'INTENT' -and $e.action -ceq 'Search') { $e.condition | Add-Member unit 'x.test/Staff' -Force; $e | Add-Member doubt 'a list was cut' -Force; $n++ }
+            ConvertTo-Json -InputObject $e -Compress -Depth 9
+        })
+        $n | Should -Be 1
+        [System.IO.File]::WriteAllText($path, ($lines -join "`n") + "`n")
+        $r = & $script:Rep
+        & $script:FactOf $r 'Operator' | Should -Be 'not known'
+        & $script:FactOf $r 'Scope' | Should -BeLike 'x.test/Staff, *'
+        & $script:FactOf $r 'Doubt about the scope' | Should -Be 'a list was cut'
+    }
+
+    It 'the page of a restore has its columns, the colour of its state and the hashes as hashes' {
+        & $script:NewRestoreCase
+        $script:Hook.MoveItem = $script:Deny
+        & $script:Restore
+        $r = & $script:Rep
+        $html = ConvertTo-ReportPage -Report $r -Made 'x'
+        $r.Level | Should -Be 'Warning'
+        $html | Should -Match '<div class="state Warning">'
+        $html | Should -Match '<th>Restored to</th>'
+        $html | Should -Match '<td class="hash">[0-9a-f]{64}</td>'
+        $html | Should -Match "<table class='pair'>"
+    }
+
     It 'mailboxes that were left out, those not read and the last line that was cut are named' {
         & $script:NewDeleteCase -Skip @((ConvertTo-Json -Compress @{ t = 'mailbox'; address = 'd@x.test'; guid = 'g-d'; state = 'left out'; reason = 'by the operator'; hold = 'no' }), (ConvertTo-Json -Compress @{ t = 'mailbox'; address = 'e@x.test'; guid = 'g-e'; state = 'not read'; reason = 'no answer'; hold = 'no' }))
         $path = Join-Path $script:Case.Incident.Path 'journal.jsonl'
@@ -461,6 +513,11 @@ Describe 'Closing an incident' {
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ leftOut = 4 } }; Is = '4 mailboxes left out by the operator' }
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ copies = 2 } }; Is = '2 messages in folders of quarantine copies' }
         @{ Of = @{ Delete = @{ ok = 1; noCopy = 2 } }; Is = '2 messages not deleted without a proven copy, the mailboxes were not checked again' }
+        @{ Of = @{ Copy = @{ ok = 1 } }; Is = 'nothing was deleted' }
+        @{ Of = @{ Copy = @{ unknown = 1 } }; Is = 'nothing was deleted, whether 1 message was copied is not known' }
+        @{ Of = @{ Copy = @{ unknown = 2 } }; Is = 'nothing was deleted, whether 2 messages were copied is not known' }
+        @{ Of = @{ Delete = @{ unknown = 1; failed = 2; notStarted = 3 }; Verify = @{ left = 5; leftIn = 4 } }; Is = '5 messages left in 4 mailboxes, what became of 1 message is not known, 2 messages not deleted, 3 messages not started' }
+        @{ Of = @{ Delete = @{ ok = 6 }; Restore = @{ unknown = 2; notStarted = 4 } }; Is = 'whether 2 messages were restored is not known, 4 messages not started to be restored, the mailboxes were not checked after the restore' }
         @{ Of = @{ Delete = @{ ok = 3; onlyFound = 1; gone = 2 }; Verify = @{ read = 3 } }; Is = '2 messages moved or deleted by others, 1 message only found in Recoverable Items' }
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Held = 2 }; Is = '2 messages held back by the plan' }
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Unusable = 'the plan cannot be used' }; Is = 'the plan cannot be used' }
@@ -486,6 +543,36 @@ Describe 'Closing an incident' {
         $null = Add-IncidentEntry -Incident $script:Case.Incident -Type VERIFY -With @{ of = $was.of; plan = 1; run = $was.run; result = 'OK'; reason = ''; counts = $was.counts; file = $was.file; sha256 = $was.sha256 }
         (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike '*goes on with an incident that was closed'
         Close-Incident -Incident $script:Case.Incident
+    }
+
+    It 'the lines below a restore have each number in words' {
+        $of = @{ Held = 0; Verify = $null; Quarantine = 'q@x'; Folder = 'f'; Deleted = @{} }
+        $all = @(Get-RestoreDetail @of -Stay 9 -Count @{ ok = 2; inbox = 3; found = 4; there = 5; gone = 6; failed = 7; notRead = 8; unknown = 10 })
+        $all | Should -Be @(
+            '2 messages are in the mailboxes again: users see them and can open them'
+            '3 messages went to the Inbox: the folder they were deleted from is gone'
+            '4 messages were found in their folders: the server did not confirm the move'
+            '5 messages were there already and were not moved'
+            '6 messages are not in Recoverable Items any more, the reason is in the list. This program does not put copies into mailboxes: an administrator can bring them back from the quarantine'
+            '7 messages were not moved, the reason is in the list'
+            '8 messages were moved and not read again yet: press Check unknown'
+            'What became of 10 messages is not known: press Check unknown'
+            '9 deleted messages were not chosen and stay deleted'
+            'This plan deletes nothing any more. To delete again press New search'
+            'The copies are in q@x, folder f'
+        )
+        @(Get-RestoreDetail @of -Stay 0 -Count @{ ok = 1 }) | Should -Be @('1 message is in the mailboxes again: users see it and can open it', 'This plan deletes nothing any more. To delete again press New search', 'The copies are in q@x, folder f')
+    }
+
+    It 'the table of a restore: what is odd comes first, and what was not chosen is not in it' {
+        $say = { param($No, $Outcome, $Code, $Inbox) New-RestoreOutcome -No $No -Outcome $Outcome -Code "$Code" -Reason "why $No" -Target ([PSCustomObject]@{ folder = '\F'; inbox = [bool]$Inbox }) }
+        $c = New-RestoreControl -Chosen @{ 1 = 1; 2 = 1; 3 = 1; 4 = 1; 5 = 1; 6 = 1 } -Outcome @{ 1 = (& $say 1 'OK'); 2 = (& $say 2 'FAILED' 'Changed'); 3 = (& $say 3 'OK' $script:RestoreFound); 4 = (& $say 4 'OK' $script:RestoreNotRead); 5 = (& $say 5 'OK' '' $true) }
+        $c.Rows = @(foreach ($n in 1..7) { [PSCustomObject]@{ no = $n; mailbox = "m$n"; folder = '\Inbox'; archive = $n -eq 1 } })
+        $t = Get-RestoreRow -Control $c
+        $t.Total | Should -Be 6
+        @($t.Rows | ForEach-Object { "$($_.No)|$($_.From)|$($_.Outcome)|$($_.Folder)|$($_.RowLevel)" }) | Should -Be @(
+            '2|\Inbox|not restored||Error', '3|\Inbox|found in its folder|\F|', '4|\Inbox|moved, not read again|\F|Warning'
+            '1|Archive \Inbox|restored|\F|', '5|\Inbox|restored|\F, its folder is gone|Warning', '6|\Inbox|not started||')
     }
 
     It 'the lines below a restore say what was never deleted and what is not known' {
