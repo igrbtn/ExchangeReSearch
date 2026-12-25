@@ -424,6 +424,16 @@ Describe 'The job of the check' {
         (& $script:Verify -Condition (New-SearchCondition -Subject 'Pay')).Count.left | Should -Be 1
     }
 
+    It 'Retry unchecked finds a message that was put back into a mailbox after its reading' {
+        & $script:Delete
+        $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } }
+        (& $script:Verify).Count.notRead | Should -Be 1
+        $script:Hook.Clear()
+        $m = $script:Mail[0]; $m.Folder = 'F1'; $m.Id = 'back'
+        $a = & $script:Verify -Rest
+        "$($a.Count.left) $($a.Count.leftIn) $($a.Count.notRead)" | Should -Be '1 1 0'
+    }
+
     It 'a hold copy stays also of a message that was only found' {
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'lost' } }
         & $script:Delete
@@ -733,12 +743,12 @@ Describe 'The job of the check' {
         & $script:Delete
         $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } }
         $null = & $script:Verify
-        $script:Hook.Clear(); $script:Calls.Clear()
+        $script:Hook.Clear()
         $script:Kept['a@x.test'].At = [datetime]::UtcNow.AddMinutes(-59)
         $script:Kept['b@x.test'].At = [datetime]::UtcNow.AddMinutes(-61)
         $a = & $script:Verify -Rest
-        $said = $script:Calls -join ','
-        "$($said -match 'FindItem a') $($said -match 'FindItem b') $($said -match 'FindItem c')" | Should -Be 'False True True'
+        $old = [datetime]::UtcNow.AddMinutes(-5)
+        ('a', 'b', 'c' | ForEach-Object { $script:Kept["$_@x.test"].At -lt $old }) -join ' ' | Should -Be 'True False False'
         "$($a.Count.read) $($a.Count.notRead) $($a.Count.left)" | Should -Be '3 0 0'
         ((ConvertTo-UtcTime $a.Count.to) - (ConvertTo-UtcTime $a.Count.from)).TotalMinutes | Should -BeGreaterThan 58
     }

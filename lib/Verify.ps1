@@ -415,9 +415,11 @@ function Invoke-PlanVerify {
     $doubt = @($list.Warnings).Count -gt 0 -or $former.Broken
     $scope = Set-VerifyScope -File $file -Row @((Select-SearchMailbox -List $list -Quarantine "$($file.Fact.quarantine)").Rows) -Progress $Progress -Control $Control -Former $former.Mailbox
     if (-not $scope.Mailbox) { throw 'none of the mailboxes that were searched is there any more' }
+    # Retry unchecked keeps readings that can be an hour old: what came since is found by its MessageId only
+    $kept = [bool]@($Progress.Values | Where-Object { $_.State -eq 'Checked' })
     Search-EwsMailboxList -Connection $Connection -Mailbox $scope.Mailbox -Condition $Condition -Progress $Progress -Control $Control -AtOnce $AtOnce -Init $Init
     $outcome = Get-CopyOutcome -Control $With.Deletion
-    $look = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Progress $Progress -Control $Control -Mailbox $scope.Mailbox -Condition $Condition -AtOnce $AtOnce -Init $Init
+    $look = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Progress $Progress -Control $Control -Mailbox $scope.Mailbox -Condition $(if ($kept) { @{} } else { $Condition }) -AtOnce $AtOnce -Init $Init
     $place = $look.Place
     # Stopped: calendar entries that were not looked for make a mailbox unchecked
     Stop-SearchControl -Control $Control -Progress $Progress

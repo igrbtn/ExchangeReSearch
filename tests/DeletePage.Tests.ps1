@@ -272,7 +272,10 @@ Describe 'While it deletes and after it' {
         $script:Hook.Clear(); $script:Calls.Clear()
         & $script:Click 'BtnVerify'
         & $script:DoVerify
-        @($script:Calls | ForEach-Object { ($_ -split ' ')[1] } | Select-Object -Unique) -join ',' | Should -Be 'c'
+        # The other two are asked for the MessageIds only
+        $intent = @([System.IO.File]::ReadAllLines((Join-Path $script:App.Incident.Record.Folder.Path 'journal.jsonl')) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -ceq 'INTENT' -and $_.action -ceq 'Verify' })
+        "$($intent.pending)" | Should -Be '3 1'
+        @($script:Calls | Where-Object { $_ -match '^(GetItem|FindFolder|FindItem) c$' }).Count | Should -BeGreaterThan @($script:Calls | Where-Object { $_ -match '^(GetItem|FindFolder|FindItem) a$' }).Count
         & $script:Look | Should -BeLike 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|*'
     }
 
