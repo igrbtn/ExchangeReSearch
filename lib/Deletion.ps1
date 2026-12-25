@@ -335,12 +335,13 @@ function Find-PlannedItem {
 }
 
 function Get-PlaceOutcome {
-    # The outcome of a message by the place it was found at. Deleted by this program is only what it was going to delete
+    # The outcome of a message by the place it was found at. Only what this program was going to delete can
+    # be OK, and with a code of its own: its owner may have moved it, and left the same trace
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$No, [Parameter(Mandatory)]$Place, $Former)
     switch ($Place.Place) {
         'Recoverable' {
-            if ($Former.intent -eq $true) { New-DeleteOutcome -No $No -Outcome OK -Reason 'found in Recoverable Items and in no folder' -Former $Former }
+            if ($Former.intent -eq $true) { New-DeleteOutcome -No $No -Outcome OK -Code $script:OnlyFound -Reason 'found in Recoverable Items and in no folder. The server did not confirm the deletion' -Former $Former }
             else { New-DeleteOutcome -No $No -Outcome 'MOVED OR GONE' -Code 'InRecoverable' -Reason 'somebody else has deleted it: it is in Recoverable Items' -Former $Former }
         }
         'Elsewhere' { New-DeleteOutcome -No $No -Outcome 'MOVED OR GONE' -Code 'Moved' -Reason "it is not at its place any more: $($Place.Text)" -Former $Former }
@@ -600,13 +601,14 @@ function Write-DeleteEvent {
         foreach ($i in $Work[$box]) { $o = $c.Outcome[[int]$i.no]; $n[$(if ($o) { $o.outcome } else { 'NOT STARTED' })]++ }
         "${box}: $(@(foreach ($name in $script:CopyOutcomes) { if ($n[$name]) { "$name $($n[$name])" } }) -join ', ')"
     }
-    Write-WindowsEvent -Kind DELETED -Text "$Plan. Moved to Recoverable Items $($c.Ok), failed $($c.Failed), unknown $($c.Unknown), moved or gone $($c.Gone), not started $($c.NotStarted). Operator $(Get-OperatorName)." -Line ([string[]]@($lines)) -Warning:($c.Ok -ne $c.Total)
+    Write-WindowsEvent -Kind DELETED -Text "$Plan. Moved to Recoverable Items $($c.Ok - $c.OnlyFound), found there without an answer of the server $($c.OnlyFound), failed $($c.Failed), unknown $($c.Unknown), moved or gone $($c.Gone), not started $($c.NotStarted). Operator $(Get-OperatorName)." -Line ([string[]]@($lines)) -Warning:($c.Ok -ne $c.Total)
 }
 
 function Get-DeleteCount {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Control)
-    [ordered]@{ total = [int]$Control.Total; ok = [int]$Control.Ok; failed = [int]$Control.Failed; unknown = [int]$Control.Unknown; gone = [int]$Control.Gone; notStarted = [int]$Control.NotStarted; noCopy = [int]$Control.Without.Count }
+    # onlyFound: of ok, those the server did not confirm
+    [ordered]@{ total = [int]$Control.Total; ok = [int]$Control.Ok; onlyFound = [int]$Control.OnlyFound; failed = [int]$Control.Failed; unknown = [int]$Control.Unknown; gone = [int]$Control.Gone; notStarted = [int]$Control.NotStarted; noCopy = [int]$Control.Without.Count }
 }
 
 # --- Before the start --------------------------------------------------------
@@ -804,13 +806,14 @@ function Get-DeleteState {
     }
     if ($Damage) { $r.State = 'Not known'; $r.Text = 'Not known what happened to these messages: the journal goes on with entries of a newer version, or it is damaged'; return $r }
     $open = $c.failed + $c.notStarted
+    $sure = $c.ok - [int]$c.onlyFound
     $r.CanCheck = $c.unknown -gt 0
     $r.CanContinue = $open -gt 0 -and $Unlooked -eq 0
     $r.CanVerify = $true
     $v = $Verify
     if (-not $v) {
         $r.State = 'Interrupted'
-        $r.Text = "Interrupted: $($c.ok) deleted, $($c.notStarted) not started, $($c.unknown) unknown$(if ($c.failed) { ", $($c.failed) failed" })$(if ($c.gone) { ", $($c.gone) not at their place" })$(if (-not $c.notStarted -and -not $c.unknown) { '. The mailboxes were not checked again yet' })"
+        $r.Text = "Interrupted: $sure deleted, $(if ($c.onlyFound) { "$($c.onlyFound) found in Recoverable Items, " })$($c.notStarted) not started, $($c.unknown) unknown$(if ($c.failed) { ", $($c.failed) failed" })$(if ($c.gone) { ", $($c.gone) not at their place" })$(if (-not $c.notStarted -and -not $c.unknown) { '. The mailboxes were not checked again yet' })"
         return $r
     }
     $r.CanShowSimilar = $v.similar -gt 0
@@ -830,7 +833,7 @@ function Get-DeleteState {
     if ($v.similar) { $r.State = 'Done, similar left'; $r.Text = "0 left. $(Format-Count $v.similar message) with a similar MessageId $(if ($v.similar -eq 1) { 'was' } else { 'were' }) not touched"; return $r }
     if ($v.copies) { $r.State = 'Done, copies left'; $r.Level = ''; $r.Text = "0 left. $(Format-Count $v.copies message) in folders of quarantine copies $(if ($v.copies -eq 1) { 'was' } else { 'were' }) not touched$(if ($v.leftOut) { ". $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator" })"; return $r }
     if ($v.leftOut) { $r.State = 'Done, partial scope'; $r.Level = ''; $r.Text = "0 left in the checked mailboxes. $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator"; return $r }
-    $r.State = 'Done'; $r.Level = 'Ok'; $r.Text = "Removed: $(Format-Count $c.ok message) from $(Format-Count $v.removedIn mailbox), 0 left"
+    $r.State = 'Done'; $r.Level = 'Ok'; $r.Text = "$(@(if ($sure -or -not $c.onlyFound) { "Removed: $(Format-Count $sure message) from $(Format-Count $v.removedIn mailbox)" }; if ($c.onlyFound) { "$(Format-Count $c.onlyFound message) found in Recoverable Items" }) -join ', '), 0 left"
     $r
 }
 
@@ -847,10 +850,12 @@ function Get-DeleteDetail {
         # The same day is named once
         if ($from -and "$to".Substring(0, 10) -ceq $from.Substring(0, 10)) { $to = & $time $v.to 'HH:mm' }
         "Checked$(if ($from) { " from $from to $to" }): $($v.read) of $(Format-Count $v.scope mailbox) $(if ($Unit) { "in $Unit" } else { 'of the organization' }), with their archives. Not in it: the quarantine and public folders"
+        if ($v.notAsked) { "The other mailboxes were not searched for $(Format-Count $v.notAsked message) by the MessageId: that is done for at most $script:VerifyMostIds different ones" }
         if ($v.added) { "$(Format-Count $v.added mailbox) $(& $many $v.added 'has' 'have') come since the search, $([int]$v.addedRead) of them $(& $many ([int]$v.addedRead) 'was' 'were') checked too" }
     }
     if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not deleted, the reason is in the list of the messages" }
     if ($c.notStarted -and $v) { "$(Format-Count $c.notStarted message) $(& $many $c.notStarted 'was' 'were') not started" }
+    if ($c.onlyFound) { "$(Format-Count $c.onlyFound message) $(& $many $c.onlyFound 'lies' 'lie') in Recoverable Items, but the server did not confirm that this program put $(& $many $c.onlyFound 'it' 'them') there" }
     if ($c.unknown -and $v) { "What became of $(Format-Count $c.unknown message) is not known: press Check unknown" }
     if ($c.noCopy) { "$(Format-Count $c.noCopy message) $(& $many $c.noCopy 'has' 'have') no proven copy and $(& $many $c.noCopy 'was' 'were') not deleted$(if ($v.noCopyGone) { ". $($v.noCopyGone) of them $(& $many $v.noCopyGone 'is' 'are') not in the mailbox any more: moved or deleted by somebody else" })" }
     if ($v) {
@@ -898,7 +903,7 @@ function Get-DeleteRow {
         $what = if ($o) { $o.outcome } else { 'NOT STARTED' }
         $none = $Control.Without.ContainsKey($no)
         [PSCustomObject]@{
-            RowKey = "$no"; No = $no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Outcome = $(if ($none) { 'stays, no proven copy' } else { $words[$what] })
+            RowKey = "$no"; No = $no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Outcome = $(if ($none) { 'stays, no proven copy' } elseif ($what -ceq 'OK' -and $o.code -ceq $script:OnlyFound) { 'in Recoverable Items' } else { $words[$what] })
             Reason = $(if ($none) { 'only a message with a proven copy is deleted' } else { "$($o.reason)" }); Code = "$($o.code)"
             RowLevel = $(if ($none) { 'Warning' } else { switch -CaseSensitive ($what) { 'OK' { '' } 'NOT STARTED' { '' } 'FAILED' { 'Error' } default { 'Warning' } } })
         }
@@ -915,7 +920,8 @@ function Get-DeleteNumber {
     $warn = { param($n) if ($n) { 'Warning' } else { '' } }
     & $row 'Messages of the plan' ($c.Total + $c.Without.Count)
     & $row 'Without a proven copy, they stay' $c.Without.Count (& $warn $c.Without.Count)
-    & $row 'Deleted' $c.Ok
+    & $row 'Deleted' ($c.Ok - $c.OnlyFound)
+    if ($c.OnlyFound) { & $row 'In Recoverable Items, not confirmed' $c.OnlyFound }
     & $row 'Not deleted' $c.Failed (& $warn $c.Failed)
     & $row 'Not known whether deleted' $c.Unknown (& $warn $c.Unknown)
     & $row 'Moved or deleted by others' $c.Gone (& $warn $c.Gone)

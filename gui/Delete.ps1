@@ -259,7 +259,7 @@ function Complete-DeleteRun {
     $d.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-DeleteCount -Control $c
     $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } elseif ($n.ok -eq $n.total -and -not $n.noCopy) { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($check) { 'Check deleted' } else { 'Delete' }) -Target $d.Target -Result $result -Details "deleted $($n.ok) of $($n.total), failed $($n.failed), unknown $($n.unknown), moved or gone $($n.gone), not started $($n.notStarted), without a proven copy $($n.noCopy)$(if ($d.Reason) { "; $($d.Reason)" })" }
+    try { Write-ShellLog -Action $(if ($check) { 'Check deleted' } else { 'Delete' }) -Target $d.Target -Result $result -Details "deleted $($n.ok - $n.onlyFound) of $($n.total)$(if ($n.onlyFound) { ", found in Recoverable Items without an answer of the server $($n.onlyFound)" }), failed $($n.failed), unknown $($n.unknown), moved or gone $($n.gone), not started $($n.notStarted), without a proven copy $($n.noCopy)$(if ($d.Reason) { "; $($d.Reason)" })" }
     catch { $d.Note = "The outcome of the deletion is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)) { return }
     $d.Drawn = ''
@@ -468,7 +468,9 @@ function Get-FormerText {
     # Below the search itself: what stands in its tables is from before the deletion
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan)
-    "These are the findings from before the deletion. Of them $(Format-Count ([int]$Delete.Control.Ok) message) $(if ($Delete.Control.Ok -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
+    $found = [int]$Delete.Control.OnlyFound
+    $sure = [int]$Delete.Control.Ok - $found
+    "These are the findings from before the deletion. Of them $(Format-Count $sure message) $(if ($sure -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($found) { ", $found found in Recoverable Items" })$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
 }
 
 function Switch-DeleteTable {

@@ -430,8 +430,8 @@ Describe 'When the server does not simply say yes' {
     AfterEach { Close-Incident -Incident $script:Case.Incident }
 
     It 'a lost answer: the batch is unknown and no other one is begun: <Name>' -TestCases @(
-        @{ Name = 'it was carried out'; What = 'lost'; First = 'OK - -'; Second = 'OK - -'; Lies = 'a:i1-r@R1 b:i2@F1 c:i3@F1' }
-        @{ Name = 'it was not'; What = 'silent'; First = 'UNKNOWN:StillThere - -'; Second = 'NOT STARTED:StillThere - -'; Lies = 'a:i1@F1 b:i2@F1 c:i3@F1' }
+        @{ Name = 'it was carried out'; What = 'lost'; First = 'OK:OnlyFound - -'; Second = 'OK:OnlyFound - -'; End = 'OK:OnlyFound OK OK'; Lies = 'a:i1-r@R1 b:i2@F1 c:i3@F1' }
+        @{ Name = 'it was not'; What = 'silent'; First = 'UNKNOWN:StillThere - -'; Second = 'NOT STARTED:StillThere - -'; End = 'OK OK OK'; Lies = 'a:i1@F1 b:i2@F1 c:i3@F1' }
     ) {
         $script:What = $What
         $script:Hook.DeleteItem = { $script:What }
@@ -456,8 +456,14 @@ Describe 'When the server does not simply say yes' {
         & $script:Requests | Should -Be 1
         # Continue takes what is left, and nothing twice
         & $script:Delete
-        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Fate | Should -Be $End
         & $script:Lies | Should -Be 'a:i1-r@R1 b:i2-r@R1 c:i3-r@R1'
+        # Who has put it there is known after a restart too
+        $n = Get-DeleteCount -Control $script:Case.Control
+        $null = & $script:Reopen
+        & $script:Fate | Should -Be $End
+        $m = Get-DeleteCount -Control $script:Case.Control
+        "$($n.ok) $($n.onlyFound) $($m.ok) $($m.onlyFound)" | Should -Be $(if ($What -eq 'lost') { '3 1 3 1' } else { '3 0 3 0' })
     }
 
     It 'fewer answers than asked: which one is missing is not known, so all of them are' {
@@ -469,7 +475,7 @@ Describe 'When the server does not simply say yes' {
         $script:Case.Control.Lost | Should -BeLike 'the server answered for 1 of 2 messages*'
         $script:Hook.Clear()
         & $script:Delete -Check
-        & $script:Fate | Should -Be 'OK OK -'
+        & $script:Fate | Should -Be 'OK:OnlyFound OK:OnlyFound -'
     }
 
     It 'an error among the answers: each message is looked for, whatever the order of the answers' {
@@ -478,7 +484,7 @@ Describe 'When the server does not simply say yes' {
         # The first is refused, and the answers come the other way round
         Mock Send-Deletion { $script:Mail[1].Id = 'i2-r'; $script:Mail[1].Folder = 'R1'; [PSCustomObject]@{ Code = 'NoError'; Text = '' }; [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no right' } } -ParameterFilter { $Mailbox -like 'a*' }
         & $script:Delete
-        & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK OK'
+        & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK:OnlyFound OK'
         & $script:Why 1 | Should -Be 'the server did not delete it: no right'
     }
 
@@ -502,7 +508,7 @@ Describe 'When the server does not simply say yes' {
         $script:What = $What
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { $script:Mail[0].Id = 'i1-r'; $script:Mail[0].Folder = 'R1'; "fault:$script:What" } }
         & $script:Delete
-        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Fate | Should -Be 'OK:OnlyFound OK OK'
         & $script:Requests | Should -Be 3
     }
 
@@ -545,7 +551,7 @@ Describe 'When the server does not simply say yes' {
         & $script:Fate | Should -Be 'NOT STARTED:StillThere - -'
         $script:Mail[0].Id = 'i1-r'; $script:Mail[0].Folder = 'R1'
         & $script:Delete
-        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Fate | Should -Be 'OK:OnlyFound OK OK'
         & $script:Requests | Should -Be 3
     }
 
@@ -565,7 +571,7 @@ Describe 'When the server does not simply say yes' {
         & $script:Fate | Should -Be 'UNKNOWN:NotFound OK'
         $script:Hook.Clear()
         & $script:Delete -Check
-        & $script:Fate | Should -Be 'OK OK'
+        & $script:Fate | Should -Be 'OK:OnlyFound OK'
     }
 
     It 'refused, then deleted by its owner: not counted as deleted by this program, <When>' -TestCases @(@{ When = 'in the same window' }, @{ When = 'after a restart' }) {
@@ -641,7 +647,7 @@ Describe 'Where a message is now' {
     AfterEach { Close-Incident -Incident $script:Case.Incident }
 
     It '<Name>' -TestCases @(
-        @{ Name = 'in Recoverable Items and in no folder: deleted'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1' }; Fate = 'OK' }
+        @{ Name = 'in Recoverable Items and in no folder: deleted'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1' }; Fate = 'OK:OnlyFound' }
         @{ Name = 'moved by its owner'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'F2' }; Fate = 'MOVED OR GONE:Moved' }
         @{ Name = 'in Recoverable Items and in a folder too'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1'; & $script:AddMail 'a@x.test' 'y' @{ Folder = 'F2' } }; Fate = 'MOVED OR GONE:Moved' }
         @{ Name = 'nowhere'; Do = { $script:Mail.RemoveAt(0) }; Fate = 'MOVED OR GONE:Nowhere' }
@@ -669,14 +675,14 @@ Describe 'Where a message is now' {
         $script:Hook.Clear()
         $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1'; $script:Mail.RemoveAt(1)
         & $script:Delete -Check
-        & $script:Fate | Should -Be 'OK MOVED OR GONE:Nowhere'
+        & $script:Fate | Should -Be 'OK:OnlyFound MOVED OR GONE:Nowhere'
     }
 
     It 'the other one of the same messages is still at its place: it is not taken for a moved one' {
         & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'))
         $script:Hook.DeleteItem = { 'odd:ErrorAccessDenied' }
         & $script:Delete
-        & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK'
+        & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK:OnlyFound'
     }
 
     It 'a calendar entry is found by its meeting' {
@@ -685,7 +691,7 @@ Describe 'Where a message is now' {
         & $script:Delete
         $script:Hook.Clear()
         & $script:Delete -Check
-        & $script:Fate | Should -Be 'OK'
+        & $script:Fate | Should -Be 'OK:OnlyFound'
     }
 
     It 'without a MessageId and a SearchKey nothing is claimed' {
@@ -729,7 +735,7 @@ Describe 'Where a message is now' {
         & $script:Delete
         $script:Hook.Clear()
         & $script:Delete -Check
-        & $script:Fate | Should -Be 'OK'
+        & $script:Fate | Should -Be 'OK:OnlyFound'
     }
 
     It 'deleted by somebody else, without an intent of this incident: not counted as deleted' {
@@ -763,7 +769,7 @@ Describe 'The program was killed' {
             & $script:Delete -Check
         }
         & $script:Delete
-        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Fate | Should -Be $(if ($Carried) { 'OK:OnlyFound OK OK' } else { 'OK OK OK' })
         & $script:Lies | Should -Be 'a:i1-r@R1 b:i2-r@R1 c:i3-r@R1'
         $script:Deleted -join ',' | Should -Be 'a i1,b i2,c i3'
     }
@@ -888,6 +894,31 @@ Describe 'States of a deletion' {
     It 'Done, similar left' { & $script:State @{ ok = 11 } @{ similar = 1; leftOut = 1 } | Should -Be 'Done, similar left|0 left. 1 message with a similar MessageId was not touched|Warning|Check again,Show similar' }
     It 'Done, copies left' { & $script:State @{ ok = 11 } @{ copies = 2 } | Should -Be 'Done, copies left|0 left. 2 messages in folders of quarantine copies were not touched||Check again' }
     It 'Done, partial scope' { & $script:State @{ ok = 11 } @{ leftOut = 1 } | Should -Be 'Done, partial scope|0 left in the checked mailboxes. 1 mailbox was left out by the operator||Check again' }
+    It 'removed is only what the server has confirmed: <Name>' -TestCases @(
+        @{ Name = 'one was only found'; Count = @{ ok = 11; onlyFound = 1 }; Is = 'Removed: 10 messages from 9 mailboxes, 1 message found in Recoverable Items, 0 left' }
+        @{ Name = 'all of them'; Count = @{ ok = 11; onlyFound = 11 }; Is = '11 messages found in Recoverable Items, 0 left' }
+    ) {
+        & $script:State $Count @{} | Should -Be "Done|$Is|Ok|Check again"
+        & $script:State @{ ok = 5; onlyFound = 2; notStarted = 6 } | Should -BeLike '*|Interrupted: 3 deleted, 2 found in Recoverable Items, 6 not started, 0 unknown|*'
+        @(Get-DeleteDetail -Count @{ ok = 5; onlyFound = 2 } -Quarantine 'q' -Folder 'f')[0] | Should -Be '2 messages lie in Recoverable Items, but the server did not confirm that this program put them there'
+    }
+    It 'the tables name what the server did not confirm, and the numbers follow each outcome' {
+        $c = New-DeleteControl -Messages 3 -Copy @{ 1 = (New-CopyOutcome -No 1 -Outcome OK); 2 = (New-CopyOutcome -No 2 -Outcome OK); 3 = (New-CopyOutcome -No 3 -Outcome OK) } -Outcome @{ 1 = (New-DeleteOutcome -No 1 -Outcome OK -Code OnlyFound); 2 = (New-DeleteOutcome -No 2 -Outcome OK) }
+        $c.Rows = @(1..3 | ForEach-Object { [PSCustomObject]@{ no = $_; mailbox = 'a'; folder = 'x' } })
+        (@((Get-DeleteRow -Control $c).Rows | ForEach-Object { "$($_.No)=$($_.Outcome)" }) -join ',') | Should -Be '1=in Recoverable Items,2=deleted,3=not started'
+        $number = { (@(Get-DeleteNumber -Control $c -Fact ([PSCustomObject]@{ quarantine = 'q'; incident = 'INC-2026-0001'; plan = 1 }) -Sha256 ('A' * 64) | Where-Object { $_.Name -in 'Deleted', 'In Recoverable Items, not confirmed' } | ForEach-Object { $_.Value }) -join ' ') }
+        & $number | Should -Be '1 1'
+        Set-CopyOutcome -Control $c -Outcome (New-DeleteOutcome -No 3 -Outcome OK -Code OnlyFound)
+        & $number | Should -Be '1 2'
+        Set-CopyOutcome -Control $c -Outcome (New-DeleteOutcome -No 1 -Outcome OK)
+        & $number | Should -Be '2 1'
+        (Copy-CopyControl -Control $c).OnlyFound | Should -Be 1
+    }
+    It 'the details say when the other mailboxes were not searched by the MessageId' {
+        $t = @(Get-DeleteDetail -Count @{ ok = 300 } -Verify @{ scope = 1; read = 1; notAsked = 300 } -Quarantine 'q' -Folder 'f') -join "`n"
+        $t | Should -Match 'The other mailboxes were not searched for 300 messages by the MessageId: that is done for at most 200 different ones'
+        @(Get-DeleteDetail -Count @{ ok = 3 } -Verify @{ scope = 1; read = 1; notAsked = 0 } -Quarantine 'q' -Folder 'f') -join "`n" | Should -Not -Match 'MessageId'
+    }
     It 'Done: the only green one' { & $script:State @{ ok = 11 } @{} | Should -Be 'Done|Removed: 11 messages from 9 mailboxes, 0 left|Ok|Check again' }
     It 'Done offers no Continue, also when some were not started or failed: they are not there any more' {
         & $script:State @{ ok = 9; failed = 1; notStarted = 1 } @{} | Should -Not -Match 'Continue|Retry failed'

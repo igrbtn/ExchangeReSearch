@@ -34,6 +34,8 @@ $script:InvitationClass = 'IPM.Schedule.Meeting.*'
 $script:InvitationHeader = 'X-MS-Exchange-MessageSentRepresentingType: 1'
 # To be looked at: first in the table
 $script:CopyOdd = 'FAILED', 'UNKNOWN', 'MOVED OR GONE'
+# Code of a deletion that is OK although the server never confirmed it: the message lies in Recoverable Items
+$script:OnlyFound = 'OnlyFound'
 $script:CopyOutcomes = 'OK', 'FAILED', 'UNKNOWN', 'MOVED OR GONE', 'NOT STARTED'
 
 # --- Before the start --------------------------------------------------------
@@ -551,7 +553,7 @@ function New-CopyControl {
     # What the job shares with the window: the messages, their outcomes and the numbers of both
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$Total, [hashtable]$Outcome = @{})
-    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; Odd = @{}; Ready = $null })
+    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; OnlyFound = 0; Odd = @{}; Ready = $null })
     # Not one by one with Set-CopyOutcome: with thousands of them the window would wait
     $of = @{ Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = 0 }
     foreach ($o in $Outcome.Values) {
@@ -560,6 +562,7 @@ function New-CopyControl {
         if ($script:CopyOdd -ccontains $o.outcome -or $o.extra) { $c.Odd[[int]$o.no] = $true }
         if ($o.bad) { $c.Bad += @($o.bad).Count }
         if ($o.outcome -ceq 'OK' -and $o.proof -ceq 'one header more') { $c.Marked++ }
+        if ($o.outcome -ceq 'OK' -and $o.code -ceq $script:OnlyFound) { $c.OnlyFound++ }
     }
     $of.NotStarted += $Total - $Outcome.Count
     foreach ($name in $of.Keys) { $c[$name] = $of[$name] }
@@ -573,7 +576,7 @@ function Copy-CopyControl {
     param([Parameter(Mandatory)][hashtable]$Control)
     $c = New-CopyControl -Total $Control.Total
     Invoke-SearchLocked $Control {
-        foreach ($name in 'Ok', 'Failed', 'Unknown', 'Gone', 'NotStarted', 'Bad', 'Marked') { $c[$name] = $Control[$name] }
+        foreach ($name in 'Ok', 'Failed', 'Unknown', 'Gone', 'NotStarted', 'Bad', 'Marked', 'OnlyFound') { $c[$name] = $Control[$name] }
         $c.Outcome = $Control.Outcome.Clone(); $c.Odd = $Control.Odd.Clone()
     }
     $c
@@ -593,7 +596,10 @@ function Set-CopyOutcome {
         $Control[(Get-OutcomeCount "$($old.outcome)")]--
         $Control[(Get-OutcomeCount "$($Outcome.outcome)")]++
         $Control.Bad += @($Outcome.bad).Count - $(if ($old) { @($old.bad).Count } else { 0 })
-        foreach ($x in @($old, -1), @($Outcome, 1)) { if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] } }
+        foreach ($x in @($old, -1), @($Outcome, 1)) {
+            if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] }
+            if ($x[0].outcome -ceq 'OK' -and $x[0].code -ceq $script:OnlyFound) { $Control.OnlyFound += $x[1] }
+        }
         $Control.Outcome[[int]$Outcome.no] = $Outcome
         if ($script:CopyOdd -ccontains $Outcome.outcome -or $Outcome.extra) { $Control.Odd[[int]$Outcome.no] = $true } else { $Control.Odd.Remove([int]$Outcome.no) }
         $Control.Changes++

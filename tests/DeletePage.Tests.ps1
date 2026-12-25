@@ -292,13 +292,13 @@ Describe 'While it deletes and after it' {
         $script:Asked.Count | Should -Be 1
         $script:OpLog[-1] | Should -BeLike 'Check deleted|*|STARTED|looking for 2 messages without a known outcome*'
         & $script:DoDelete
-        & $script:Look | Should -Be 'Interrupted: 2 deleted, 1 not started, 0 unknown|Warning|Continue...,Check again,Back to the search,New search'
+        & $script:Look | Should -Be 'Interrupted: 0 deleted, 2 found in Recoverable Items, 1 not started, 0 unknown|Warning|Continue...,Check again,Back to the search,New search'
         & $script:Ask 'BtnContinueDelete' (& $script:Answer 1 1)
         (& $script:LastJob 'DeleteCheck').Request.Parameters.With | ForEach-Object { "$($_.No -join ',') $($_.Begun)" } | Should -Be '3 True'
         $script:Asked[-1].Number | Should -Be '1'
         & $script:DoDelete
         & $script:DoVerify
-        & $script:Look | Should -BeLike 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|*'
+        & $script:Look | Should -BeLike 'Removed: 1 message from 1 mailbox, 2 messages found in Recoverable Items, 0 left|Ok|*'
         & $script:Sent | Should -Be 2
         (@(& $script:Journal | Where-Object type -In 'RESUMED', 'CONFIRMED' | ForEach-Object { "$($_.type) $($_.run)" }) -join ',') | Should -Be 'CONFIRMED 1,CONFIRMED 2,RESUMED 3,CONFIRMED 3,RESUMED 4,CONFIRMED 4'
     }
@@ -611,7 +611,9 @@ Describe 'Closing the window and the next start' {
         & $script:DoDelete
         $script:Deleted -join ',' | Should -Be 'b i2'
         & $script:DoVerify
-        & $script:Look | Should -BeLike 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|*'
+        & $script:Look | Should -BeLike 'Removed: 1 message from 1 mailbox, 2 messages found in Recoverable Items, 0 left|Ok|*'
+        $script:OpLog -join "`n" | Should -BeLike '*deleted 0 of 3, found in Recoverable Items without an answer of the server 2,*'
+        Get-FormerText -Delete $script:App.Incident.Record.Delete -Plan @{ Number = 1 } | Should -BeLike '*Of them 1 message was deleted by plan 1, 2 found in Recoverable Items: press Show plan'
     }
 
     It 'a damaged list of the check takes the check away, not the incident' {
