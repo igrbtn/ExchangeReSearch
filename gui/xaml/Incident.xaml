@@ -190,7 +190,7 @@
               <DataGridTextColumn Header="Planned" Binding="{Binding Planned}" Width="68" MinWidth="68" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Copied" Binding="{Binding Copied}" Width="62" MinWidth="62" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Deleted" Binding="{Binding Deleted}" Width="66" MinWidth="66" ElementStyle="{StaticResource CellNumber}"/>
-              <DataGridTextColumn Header="Left" Binding="{Binding Left}" Width="78" MinWidth="78" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Left" Binding="{Binding Left}" Width="92" MinWidth="92" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Recoverable" Binding="{Binding Recoverable}" Width="92" MinWidth="92" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="100" MinWidth="95" ElementStyle="{StaticResource CellState}"/>
               <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.4*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
