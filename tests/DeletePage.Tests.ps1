@@ -463,6 +463,28 @@ Describe 'While it deletes and after it' {
         $script:Tab.LblDetail.Text | Should -BeLike '*These are the findings from before the deletion. Of them 3 messages were deleted by plan 1: press Show plan*'
     }
 
+    It 'back at the search, what is not known is not kept silent' {
+        & $script:Ready; & $script:Ask
+        $script:Hook.DeleteItem = { 'lost' }
+        & $script:DoDelete
+        $script:Hook.Clear()
+        & $script:Click 'BtnBack'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Of them 0 messages were deleted by plan 1, and of 2 it is not known: press Show plan*'
+    }
+
+    It 'the jobs of deletion and check have the Exchange session, and the list learns whether its connection broke' {
+        & $script:Ready; & $script:Ask
+        (& $script:Job 'Delete').Request.NoExchange | Should -Not -BeTrue
+        & $script:DoDelete
+        $r = (& $script:Job 'Check again').Request
+        $r.NoExchange | Should -Not -BeTrue
+        Mock Invoke-PlanVerify { $script:GotLink = $Link.Mark }
+        $ExchangeReSearchLink = @{ Mark = 'link' }
+        $with = $r.Parameters
+        & $r.ScriptBlock @with
+        $script:GotLink | Should -Be 'link'
+    }
+
     It 'a job that breaks says why and can go on' {
         & $script:Ready
         & $script:Ask

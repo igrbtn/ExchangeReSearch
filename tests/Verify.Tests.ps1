@@ -10,8 +10,7 @@ BeforeAll {
     $script:Row = { param([hashtable]$With) [PSCustomObject]$With }
     # A plan: a, b and c were searched, d was left out by the operator. a has two messages of it
     $script:File = {
-        param([string]$Doubt)
-        [PSCustomObject]@{ Fact = [PSCustomObject]@{ doubt = $Doubt }; Rows = @(
+        [PSCustomObject]@{ Fact = [PSCustomObject]@{ doubt = 'of the first search' }; Rows = @(
             foreach ($a in 'a', 'b', 'c') { & $script:Row @{ t = 'mailbox'; address = "$a@x.test"; state = 'read'; hold = $(switch ($a) { 'a' { 'yes' } 'b' { 'not known' } default { 'no' } }) } }
             & $script:Row @{ t = 'mailbox'; address = 'd@x.test'; state = 'left out'; hold = 'no' }
             & $script:Row @{ t = 'item'; no = 1; mailbox = 'a@x.test'; itemId = 'i1'; searchKey = 'K1'; messageId = '<a@x.test>' }
@@ -23,13 +22,18 @@ BeforeAll {
     $script:Left = { param([string]$Id, [string]$Key = 'K0', [hashtable]$With = @{}) $i = @{ ItemId = $Id; SearchKey = $Key; MessageId = '<a@x.test>'; InRecoverable = $false; InArchive = $false; FolderPath = '\Inbox' }; foreach ($k in $With.Keys) { $i[$k] = $With[$k] }; [PSCustomObject]$i }
     # What the check finds: Found and NotExact by mailbox, Bad: a mailbox that was not read
     $script:Result = {
-        param([hashtable]$Found = @{}, [hashtable]$NotExact = @{}, [string]$Bad, [string]$Doubt, [string[]]$Without = @(), [hashtable]$Place = @{}, [string[]]$Added = @(), [hashtable]$Fate = @{})
+        param([hashtable]$Found = @{}, [hashtable]$NotExact = @{}, [string]$Bad, [string]$Doubt, [string[]]$Without = @(), [hashtable]$Place = @{}, [string[]]$Added = @(), [hashtable]$Fate = @{}, [hashtable]$Other = @{}, [hashtable]$Unlooked = @{}, [hashtable]$Renamed = @{}, [hashtable]$Copy = @{ 1 = (New-DeleteOutcome -No 1 -Outcome OK); 2 = (New-DeleteOutcome -No 2 -Outcome OK); 3 = (New-DeleteOutcome -No 3 -Outcome OK) })
         $progress = @{}
         foreach ($a in 'a', 'b', 'c') { if ($a -in $Without) { continue }; $r = New-MailboxResult -Address "$a@x.test"; $r.Found = @($Found[$a]); $r.NotExact = @($NotExact[$a]); if ($a -ceq $Bad) { $r.Reason = 'no right' } else { $r.State = 'Checked' }; $progress["$a@x.test"] = $r }
         $ok = @{}; foreach ($n in 1..3) { $ok[$n] = New-DeleteOutcome -No $n -Outcome OK }
         $all = $ok.Clone(); foreach ($n in $Fate.Keys) { $all[$n] = New-DeleteOutcome -No $n -Outcome $Fate[$n] }
         foreach ($a in $Added) { $r = New-MailboxResult -Address $a; $r.State = 'Checked'; $r.Found = @($Found[$a]); $progress[$a] = $r }
-        Get-VerifyResult -File (& $script:File $Doubt) -Progress $progress -Outcome $all -Copy $ok -Place $Place -Added $Added
+        $file = & $script:File
+        $at = Find-DeletedMessage -File $file -Outcome $all -Progress $progress
+        foreach ($n in $Place.Keys) { $at[$n] = $Place[$n] }
+        $r = Get-VerifyResult -File $file -Progress $progress -Outcome $all -Copy $Copy -Look @{ Place = $at; Other = $Other; Unlooked = $Unlooked } -Scope @{ Added = @(foreach ($a in $Added) { [PSCustomObject]@{ Address = $a; Guid = "g-$a" } }); Renamed = $Renamed }
+        $r.Count.doubt = [bool]$Doubt
+        $r
     }
     $script:Is = { param($R) (@($R.Rows | ForEach-Object { "$($_.address -replace '@.*')=$($_.state)" }) -join ' ') }
     $script:StateOf = { param($R, [int]$Unknown = 0) $s = Get-DeleteState -Count @{ total = 3; ok = 3 - $Unknown; failed = 0; unknown = $Unknown; gone = 0; notStarted = 0; noCopy = 0 } -Verify $R.Count; "$($s.State)|$($s.Level)" }
@@ -88,17 +92,56 @@ Describe 'What the check finds' {
 
     It 'a mailbox that is new since the search is counted, checked and named' {
         $r = & $script:Result -Added 'n@x.test' -Found @{ 'n@x.test' = @(& $script:Left 'x') }
-        "$($r.Count.scope) $($r.Count.read) $($r.Count.added) $($r.Count.left)" | Should -Be '5 4 1 1'
+        "$($r.Count.scope) $($r.Count.read) $($r.Count.added) $($r.Count.addedRead) $($r.Count.left)" | Should -Be '5 4 1 1 1'
+        (& $script:Result -Added 'n@x.test' -Unlooked @{ 'n@x.test' = 'x' }).Count.addedRead | Should -Be 0
         $r.Rows[-1].reason | Should -BeLike 'new since the search*'
     }
 
     It 'how many of the deleted messages are in Recoverable Items: each stands for one, and what lay there before for none' {
-        $bin = @{ InRecoverable = $true }
+        $bin = @{ InRecoverable = $true; FolderPath = '\Deletions' }
         $r = & $script:Result -Found @{ a = @((& $script:Left 'r1' 'K1' $bin), (& $script:Left 'r2' 'K1' $bin), (& $script:Left 'r3' 'K7' $bin)); b = @(& $script:Left 's1' 'K1' $bin) }
         "$($r.Count.recoverable) $($r.Count.inBin)" | Should -Be '4 1'
         # Deleted, but its subject was changed before: the search does not find it, the look by its id does
-        $r = & $script:Result -Place @{ 3 = [PSCustomObject]@{ Place = 'Recoverable'; Text = ''; Kind = ''; Ids = @() } }
+        $r = & $script:Result -Place @{ 3 = [PSCustomObject]@{ Place = 'Recoverable'; Text = ''; Kind = ''; Ids = @(); Purged = $false } }
         $r.Count.inBin | Should -Be 1
+    }
+
+    It 'only what lies in Deletions can be recovered by users: <Folder>' -TestCases @(
+        @{ Folder = '\Deletions'; Is = '1 0' }
+        @{ Folder = '\Deletions\Old'; Is = '1 0' }
+        @{ Folder = '\Purges'; Is = '0 1' }
+        @{ Folder = '\DiscoveryHolds'; Is = '0 1' }
+        @{ Folder = '\Versions'; Is = '0 0' }
+    ) {
+        $r = & $script:Result -Found @{ a = @(& $script:Left 'r1' 'K1' @{ InRecoverable = $true; FolderPath = $Folder }) }
+        "$($r.Count.inBin) $($r.Count.inPurges)" | Should -Be $Is
+        "$($r.Count.recoverable) $($r.Count.left)" | Should -Be '1 0'
+    }
+
+    It 'found in another mailbox: left there, once' {
+        $x = & $script:Left 'far'
+        $r = & $script:Result -Other @{ 'c@x.test' = @($x) }
+        "$(& $script:Is $r) $($r.Count.moved)" | Should -Be 'a=clean b=clean c=left d=left out 1'
+        $r.Rows[2].reason | Should -Be '1 moved or put back since the plan, in \Inbox'
+        # The conditions have found it too
+        (& $script:Result -Other @{ 'c@x.test' = @($x) } -Found @{ c = @($x) }).Count.left | Should -Be 1
+        # A copy of an incident is no message that is left
+        $r = & $script:Result -Other @{ 'c@x.test' = @(& $script:Left 'q' 'K0' @{ FolderPath = '\INC-2026-0004 plan 001 0123456789AB\00001 x' }) }
+        "$($r.Count.left) $($r.Count.copies)" | Should -Be '0 1'
+    }
+
+    It 'a mailbox in which nobody could look for the messages of the plan is not checked' {
+        $r = & $script:Result -Unlooked @{ 'c@x.test' = 'no right' }
+        "$(& $script:Is $r) $($r.Count.read)" | Should -Be 'a=clean b=clean c=not checked d=left out 2'
+        $r.Rows[2].reason | Should -Be 'not checked: messages of the plan could not be looked for in it: no right'
+    }
+
+    It 'a message without a copy that is gone is counted: <Place>' -TestCases @(@{ Place = 'Nowhere'; Is = 1 }, @{ Place = 'Recoverable'; Is = 1 }, @{ Place = 'There'; Is = 0 }, @{ Place = 'Unread'; Is = 0 }) {
+        $p = [PSCustomObject]@{ Place = $Place; Text = 'x'; Kind = ''; Ids = @(); Purged = $false }
+        $r = & $script:Result -Fate @{ 3 = 'NOT STARTED' } -Place @{ 3 = $p } -Copy @{ 1 = (New-DeleteOutcome -No 1 -Outcome OK); 2 = (New-DeleteOutcome -No 2 -Outcome OK) }
+        $r.Count.noCopyGone | Should -Be $Is
+        # With a copy it is told by its outcome
+        (& $script:Result -Fate @{ 3 = 'NOT STARTED' } -Place @{ 3 = $p }).Count.noCopyGone | Should -Be 0
     }
 
     It 'a similar one is named and not left, one in Recoverable Items is not' {
@@ -141,6 +184,7 @@ Describe 'The job of the check' {
         $script:Scope = @('a@x.test', 'b@x.test', 'c@x.test' | ForEach-Object { [PSCustomObject]@{ Address = $_; HasArchive = $false } })
         # The window keeps what was read
         $script:Kept = $null
+        $script:RowsOf = { param($Answer) (Read-IncidentFile -Path (Join-Path $script:Case.Incident.Path $Answer.File) -Kind verify -Sha256 $Answer.Sha256).Rows }
         $script:Verify = {
             param([hashtable]$Condition = (New-SearchCondition -MessageId 'a@x.test'), [switch]$Rest)
             $c = $script:Case
@@ -226,6 +270,136 @@ Describe 'The job of the check' {
         @(& $script:Entries)[-1].result | Should -Be 'INCOMPLETE'
     }
 
+    It 'green speaks of every message of the plan: <Name>' -TestCases @(
+        @{ Name = 'all in Recoverable Items'; Do = {}; Is = '0 0 0 0|'; Result = 'OK' }
+        @{ Name = 'one is purged by its owner'; Do = { $script:Mail.RemoveAt(1) }; Is = '0 0 0 0|'; Result = 'OK' }
+        @{ Name = 'put back with another subject'; Do = { $m = $script:Mail[1]; $m.Id = 'back'; $m.Folder = 'F1'; $m.Subject = 'note' }; Is = '1 1 0 0|b=1 moved or put back since the plan, in \Inbox'; Result = 'INCOMPLETE' }
+        @{ Name = 'put back into another mailbox with another subject'; Do = { $m = $script:Mail[1]; $m.Id = 'back'; $m.Mailbox = 'c@x.test'; $m.Folder = 'F2'; $m.Subject = 'note' }; Is = '1 1 0 0|c=1 moved or put back since the plan, in \2026'; Result = 'INCOMPLETE' }
+        @{ Name = 'gone from its own, and another mailbox cannot be looked into for it'; Do = { $script:Mail.RemoveAt(1); $script:Hook.FindItem = { param($Who, $Ask) if ($Who -like 'c*' -and "$($Ask.OuterXml)" -match 'InternetMessageId"[^>]*/><t:Constant') { 'ErrorAccessDenied' } } }; Is = '0 0 0 1|c=not checked: messages of the plan could not be looked for in it: *'; Result = 'INCOMPLETE' }
+    ) {
+        & $script:Delete
+        & $Do
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        $said = (@(& $script:RowsOf $a | Where-Object { $_.state -cne 'clean' } | ForEach-Object { "$($_.address -replace '@.*')=$($_.reason)" }) -join ' ')
+        "$($a.Count.left) $($a.Count.moved) $($a.Count.fresh) $($a.Count.notRead)|$said" | Should -BeLike $Is
+        @(& $script:Entries)[-1].result | Should -Be $Result
+        # What the program has deleted stays deleted by it
+        & $script:Fate | Should -Be 'OK OK OK'
+    }
+
+    It 'moved by its owner to another mailbox with another subject, <Name>' -TestCases @(@{ Name = 'nothing stays behind'; Bin = $false }, @{ Name = 'one stays in Recoverable Items, as Outlook does it'; Bin = $true }) {
+        $m = $script:Mail[1]
+        if ($Bin) { & $script:AddMail 'b@x.test' 'trace' @{ Folder = 'R1' } }
+        $m.Mailbox = 'c@x.test'; $m.Id = 'shared'; $m.Subject = 'note'
+        & $script:Delete
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.left) $($a.Count.moved)" | Should -Be '1 1'
+        & $script:Fate | Should -BeLike 'OK MOVED OR GONE:* OK'
+        @(& $script:RowsOf $a | Where-Object address -eq 'c@x.test')[0].reason | Should -BeLike '1 moved*'
+    }
+
+    It 'nothing is asked again for what the search has found in Recoverable Items' {
+        & $script:Delete
+        $null = & $script:Verify
+        @($script:Calls | Where-Object { $_ -like 'GetItem [abc]' }).Count | Should -BeGreaterThan 0
+        $script:Calls.Clear()
+        $null = & $script:Verify
+        @($script:Calls | Where-Object { $_ -like 'GetItem*' }).Count | Should -Be 0
+    }
+
+    It 'held back by the plan, <Name>' -TestCases @(
+        @{ Name = 'a calendar entry with another subject'; With = @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }; Do = {}; Is = '1 1 0'; Reason = '1 held back by the plan, in \Inbox' }
+        @{ Name = 'a calendar entry that was moved too'; With = @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }; Do = { $script:Mail[3].Id = 'x'; $script:Mail[3].Folder = 'F2' }; Is = '1 1 0'; Reason = '1 held back by the plan, in \2026' }
+        @{ Name = 'a calendar entry its owner has deleted'; With = @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }; Do = { $script:Mail[3].Id = 'x'; $script:Mail[3].Folder = 'R1' }; Is = '0 0 0'; Reason = '' }
+        @{ Name = 'a calendar entry that is nowhere'; With = @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }; Do = { $script:Mail.RemoveAt(3) }; Is = '0 0 1'; Reason = '*without a whole MessageId it cannot be looked for in the others' }
+        @{ Name = 'a message whose MessageId is known in part'; With = @{ Mid = "<$('y' * 254)"; Cut = $true }; Do = {}; Is = '1 1 0'; Reason = '1 held back by the plan, in \Inbox' }
+        @{ Name = 'a message whose MessageId is known in part, nowhere'; With = @{ Mid = "<$('y' * 254)"; Cut = $true }; Do = { $script:Mail.RemoveAt(3) }; Is = '0 0 1'; Reason = '*without a whole MessageId*' }
+        @{ Name = 'no mail and no MessageId, moved'; With = @{ Class = 'IPM.Contact'; Mid = '' }; Do = { $script:Mail[3].Id = 'x'; $script:Mail[3].Folder = 'F2' }; Is = '1 1 0'; Reason = '1 held back by the plan, in \2026' }
+        @{ Name = 'its mailbox gives no answer to the id'; With = @{ Class = 'IPM.Contact'; Mid = '' }; Do = { $script:Hook.GetItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } } }; Is = '0 0 1'; Reason = '*what became of 1 message of the plan is not known*' }
+    ) {
+        Close-Incident -Incident $script:Case.Incident
+        $line = [ordered]@{ t = 'skipped'; skip = 'held back'; mailbox = 'c@x.test'; itemId = 'h1'; folderId = 'F1'; folder = '\Inbox'; archive = $false; type = $(if ($With.Meet) { 'Meeting' } else { 'Message' }); meetingKey = "$($With.Meet)"; messageId = $With.Mid; cut = [bool]$With.Cut; searchKey = 'SEVMRA=='; class = "$($With.Class)" }
+        $mail = $With.Clone(); $mail.Remove('Cut'); $mail.Key = 'SEVMRA=='
+        & $script:NewDeleteCase -More @(, @('c@x.test', 'h1', $mail)) -Skip @(ConvertTo-Json -Compress $line)
+        & $script:Delete
+        $script:Mail[3].Subject = 'note'
+        & $Do
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.left) $($a.Count.heldBack) $($a.Count.notRead)" | Should -Be $Is
+        @(& $script:RowsOf $a | Where-Object address -eq 'c@x.test')[0].reason | Should -BeLike $Reason
+        (Get-StoryView -Story (& $script:Reopen)).State | Should -Be $(if ($Is[0] -eq '1') { 'Not finished' } elseif ($Is -like '*1') { 'Not proven' } else { 'Done' })
+    }
+
+    It 'what lay in Recoverable Items, is a copy, or belongs to a mailbox left out needs no answer' {
+        $row = { param($Skip, $Box, $Id) [PSCustomObject]@{ t = 'skipped'; skip = $Skip; mailbox = $Box; itemId = $Id } }
+        $f = [PSCustomObject]@{ Rows = @([PSCustomObject]@{ t = 'mailbox'; address = 'a'; state = 'read' }, [PSCustomObject]@{ t = 'mailbox'; address = 'd'; state = 'left out' }, (& $row 'in Recoverable Items' 'a' '1'), (& $row 'copy in a quarantine' 'a' '2'), (& $row 'held back' 'D' '3'), (& $row 'not mail' 'a' '4'), (& $row 'calendar entry held back' 'a' '5')) }
+        (@(Get-HeldRow -File $f | ForEach-Object { "$($_.itemId):$($_.no)" }) -join ' ') | Should -Be '4:-1 5:-2'
+    }
+
+    It 'more than <Most> MessageIds are not looked for in all mailboxes, and it says so' -TestCases @(@{ Most = 1; Not = 2 }, @{ Most = 2; Not = 0 }) {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
+        & $script:Delete
+        $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
+        $was = $script:VerifyMostIds; $script:VerifyMostIds = $Most
+        try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay') } finally { $script:VerifyMostIds = $was }
+        "$($a.Count.left) $($a.Count.notRead)" | Should -Be "0 $Not"
+        if ($Not) { @(& $script:RowsOf $a)[0].reason | Should -BeLike '*2 messages are not in their mailboxes any more. More than 1 are not looked for in the others' }
+    }
+
+    It 'the other mailboxes are asked for several MessageIds at once' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
+        & $script:Delete
+        $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
+        $script:Most = 0
+        $script:Hook.FindItem = { param($Who, $Ask) $n = @(Get-EwsNode $Ask '//t:Contains').Count; if ($n -gt $script:Most) { $script:Most = $n } }
+        $null = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        $script:Most | Should -Be 2
+    }
+
+    It 'in the other mailboxes only the whole MessageId counts, and what somebody has deleted there does not' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = 'a@x.test' }), @('c@x.test', 'i3')) -More @(@('c@x.test', 'near', @{ Mid = '<xa@x.test>' }), @('b@x.test', 'gone', @{ Mid = 'a@x.test'; Folder = 'R1' }))
+        & $script:Delete
+        $script:Mail.RemoveAt(0)
+        foreach ($m in $script:Mail) { $m.Subject = 'note' }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.left) $($a.Count.notRead)" | Should -Be '0 0'
+    }
+
+    It 'Stop while the other mailboxes are searched: nothing more is read, and it is not green' {
+        & $script:Delete
+        $script:Mail.RemoveAt(1)
+        $script:Hook.FindItem = { param($Who, $Ask) if ("$($Ask.OuterXml)" -match 'InternetMessageId"[^>]*/><t:Constant' -and $Who -like 'a*') { $script:Control.Stop = $true; $script:Control.Halted = 'stopped by the operator'; $script:Calls.Clear() } }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        $script:Calls -join ',' | Should -Not -Match ' [bc]'
+        "$($a.Count.notRead) $($a.Reason)" | Should -Be '2 stopped by the operator'
+    }
+
+    It 'after three mailboxes without an answer no other one is asked by the id' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @('a', 'b', 'c', 'd', 'e' | ForEach-Object { , @("$_@x.test", "i$_") })
+        $script:Hook.DeleteItem = { 'ErrorAccessDenied' }
+        & $script:Delete
+        $script:Hook.Clear()
+        foreach ($m in $script:Mail) { $m.Subject = 'note' }
+        $script:Scope = @('a', 'b', 'c', 'd', 'e' | ForEach-Object { [PSCustomObject]@{ Address = "$_@x.test"; HasArchive = $false } })
+        $script:Hook.GetItem = { 'silent' }
+        $script:Calls.Clear()
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        (@($script:Calls | Where-Object { $_ -like 'GetItem*' } | Select-Object -Unique) -join ',') | Should -Be 'GetItem a,GetItem b,GetItem c'
+        $a.Count.notRead | Should -Be 5
+    }
+
+    It 'the doubt of the first search is not kept when the list is whole now' {
+        & $script:Delete
+        $script:RealRead = ${function:Read-IncidentFile}
+        Mock Read-IncidentFile { $f = & $script:RealRead -Path $Path -Kind $Kind -Sha256 $Sha256; if ($Kind -eq 'plan') { $f.Fact | Add-Member doubt 'The list may not be complete' -Force }; $f }
+        (& $script:Verify).Count.doubt | Should -BeFalse
+        @(& $script:Entries)[-1].result | Should -Be 'OK'
+    }
+
     It 'an unknown one that lies in Recoverable Items gets its outcome, one the owner has deleted is not ours' {
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } else { 'lost' } }
         & $script:Delete
@@ -245,7 +419,7 @@ Describe 'The job of the check' {
         $script:Hook.Clear()
         $script:Case.Copies[1].outcome | Should -Be 'OK'
         # At its place it would be left: here nobody finds it anywhere but in the outcome
-        Mock Find-OpenMessage { @{} }
+        Mock Find-OpenMessage { @{ Place = @{}; Other = @{}; Unlooked = @{} } }
         $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
         $a = & $script:Verify
         $a.Count.left | Should -Be 0
@@ -266,7 +440,6 @@ Describe 'The job of the check' {
 
     It 'the list of mailboxes is read again: <Name>' -TestCases @(
         @{ Name = 'one is gone'; Do = { $script:Gone = @('c@x.test') }; Say = 'not checked: it is not in the list of mailboxes any more' }
-        @{ Name = 'its address belongs to another one'; Do = { $script:Boxes['c@x.test'] = @{ ExchangeGuid = 'new' } }; Say = 'not checked: its address belongs to another mailbox now' }
         @{ Name = 'nobody says whether it has an archive'; Do = { $script:Boxes['c@x.test'] = @{ ArchiveGuid = $null } }; Say = 'not checked: Exchange did not say whether it has an archive' }
     ) {
         & $script:Delete
@@ -276,6 +449,73 @@ Describe 'The job of the check' {
         $f = Read-IncidentFile -Path (Join-Path $script:Case.Incident.Path $a.File) -Kind verify
         @($f.Rows | Where-Object address -eq 'c@x.test')[0].reason | Should -Be $Say
         $script:Calls -join ',' | Should -Not -Match 'FindItem c'
+    }
+
+    It 'the address belongs to another mailbox now: that one is checked as a new one, and the mailbox of the plan is not checked' {
+        & $script:Delete
+        $script:Boxes['c@x.test'] = @{ ExchangeGuid = 'new' }
+        & $script:AddMail 'c@x.test' 'later' @{ Key = 'TkVX' }
+        $a = & $script:Verify
+        "$($a.Count.read) $($a.Count.notRead) $($a.Count.scope) $($a.Count.added) $($a.Count.left)" | Should -Be '3 1 4 1 1'
+        $rows = & $script:RowsOf $a
+        @($rows | Where-Object address -eq 'c@x.test')[0].reason | Should -Be 'not checked: its address belongs to another mailbox now'
+        @($rows | Where-Object address -eq 'c@x.test (new)')[0].reason | Should -Be 'new since the search; 1 new since the plan, in \Inbox'
+    }
+
+    It 'a mailbox of the plan has another address now: known by its GUID, checked there, and green is possible' {
+        & $script:Delete
+        $script:Gone = @('b@x.test'); $script:Boxes['b2@x.test'] = @{ ExchangeGuid = 'g-b@x.test' }
+        $script:Calls.Clear()
+        foreach ($m in $script:Mail) { if ($m.Mailbox -eq 'b@x.test') { $m.Mailbox = 'b2@x.test' } }
+        $a = & $script:Verify
+        "$($a.Count.read) $($a.Count.notRead) $($a.Count.scope) $($a.Count.added) $($a.Count.inBin)" | Should -Be '3 0 3 0 3'
+        @(& $script:RowsOf $a | Where-Object address -eq 'b@x.test')[0].reason | Should -Be 'its address is b2@x.test now'
+        @(& $script:Entries)[-1].result | Should -Be 'OK'
+        $script:Calls -join ',' | Should -Not -Match 'Find\w+ b,'
+        # Also by the id, and what is left there is found
+        $m = @($script:Mail | Where-Object Mailbox -eq 'b2@x.test')[0]; $m.Id = 'back'; $m.Folder = 'F2'; $m.Subject = 'note'
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.left) $($a.Count.moved) $($a.Count.notRead)" | Should -Be '1 1 0'
+        $script:Calls -join ',' | Should -Not -Match 'Item b,'
+    }
+
+    It 'a mailbox the operator has left out stays out also with another address' {
+        $file = [PSCustomObject]@{ Rows = @([PSCustomObject]@{ t = 'mailbox'; address = 'd@x.test'; guid = 'g-d'; state = 'left out' }) }
+        $c = New-SearchControl -Mailbox @() -Progress @{}
+        $s = Set-VerifyScope -File $file -Progress @{} -Control $c -Row @([PSCustomObject]@{ Address = 'd2@x.test'; HasArchive = $false; Fact = [PSCustomObject]@{ Guid = 'g-d'; Archive = 'no' } })
+        "$($s.Mailbox.Count) $($s.Added.Count) $($c.Queue.Count)" | Should -Be '0 0 0'
+    }
+
+    It 'a mailbox that has come since the search cannot leave the list without a word' {
+        & $script:Delete
+        & $script:AddMail 'n@x.test' 'later' @{ Key = 'TkVX' }
+        (& $script:Verify).Count.left | Should -Be 1
+        $script:Gone = @('n@x.test')
+        foreach ($k in 1..2) {
+            $a = & $script:Verify
+            "$($a.Count.left) $($a.Count.notRead) $($a.Count.added) $($a.Count.addedRead)" | Should -Be '0 1 1 0'
+        }
+        @(& $script:RowsOf $a | Where-Object address -eq 'n@x.test')[0].reason | Should -Be 'new since the search; not checked: it is not in the list of mailboxes any more'
+        $script:Gone = @(); $script:Mail.RemoveAt(3); $script:Boxes['n@x.test'] = @{}
+        "$((& $script:Verify).Count.notRead)" | Should -Be '0'
+    }
+
+    It 'the file of the last check is damaged: which mailboxes had come is not known, so it is never green' {
+        & $script:Delete
+        $a = & $script:Verify
+        [System.IO.File]::AppendAllText((Join-Path $script:Case.Incident.Path $a.File), 'x')
+        (& $script:Verify).Count.doubt | Should -BeTrue
+        @(& $script:Entries)[-1].result | Should -Be 'INCOMPLETE'
+    }
+
+    It 'the list is asked for the unit of the incident and with the link of the job' {
+        & $script:Delete
+        $script:RealRead = ${function:Read-IncidentFile}
+        Mock Read-IncidentFile { $f = & $script:RealRead -Path $Path -Kind $Kind -Sha256 $Sha256; if ($Kind -eq 'plan') { $f.Fact.condition | Add-Member unit 'x.test/Staff' -Force }; $f }
+        Mock Read-MailboxList { $script:AskedList = "$Unit $($Link.Mark)"; throw 'enough' }
+        $c = $script:Case
+        { Invoke-PlanVerify -Connection (& $script:Https) -Condition @{} -Progress @{} -Control @{} -Answer @{} -Link @{ Mark = 'link' } -With @{ Incident = $c.Incident; PlanPath = $c.Path; Sha256 = $c.Sha } } | Should -Throw '*enough'
+        $script:AskedList | Should -Be 'x.test/Staff link'
     }
 
     It 'a new mailbox of which nobody says whether it has an archive is not checked' {

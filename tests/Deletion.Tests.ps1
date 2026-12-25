@@ -688,11 +688,48 @@ Describe 'Where a message is now' {
         & $script:Fate | Should -Be 'OK'
     }
 
-    It 'without a MessageId nothing is claimed' {
+    It 'without a MessageId and a SearchKey nothing is claimed' {
         & $script:NewDeleteCase
-        $item = [PSCustomObject]@{ no = 1; itemId = 'gone'; messageId = ''; searchKey = 'U0s='; type = 'Meeting'; meetingKey = '' }
-        $p = Find-PlannedItem -Run @{ Connection = (& $script:Https) } -Mailbox 'a@x.test' -Item @($item)
-        "$($p[1].Place) $($p[1].Text)" | Should -BeLike 'Unread *without a MessageId it cannot be looked for'
+        $item = [PSCustomObject]@{ no = 1; itemId = 'gone'; messageId = ''; searchKey = ''; type = 'Meeting'; meetingKey = 'TUs=' }
+        $p = Find-PlannedItem -Run @{ Connection = (& $script:Https); Mailboxes = @{} } -Mailbox 'a@x.test' -Item @($item)
+        "$($p[1].Place) $($p[1].Text)" | Should -BeLike 'Unread *without a MessageId and a SearchKey it cannot be looked for'
+    }
+
+    It 'without a MessageId it is looked for by its SearchKey: <Name>' -TestCases @(
+        @{ Name = 'deleted'; Mail = @{ Folder = 'R1' }; Place = 'Recoverable' }
+        @{ Name = 'moved'; Mail = @{ Folder = 'F2' }; Place = 'Elsewhere' }
+        @{ Name = 'only one with another key is there'; Mail = @{ Key = 'T1RIRVI=' }; Place = 'Nowhere' }
+    ) {
+        & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Mid = '' }))
+        $file = Read-IncidentFile -Path $script:Case.Path -Kind 'plan' -Sha256 $script:Case.Sha
+        $script:Mail.Clear()
+        $Mail.Mid = ''
+        & $script:AddMail 'a@x.test' 'x' $Mail
+        $p = Find-PlannedItem -Run @{ Connection = (& $script:Https); Mailboxes = (Get-PlanBox -File $file); Control = @{ Outcome = @{} } } -Mailbox 'a@x.test' -Item @($file.Rows | Where-Object t -CEQ 'item')
+        $p[1].Place | Should -Be $Place
+    }
+
+    It 'of the same messages in Recoverable Items the deleted ones are taken first' {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'), @('a@x.test', 'i3'))
+        $file = Read-IncidentFile -Path $script:Case.Path -Kind 'plan' -Sha256 $script:Case.Sha
+        $script:Mail.Clear()
+        & $script:AddMail 'a@x.test' 'r1' @{ Folder = 'R1' }
+        $run = @{ Connection = (& $script:Https); Mailboxes = (Get-PlanBox -File $file); Control = @{ Outcome = @{ 1 = (New-DeleteOutcome -No 1 -Outcome FAILED); 2 = (New-DeleteOutcome -No 2 -Outcome UNKNOWN -Former ([PSCustomObject]@{ intent = $true })); 3 = (New-DeleteOutcome -No 3 -Outcome OK) } } }
+        $p = Find-PlannedItem -Run $run -Mailbox 'a@x.test' -Item @($file.Rows | Where-Object t -CEQ 'item')
+        "$($p[1].Place) $($p[2].Place) $($p[3].Place)" | Should -Be 'Nowhere Nowhere Recoverable'
+        & $script:AddMail 'a@x.test' 'r2' @{ Folder = 'R1' }
+        $p = Find-PlannedItem -Run $run -Mailbox 'a@x.test' -Item @($file.Rows | Where-Object t -CEQ 'item')
+        "$($p[1].Place) $($p[2].Place) $($p[3].Place)" | Should -Be 'Nowhere Recoverable Recoverable'
+    }
+
+    It 'the same message that the plan has held back is not taken for the moved one' {
+        $skip = ConvertTo-Json -Compress @{ t = 'skipped'; skip = 'held back'; mailbox = 'a@x.test'; itemId = 'twin' }
+        & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1')) -More @(, @('a@x.test', 'twin')) -Skip $skip
+        $script:Hook.DeleteItem = { 'lost' }
+        & $script:Delete
+        $script:Hook.Clear()
+        & $script:Delete -Check
+        & $script:Fate | Should -Be 'OK'
     }
 
     It 'deleted by somebody else, without an intent of this incident: not counted as deleted' {
@@ -874,19 +911,22 @@ Describe 'States of a deletion' {
     }
 
     It 'the details say what is on hold, that it can be recovered, and where the messages are' {
-        $v = @{ scope = 9; read = 7; notRead = 0; added = 1; inBin = 9; from = '2026-12-25T10:02:00.000Z'; to = '2026-12-25T10:31:00.000Z'; fresh = 1; moved = 0; heldBack = 0; leftOut = 2; similar = 0; copies = 0; onHold = 3; holdNotKnown = 1 }
+        $v = @{ scope = 9; read = 7; notRead = 0; added = 2; addedRead = 1; noCopyGone = 1; inPurges = 1; inBin = 8; from = '2026-12-25T10:02:00.000Z'; to = '2026-12-25T10:31:00.000Z'; fresh = 1; moved = 0; heldBack = 0; leftOut = 2; similar = 0; copies = 0; onHold = 3; holdNotKnown = 1 }
         $t = @(Get-DeleteDetail -Count @{ ok = 11; gone = 1; noCopy = 2 } -Verify $v -Quarantine 'quar@x.test' -Folder 'INC-1') -join "`n"
-        $t | Should -Match '2 messages have no proven copy and were not deleted'
+        $t | Should -Match '2 messages have no proven copy and were not deleted\. 1 of them is not in the mailbox any more: moved or deleted by somebody else'
         $t | Should -Match '1 message is new: it is not in the plan. Search again for a new plan'
         $t | Should -Match '2 mailboxes left out by the operator, not checked'
         $t | Should -Match 'Removed from the mailbox, the hold copy stays: 3 mailboxes'
         $t | Should -Match 'Whether a hold copy stays is not known: 1 mailbox'
-        $t | Should -Match 'Users can still recover 9 of 11 deleted messages: the check has found them in Recoverable Items'
+        $t | Should -Match 'Users can still recover 8 of 11 deleted messages: the check has found them in Recoverable Items'
+        $t | Should -Match '1 of 11 deleted messages lies in the part of Recoverable Items that users do not see: only an administrator can recover it'
         $t | Should -Match '2 of 11 deleted messages were not found in Recoverable Items'
-        $t | Should -Match 'Checked from \d\d:02 to \d\d:31: 7 of 9 mailboxes of the organization, with their archives'
-        $t | Should -Match '1 mailbox has come since the search and was checked too'
+        $t | Should -Match 'Checked from \d{4}-\d\d-\d\d \d\d:02 to \d\d:31: 7 of 9 mailboxes of the organization, with their archives'
+        $t | Should -Match '2 mailboxes have come since the search, 1 of them was checked too'
         $t | Should -Match 'Restore is not in this version. The copies are in quar@x.test, folder INC-1'
-        $v.inBin = 0
+        $v.to = '2026-12-27T10:31:00.000Z'
+        @(Get-DeleteDetail -Count @{ ok = 0 } -Verify $v -Quarantine 'q' -Folder 'f')[0] | Should -Match 'from 2026-12-2\d \d\d:02 to 2026-12-2\d \d\d:31: 7'
+        $v.inBin = $v.inPurges = 0
         @(Get-DeleteDetail -Count @{ ok = 0; gone = 1; noCopy = 0 } -Verify $v -Quarantine 'q' -Folder 'f') -join "`n" | Should -Not -Match 'Removed|recover '
         # Nothing was looked for yet, so nothing is promised
         $t = @(Get-DeleteDetail -Count @{ ok = 1; gone = 0; noCopy = 0 } -Quarantine 'q' -Folder 'f') -join "`n"

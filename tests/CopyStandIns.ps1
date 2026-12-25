@@ -89,6 +89,7 @@ $script:AnswerCopy = {
     elseif (-not $quar -and $name -ceq 'FindItem') {
         $mids = @(Get-EwsNode $op ".//t:Contains[t:FieldURI/@FieldURI='message:InternetMessageId']/t:Constant" | ForEach-Object { $_.Value })
         $keys = @(Get-EwsNode $op ".//t:IsEqualTo[t:ExtendedFieldURI/@PropertyId='35']//t:Constant" | ForEach-Object { $_.Value })
+        $bare = @(Get-EwsNode $op ".//t:IsEqualTo[t:ExtendedFieldURI/@PropertyTag='0x300B']//t:Constant" | ForEach-Object { $_.Value })
         foreach ($root in Get-EwsNode $op 'm:ParentFolderIds/*') {
             & $page 'Items' @(foreach ($m in $script:Mail) {
                 if ($m.Mailbox -ne $who -or $m.Folder -cne $root.GetAttribute('Id')) { continue }
@@ -97,6 +98,7 @@ $script:AnswerCopy = {
                 $said = @(Get-EwsNode $op ".//t:Contains[t:FieldURI/@FieldURI='item:Subject']/t:Constant" | ForEach-Object { $_.Value })
                 if ($said -and "$(if ($m.Subject) { $m.Subject } else { 'Pay' })".IndexOf($said[0], [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
                 if ($keys -and "$($m.Meet)" -cnotin $keys) { continue }
+                if ($bare -and $m.Key -cnotin $bare) { continue }
                 $kind = if ($m.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
                 $meet = if ($m.Meet) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($m.Meet)</t:Value></t:ExtendedProperty>" }
                 "<t:$kind><t:ItemId Id=`"$($m.Id)`" ChangeKey=`"$($m.Change)`"/><t:ParentFolderId Id=`"$($m.Folder)`"/><t:ItemClass>$($m.Class)</t:ItemClass>$meet<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>$($m.Key)</t:Value></t:ExtendedProperty><t:InternetMessageId>$(& $x $m.Mid)</t:InternetMessageId></t:$kind>"

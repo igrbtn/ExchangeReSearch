@@ -5,8 +5,9 @@
 .DESCRIPTION
     docs/design.md, section 3. The same search as at the beginning (lib/MailboxSearch.ps1), in the
     mailboxes that are there now: the list is read again. A message whose subject was changed does not
-    fit the conditions any more, so every message of the plan that is not known to be deleted is also
-    looked for by its id, its MessageId and its SearchKey. Mailboxes the operator has left out are not
+    fit the conditions any more, so green says something of every message of the plan, also of those it
+    has held back: each lies in Recoverable Items after our deletion, or it was looked for by its id, its
+    MessageId and its SearchKey in its mailbox and by its MessageId in all others, and is nowhere. Mailboxes the operator has left out are not
     searched and are never counted as clean. It reads only.
 #>
 
@@ -25,35 +26,69 @@ function Reset-OldReading {
     }
 }
 
+function Get-HeldRow {
+    # The messages the plan has kept out although they were found, with a number below 0: a green word
+    # speaks of them too. Not those that lay in Recoverable Items, not copies, and nothing of a mailbox left out
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$File)
+    $out = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $File.Rows) { if ($r.t -ceq 'mailbox' -and $r.state -ceq 'left out') { $null = $out.Add("$($r.address)") } }
+    $n = 0
+    foreach ($r in $File.Rows) {
+        if ($r.t -cne 'skipped' -or $r.skip -cin 'in Recoverable Items', 'copy in a quarantine' -or $out.Contains("$($r.mailbox)")) { continue }
+        $r | Add-Member -NotePropertyName no -NotePropertyValue (--$n) -Force
+        $r
+    }
+}
+
+function Get-AddedMailbox {
+    # Those that had come since the search when the last check of this plan was made: Address and Guid. Throws when its file is not what it was
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][int]$Plan)
+    $last = @((Read-IncidentJournal -Path $Path).Entries | Where-Object { $_.type -ceq 'VERIFY' -and [int]$_.plan -eq $Plan })[-1]
+    if (-not $last) { return }
+    foreach ($r in (Read-IncidentFile -Path (Join-Path $Path (Split-Path "$($last.file)" -Leaf)) -Kind 'verify' -Sha256 $last.sha256).Rows) { if ($r.added -eq $true) { [PSCustomObject]@{ Address = "$($r.address)"; Guid = "$($r.guid)" } } }
+}
+
 function Set-VerifyScope {
     <#
     .SYNOPSIS
         Before the check begins: the mailboxes of the scope as they are now. Changes Progress and the
-        queue of Control, and returns Mailbox, the rows to search, and Added, addresses that were not
-        there when the search was made.
+        queue of Control, and returns Mailbox, the rows to search, Added, those that were not there when
+        the search was made (Address and Guid), and Renamed, new addresses by the ones of the plan.
     .DESCRIPTION
-        A mailbox of the plan that is gone, whose address belongs to another one, or of which Exchange
-        does not say whether it has an archive, stays not checked. One that has got an archive since it
-        was read is read again.
+        A mailbox is known again by its GUID, and keeps the address of the plan as its name here. One
+        that is gone, or of which Exchange does not say whether it has an archive, stays not checked. One
+        that has got an archive since it was read is read again.
     .PARAMETER Row
         Rows of Read-MailboxList without the quarantine.
+    .PARAMETER Former
+        Get-AddedMailbox: they cannot leave the list without a word either.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][AllowEmptyCollection()][array]$Row, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control)
+    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][AllowEmptyCollection()][array]$Row, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [AllowEmptyCollection()][array]$Former = @())
     $now = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($m in $Row) { $now["$($m.Address)"] = $m }
-    $was = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $byGuid = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in $Row) { $now["$($m.Address)"] = $m; if ("$($m.Fact.Guid)" -and "$($m.Fact.Guid)" -cne 'not known') { $byGuid["$($m.Fact.Guid)"] = $m } }
+    # The names here, and the addresses of now that belong to one of them
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $taken = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $renamed = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
     $all = New-Object System.Collections.ArrayList
     $added = New-Object System.Collections.ArrayList
+    $known = @(foreach ($m in $File.Rows) { if ($m.t -ceq 'mailbox') { $m } })
     Invoke-SearchLocked $Control {
         $put = {
             param($Address, $New)
+            $Control.Rows.Remove($Address)
             if ($Progress[$Address]) { Add-SearchCount -Control $Control -Result $Progress[$Address] -Sign -1 }
             Add-SearchCount -Control $Control -Result $New -Sign 1
             $Progress[$Address] = $New
         }
         $take = {
             param($Address, $Mailbox)
+            if ($Mailbox.Fact.Archive -cnotin 'yes', 'no') { & $put $Address (New-MailboxResult -Address $Address -Kind 'NoMailbox' -Reason 'Exchange did not say whether it has an archive'); return }
+            if ("$($Mailbox.Address)" -ne $Address) { $Mailbox = [PSCustomObject]@{ Address = $Address; Smtp = "$($Mailbox.Address)"; HasArchive = $Mailbox.HasArchive; Fact = $Mailbox.Fact } }
             $null = $all.Add($Mailbox)
             $old = $Progress[$Address]
             if ($Control.Rows[$Address]) { $Control.Rows[$Address] = $Mailbox; return }
@@ -62,56 +97,136 @@ function Set-VerifyScope {
             $Control.Rows[$Address] = $Mailbox
             $Control.Queue.Enqueue($Address)
         }
-        foreach ($m in $File.Rows) {
-            if ($m.t -cne 'mailbox') { continue }
-            $address = "$($m.address)"
-            $null = $was.Add($address)
-            if ($m.state -ceq 'left out') { continue }
-            $n = $now[$address]
-            $why = if (-not $n) { 'it is not in the list of mailboxes any more' }
-            elseif ("$($m.guid)" -and "$($m.guid)" -cne 'not known' -and $n.Fact.Guid -cne 'not known' -and "$($n.Fact.Guid)" -ne "$($m.guid)") { 'its address belongs to another mailbox now' }
-            elseif ($n.Fact.Archive -cnotin 'yes', 'no') { 'Exchange did not say whether it has an archive' }
-            if ($why) { $Control.Rows.Remove($address); & $put $address (New-MailboxResult -Address $address -Kind 'NoMailbox' -Reason $why) } else { & $take $address $n }
+        $again = {
+            param($Address, $Guid, $LeftOut)
+            $null = $names.Add($Address)
+            $n = $now[$Address]
+            if ($Guid -and $Guid -cne 'not known' -and (-not $n -or ("$($n.Fact.Guid)" -cne 'not known' -and "$($n.Fact.Guid)" -ne $Guid))) {
+                $why = if ($n) { 'its address belongs to another mailbox now' } else { 'it is not in the list of mailboxes any more' }
+                $n = $byGuid[$Guid]
+                if ($n) { $renamed[$Address] = "$($n.Address)" }
+            } elseif (-not $n) { $why = 'it is not in the list of mailboxes any more' }
+            if ($n) { $null = $taken.Add("$($n.Address)") }
+            if ($LeftOut) { return }
+            if ($n) { & $take $Address $n } else { & $put $Address (New-MailboxResult -Address $Address -Kind 'NoMailbox' -Reason $why) }
         }
+        foreach ($m in $known) { & $again "$($m.address)" "$($m.guid)" ($m.state -ceq 'left out') }
+        foreach ($m in $Former) { if (-not $names.Contains($m.Address)) { & $again $m.Address $m.Guid $false; $null = $added.Add($m) } }
         foreach ($m in $Row) {
-            $address = "$($m.Address)"
-            if ($was.Contains($address)) { continue }
-            $null = $added.Add($address)
-            if ($m.Fact.Archive -cnotin 'yes', 'no') { & $put $address (New-MailboxResult -Address $address -Kind 'NoMailbox' -Reason 'Exchange did not say whether it has an archive') } else { & $take $address $m }
+            if ($taken.Contains("$($m.Address)")) { continue }
+            $guid = "$($m.Fact.Guid)"
+            # It has the address that one of the plan had
+            $address = if ($names.Contains("$($m.Address)")) { "$($m.Address) ($guid)" } else { "$($m.Address)" }
+            if (-not $names.Add($address)) { continue }
+            $null = $added.Add([PSCustomObject]@{ Address = $address; Guid = $guid })
+            & $take $address $m
         }
-        $Control.Scope = $was.Count + $added.Count - @($File.Rows | Where-Object { $_.t -ceq 'mailbox' -and $_.state -ceq 'left out' }).Count
+        $Control.Scope = $known.Count + $added.Count - @($known | Where-Object { $_.state -ceq 'left out' }).Count
     }
-    [PSCustomObject]@{ Mailbox = @($all); Added = @($added) }
+    [PSCustomObject]@{ Mailbox = @($all); Added = @($added); Renamed = $renamed }
 }
+
+function Find-DeletedMessage {
+    # The deleted messages of the plan that the search has found in Recoverable Items: Place as of Find-PlannedItem, by number
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Progress)
+    $place = @{}
+    $before = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $of = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $File.Rows) {
+        if ($r.t -ceq 'mailbox') { continue }
+        $null = $before.Add("$($r.itemId)")
+        if ($r.t -cne 'item' -or $Outcome[[int]$r.no].outcome -cne 'OK') { continue }
+        if (-not $of[$r.mailbox]) { $of[$r.mailbox] = New-Object System.Collections.ArrayList }
+        $null = $of[$r.mailbox].Add($r)
+    }
+    foreach ($address in $of.Keys) {
+        # What lay there when the plan was made is not one of its messages
+        $bin = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+        foreach ($purged in $false, $true) {
+            foreach ($i in $Progress[$address].Found) {
+                if (-not $i -or -not $i.InRecoverable -or -not $i.SearchKey -or $before.Contains("$($i.ItemId)") -or $i.FolderPath -match $script:NotDeletedPlace -or ($i.FolderPath -notmatch $script:UserBin) -ne $purged) { continue }
+                $mark = "$($i.SearchKey)`n$($i.MessageId)"
+                if (-not $bin[$mark]) { $bin[$mark] = New-Object System.Collections.Queue }
+                $bin[$mark].Enqueue($purged)
+            }
+        }
+        foreach ($r in $of[$address]) {
+            $mark = "$($r.searchKey)`n$($r.messageId)"
+            if ($bin[$mark].Count) { $place[[int]$r.no] = [PSCustomObject]@{ Place = 'Recoverable'; Text = ''; Kind = ''; Ids = @(); Purged = $bin[$mark].Dequeue() } }
+        }
+    }
+    $place
+}
+
+# More different MessageIds are not looked for in all mailboxes
+$script:VerifyMostIds = 200
 
 function Find-OpenMessage {
     <#
     .SYNOPSIS
-        Where the messages of the plan are that are not known to be deleted, by number (Find-PlannedItem),
-        whatever the conditions of the search find. Those the search has found at their place are not
-        asked for again.
+        Where every message of the plan is now, also those it has held back (Get-HeldRow), whatever the
+        conditions of the search find: Place by number (Find-PlannedItem), without those the search has
+        found at their place, Other, messages found in other mailboxes, by address, and Unlooked,
+        reasons by address of mailboxes in which they could not be looked for.
+    .DESCRIPTION
+        A deleted message that lies in Recoverable Items is answered for. Any other one is looked for by
+        its id, its MessageId and its SearchKey in its own mailbox. When it is not there, or somebody else
+        has deleted it there, its owner may have moved it: then its MessageId is looked for in all
+        mailboxes. Without a whole MessageId that cannot be done, and what became of it is not known.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][array]$Mailbox)
-    $place = @{}
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][array]$Mailbox, [int]$AtOnce = 1, $Init)
     $boxes = Get-PlanBox -File $File
-    foreach ($m in $Mailbox) { if ($boxes.Contains("$($m.Address)")) { $boxes["$($m.Address)"].Now = @{ Has = [bool]$m.HasArchive; Why = '' } } }
+    foreach ($m in $Mailbox) { if ($boxes.Contains("$($m.Address)")) { $boxes["$($m.Address)"].Now = @{ Has = [bool]$m.HasArchive; Why = ''; Address = "$($m.Smtp)" } } }
     $run = @{ Connection = $Connection; Mailboxes = $boxes; Control = @{ Outcome = $Outcome } }
+    $place = Find-DeletedMessage -File $File -Outcome $Outcome -Progress $Progress
+    $held = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in Get-HeldRow -File $File) { if (-not $held[$r.mailbox]) { $held[$r.mailbox] = New-Object System.Collections.ArrayList }; $null = $held[$r.mailbox].Add($r) }
+    $unread = { param($Item, $Why) foreach ($i in $Item) { $place[[int]$i.no] = [PSCustomObject]@{ Place = 'Unread'; Text = "$Why"; Kind = ''; Ids = @(); Purged = $false } } }
+    $far = New-Object System.Collections.ArrayList
     $silent = 0
     foreach ($address in $boxes.Keys) {
-        $of = $boxes[$address]
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($i in $Progress[$address].Found) { if ($i) { $null = $seen.Add("$($i.ItemId)") } }
-        $open = @(foreach ($i in $of.Items) { if ("$($Outcome[[int]$i.no].outcome)" -cne 'OK' -and -not $seen.Contains("$($i.itemId)")) { $i } })
+        $open = @(foreach ($i in @($boxes[$address].Items) + @($held[$address])) { if ($i -and -not $place[[int]$i.no] -and -not $seen.Contains("$($i.itemId)")) { $i } })
         if (-not $open) { continue }
-        $why = if ($Control.Stop -or $Control.Lost -or $silent -ge 3) { 'they were not looked for, the check was ended before' } elseif (-not $of.Now) { "$($Progress[$address].Reason)" }
-        if ($why) { foreach ($i in $open) { $place[[int]$i.no] = [PSCustomObject]@{ Place = 'Unread'; Text = $why; Kind = ''; Ids = @() } }; continue }
+        $why = if ($Control.Stop -or $Control.Lost -or $silent -ge 3) { 'they were not looked for, the check was ended before' } elseif (-not $boxes[$address].Now) { "$($Progress[$address].Reason)" }
+        if ($why) { & $unread $open $why; continue }
         $found = Find-PlannedItem -Run $run -Mailbox $address -Item $open
         $quiet = $false
-        foreach ($no in $found.Keys) { $place[$no] = $found[$no]; if ($found[$no].Kind -in $script:SilentKinds) { $quiet = $true } }
+        foreach ($i in $open) {
+            $p = $place[[int]$i.no] = $found[[int]$i.no]
+            if ($p.Kind -in $script:SilentKinds) { $quiet = $true }
+            $o = $Outcome[[int]$i.no]
+            $ours = $o.outcome -ceq 'OK' -or $o.intent -eq $true
+            if ($p.Place -ne 'Nowhere' -and ($p.Place -ne 'Recoverable' -or $ours)) { continue }
+            $id = "$($i.messageId)".Trim()
+            if ($id -and $i.cut -ne $true -and -not (Test-MessageIdCut $id)) { $null = $far.Add($i) }
+            elseif ($p.Place -eq 'Nowhere') { & $unread $i 'it is not in its mailbox any more, and without a whole MessageId it cannot be looked for in the others' }
+        }
         $silent = if ($quiet) { $silent + 1 } else { 0 }
     }
-    $place
+    $r = [PSCustomObject]@{ Place = $place; Other = @{}; Unlooked = @{} }
+    if (-not $far.Count) { return $r }
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($i in $far) { $null = $ids.Add("$($i.messageId)".Trim()) }
+    if ($ids.Count -gt $script:VerifyMostIds) { & $unread $far "$($ids.Count) messages are not in their mailboxes any more. More than $script:VerifyMostIds are not looked for in the others"; return $r }
+    if ($Control.Stop -or $Control.Lost -or $silent -ge 3) { & $unread $far 'they were not looked for in the other mailboxes, the check was ended before'; return $r }
+    # Those that were not read stay not checked as they are
+    $to = @($Mailbox | Where-Object { $Progress["$($_.Address)"].State -eq 'Checked' })
+    if (-not $to) { return $r }
+    $results = New-SearchProgress -Mailbox $to
+    $second = New-SearchControl -Mailbox $to -Progress $results -MeetingKey ([string[]]@($Control.Known))
+    $second.Of = $Control
+    Search-EwsMailboxList -Connection $Connection -Mailbox $to -Progress $results -Control $second -AtOnce $AtOnce -Init $Init -Condition @{ MessageId = ''; Sender = ''; Subject = ''; From = $null; Before = $null; HasAttachment = $null; MeetingKey = @(); AnyId = @($ids | ForEach-Object { $_.Substring(0, [math]::Min(200, $_.Length)) }) }
+    if ($second.Lost -and -not $Control.Lost) { $Control.Lost = $second.Lost }
+    foreach ($m in $to) {
+        $one = $results["$($m.Address)"]
+        if ($one.State -ne 'Checked') { $r.Unlooked["$($m.Address)"] = "$($one.Reason)" }
+        $r.Other["$($m.Address)"] = @($one.Found | Where-Object { $_ -and $ids.Contains("$($_.MessageId)".Trim()) })
+    }
+    $r
 }
 
 function Get-VerifyResult {
@@ -119,41 +234,43 @@ function Get-VerifyResult {
     .SYNOPSIS
         What the check has found: Count, and Rows, one for each mailbox of the plan.
     .DESCRIPTION
-        left: messages in folders that fit the conditions. Of them planned are at the place of the
-        plan, moved have the MessageId and SearchKey of one of the plan at another place, heldBack were
-        found before and kept out of the plan, and all others are fresh: they have come since.
+        left: messages in folders that fit the conditions, or are one of the plan whatever they fit. Of
+        them planned are at the place of the plan, moved are one of the plan at another place, heldBack
+        were found before and kept out of the plan, and all others are fresh: they have come since.
         What lies in Recoverable Items is not left, and neither is a copy of an incident: those are in copies.
-        inBin: deleted messages of the plan that were found in Recoverable Items. from and to: when the
-        first and the last of the checked mailboxes were read.
-    .PARAMETER Place
+        inBin: deleted messages of the plan that their users can recover, inPurges: those only an
+        administrator can. noCopyGone: messages without a copy that are not in their mailbox any more.
+        from and to: when the first and the last of the checked mailboxes were read.
+    .PARAMETER Look
         Find-OpenMessage. What is there counts as left too, and what could not be looked for makes its
         mailbox not checked.
-    .PARAMETER Added
-        Addresses of Set-VerifyScope. They are not in the plan.
+    .PARAMETER Scope
+        Set-VerifyScope: Added, the mailboxes that are not in the plan, and Renamed.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Copy, [hashtable]$Place = @{}, [string[]]$Added = @())
-    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = [bool]"$($File.Fact.doubt)"; added = 0; inBin = 0; from = ''; to = '' }
+    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Copy, [Parameter(Mandatory)]$Look, $Scope)
+    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = $false; added = 0; addedRead = 0; inBin = 0; inPurges = 0; noCopyGone = 0; from = ''; to = '' }
+    $Place = $Look.Place
     $ids = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     $marks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $of = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
     $first = $last = $null
-    # Deleted messages of the plan by what they have kept, to know them again in Recoverable Items
-    $bin = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     $key = { param($Mailbox, $SearchKey, $MessageId) "$("$Mailbox".ToLowerInvariant())`n$SearchKey`n$MessageId" }
+    $null = Get-HeldRow -File $File
     foreach ($r in $File.Rows) {
         if ($r.t -ceq 'mailbox') { continue }
         $ids["$($r.itemId)"] = "$($r.t)"
-        $mark = & $key $r.mailbox $r.searchKey $r.messageId
-        $null = $marks.Add($mark)
-        if ($r.t -cne 'item') { continue }
+        $null = $marks.Add((& $key $r.mailbox $r.searchKey $r.messageId))
         if (-not $of[$r.mailbox]) { $of[$r.mailbox] = @{ Planned = 0; Copied = 0; Deleted = 0; Open = (New-Object System.Collections.ArrayList) } }
         $b = $of[$r.mailbox]
+        $p = if ($r.no) { $Place[[int]$r.no] }
+        if ($p) { $null = $b.Open.Add($r) }
+        if ($r.t -cne 'item') { continue }
         $b.Planned++
-        if ($Copy[[int]$r.no].outcome -ceq 'OK') { $b.Copied++ }
-        if ($Outcome[[int]$r.no].outcome -ceq 'OK') { $b.Deleted++; $n.removed++; if ($Place[[int]$r.no].Place -eq 'Recoverable') { $n.inBin++ } else { $bin[$mark]++ } } elseif ($Place[[int]$r.no]) { $null = $b.Open.Add($r) }
+        if ($Copy[[int]$r.no].outcome -ceq 'OK') { $b.Copied++ } elseif ($p.Place -in 'Nowhere', 'Recoverable') { $n.noCopyGone++ }
+        if ($Outcome[[int]$r.no].outcome -ceq 'OK') { $b.Deleted++; $n.removed++; if ($p.Place -eq 'Recoverable') { if ($p.Purged) { $n.inPurges++ } else { $n.inBin++ } } }
     }
-    $rows = foreach ($m in @($File.Rows) + @(foreach ($a in $Added) { [PSCustomObject]@{ t = 'mailbox'; address = $a; state = 'added'; hold = '' } })) {
+    $rows = foreach ($m in @($File.Rows) + @(foreach ($a in $Scope.Added) { [PSCustomObject]@{ t = 'mailbox'; address = $a.Address; guid = $a.Guid; state = 'added'; hold = '' } })) {
         if ($m.t -cne 'mailbox') { continue }
         $address = "$($m.address)"
         $n.scope++
@@ -166,23 +283,18 @@ function Get-VerifyResult {
         $what = @{ planned = 0; moved = 0; heldBack = 0; fresh = 0 }
         $where = ''
         $copies = 0
-        if ($m.state -ceq 'added') { $n.added++; $why += 'new since the search' }
+        # The next check needs them: Get-AddedMailbox
+        if ($m.state -ceq 'added') { $n.added++; $row.added = $true; $row.guid = "$($m.guid)"; $why += 'new since the search' }
+        if ($Scope.Renamed -and $Scope.Renamed[$address]) { $why += "its address is $($Scope.Renamed[$address]) now" }
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-        foreach ($i in $r.Found) {
-            if (-not $i) { continue }
-            $null = $seen.Add("$($i.ItemId)")
-            $mark = & $key $address $i.SearchKey $i.MessageId
-            if ($i.InRecoverable) {
-                $row.recoverable++; $n.recoverable++
-                # What lay there when the plan was made is not one of its messages
-                if ($bin[$mark] -gt 0 -and -not $ids["$($i.ItemId)"]) { $bin[$mark]--; $n.inBin++ }
-                continue
-            }
+        foreach ($i in @($r.Found) + @($Look.Other[$address] | Where-Object { $_ } | ForEach-Object { $_ | Select-Object *, @{ n = 'Far'; e = { $true } } })) {
+            if (-not $i -or -not $seen.Add("$($i.ItemId)")) { continue }
+            if ($i.InRecoverable) { $row.recoverable++; $n.recoverable++; continue }
             # Kept out of the plan too, and it is meant to be there
             if (Test-CopyPlace $i.FolderPath) { $copies++; $n.copies++; continue }
             $row.left++; $n.left++
             $was = $ids["$($i.ItemId)"]
-            $kind = if ($was -ceq 'item') { 'planned' } elseif ($was) { 'heldBack' } elseif ($marks.Contains($mark)) { 'moved' } else { 'fresh' }
+            $kind = if ($was -ceq 'item') { 'planned' } elseif ($was) { 'heldBack' } elseif ($i.Far -or $marks.Contains((& $key $address $i.SearchKey $i.MessageId))) { 'moved' } else { 'fresh' }
             $what[$kind]++; $n[$kind]++
             if (-not $where) { $where = "$(if ($i.InArchive) { 'Archive ' })$($i.FolderPath)" }
         }
@@ -194,7 +306,7 @@ function Get-VerifyResult {
             foreach ($id in $new) {
                 if (-not $id -or -not $seen.Add("$id")) { continue }
                 $row.left++; $n.left++
-                $kind = if ($p.Place -eq 'There') { 'planned' } else { 'moved' }
+                $kind = if ($i.t -cne 'item') { 'heldBack' } elseif ($p.Place -eq 'There') { 'planned' } else { 'moved' }
                 $what[$kind]++; $n[$kind]++
                 if (-not $where) { $where = if ($p.Place -eq 'There') { "$(if ($i.archive) { 'Archive ' })$($i.folder)" } else { $p.Text -replace '\Ait lies in ' } }
             }
@@ -206,11 +318,13 @@ function Get-VerifyResult {
             $n.leftIn++
             $why += "$(@(if ($what.planned) { "$($what.planned) still at the place of the plan" }; if ($what.moved) { "$($what.moved) moved or put back since the plan" }; if ($what.heldBack) { "$($what.heldBack) held back by the plan" }; if ($what.fresh) { "$($what.fresh) new since the plan" }) -join ', '), in $where"
         }
-        $whole = $r.State -eq 'Checked' -and -not $dark
+        $far = "$($Look.Unlooked[$address])"
+        $whole = $r.State -eq 'Checked' -and -not $dark -and -not $far
         if ($whole) {
             $n.read++
+            if ($m.state -ceq 'added') { $n.addedRead++ }
             if ($r.At) { if (-not $first -or $r.At -lt $first) { $first = $r.At }; if (-not $last -or $r.At -gt $last) { $last = $r.At } }
-        } else { $n.notRead++; $why += "not checked: $(if (-not $r) { 'there is no result' } elseif ($r.State -ne 'Checked') { $r.Reason } else { "what became of $(Format-Count $dark.Count message) of the plan is not known: $($dark[0])" })" }
+        } else { $n.notRead++; $why += "not checked: $(if (-not $r) { 'there is no result' } elseif ($r.State -ne 'Checked') { $r.Reason } elseif ($dark) { "what became of $(Format-Count $dark.Count message) of the plan is not known: $($dark[0])" } else { "messages of the plan could not be looked for in it: $far" })" }
         if ($copies) { $why += "$copies in a folder of quarantine copies, not touched" }
         if ($row.similar) { $why += "$($row.similar) similar, not touched" }
         $row.state = if ($row.left) { 'left' } elseif (-not $whole) { 'not checked' } elseif ($row.similar) { 'similar' } else { 'clean' }
@@ -253,15 +367,20 @@ function Invoke-PlanVerify {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$With, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Answer, [int]$AtOnce = 1, $Init, [int]$Most = 300, [hashtable]$Link)
     $file = Read-IncidentFile -Path $With.PlanPath -Kind 'plan' -Sha256 $With.Sha256
     try { $list = Read-MailboxList -Unit "$($file.Fact.condition.unit)" -Link $Link } catch { throw "the list of the mailboxes could not be read again: $_" }
-    $scope = Set-VerifyScope -File $file -Row @((Select-SearchMailbox -List $list -Quarantine "$($file.Fact.quarantine)").Rows) -Progress $Progress -Control $Control
+    # Without the last check nobody knows which mailboxes had come by then
+    $doubt = @($list.Warnings).Count -gt 0
+    $former = @(try { Get-AddedMailbox -Path $With.Incident.Path -Plan $With.Plan } catch { $doubt = $true })
+    $scope = Set-VerifyScope -File $file -Row @((Select-SearchMailbox -List $list -Quarantine "$($file.Fact.quarantine)").Rows) -Progress $Progress -Control $Control -Former $former
     if (-not $scope.Mailbox) { throw 'none of the mailboxes that were searched is there any more' }
     Search-EwsMailboxList -Connection $Connection -Mailbox $scope.Mailbox -Condition $Condition -Progress $Progress -Control $Control -AtOnce $AtOnce -Init $Init
     $outcome = Get-CopyOutcome -Control $With.Deletion
-    $place = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Progress $Progress -Control $Control -Mailbox $scope.Mailbox
+    $look = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Progress $Progress -Control $Control -Mailbox $scope.Mailbox -AtOnce $AtOnce -Init $Init
+    $place = $look.Place
     # Stopped: calendar entries that were not looked for make a mailbox unchecked
     Stop-SearchControl -Control $Control -Progress $Progress
     $new = @(foreach ($no in @($place.Keys | Sort-Object)) {
-        if ("$($With.Copies[$no].outcome)" -cne 'OK' -or "$($outcome[$no].outcome)" -ceq 'MOVED OR GONE') { continue }
+        # Without a copy, held back by the plan (it has none), or known already
+        if ("$($With.Copies[$no].outcome)" -cne 'OK' -or "$($outcome[$no].outcome)" -cin 'OK', 'MOVED OR GONE') { continue }
         $o = Get-PlaceOutcome -No $no -Place $place[$no] -Former $outcome[$no]
         if ($o) { $o }
     })
@@ -269,8 +388,8 @@ function Invoke-PlanVerify {
         $run = @{ Incident = $With.Incident; Control = $With.Deletion; Plan = $With.Plan; Number = $With.Number; Batch = 0 }
         Save-DeleteOutcome -Run $run -Entry (Add-DeleteIntent -Run $run -Mailbox '' -No @($new | ForEach-Object { $_.no }) -Action Check) -Action Check -Outcome $new
     }
-    $r = Get-VerifyResult -File $file -Progress $Progress -Outcome (Get-CopyOutcome -Control $With.Deletion) -Copy $With.Copies -Place $place -Added $scope.Added
-    if ($list.Warnings) { $r.Count.doubt = $true }
+    $r = Get-VerifyResult -File $file -Progress $Progress -Outcome (Get-CopyOutcome -Control $With.Deletion) -Copy $With.Copies -Look $look -Scope $scope
+    $r.Count.doubt = $doubt
     $reason = if ($Control.Lost) { $Control.Lost } elseif ($Control.Halted) { $Control.Halted } else { '' }
     $number = Get-NextFileNumber -Path $With.Incident.Path -Kind 'verify'
     $path = Get-IncidentFilePath -Path $With.Incident.Path -Kind 'verify' -Number $number

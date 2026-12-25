@@ -468,7 +468,7 @@ function Get-FormerText {
     # Below the search itself: what stands in its tables is from before the deletion
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan)
-    "These are the findings from before the deletion. Of them $(Format-Count ([int]$Delete.Control.Ok) message) $(if ($Delete.Control.Ok -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number): press Show plan"
+    "These are the findings from before the deletion. Of them $(Format-Count ([int]$Delete.Control.Ok) message) $(if ($Delete.Control.Ok -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
 }
 
 function Switch-DeleteTable {
