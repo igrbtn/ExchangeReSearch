@@ -3,7 +3,7 @@
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
 > [!WARNING]
-> **Version 2 is in work. This is 2.0.0-alpha6, an alpha, and it is the first version 2 that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items. It cannot bring them back yet: that is the next version. Until then an administrator or the user recovers them. Try it in a test organization first.
+> **Version 2 is in work. This is 2.0.0-alpha7, an alpha, and it is the first version 2 that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items. It cannot bring them back yet: that is the next version. Until then an administrator or the user recovers them. Try it in a test organization first.
 
 What protects against a mistake:
 
@@ -11,7 +11,7 @@ What protects against a mistake:
 - Only a message with a proven copy in the quarantine. The copy is read and compared again right before the deletion, and so is the message. In doubt it stays, with the reason.
 - The operator types the number of messages. Enter alone does nothing.
 - It goes to Recoverable Items (`SoftDelete`). The EWS client of the program refuses every other kind of deletion, every message that is not in the checked plan, and the quarantine mailbox. That holds for a quarantine of earlier incidents of this Windows account too, under every address of its mailbox. Incidents of another operator are not known here.
-- Plans that were made by a version before 2.0.0-alpha6 are never deleted from. Search again for a new plan.
+- Plans that were made by a version before alpha6 are never deleted from. Search again for a new plan.
 - A request to delete is sent once. When its answer is lost, the program stops and looks before it goes on.
 - Afterwards all mailboxes of the search are read again. "Removed" stands only for what the server has confirmed, and green only when nothing is left in any of the mailboxes that the search covered: those of the organization or of one organizational unit, with their archives, without the quarantine and public folders. Green speaks of every message of the plan, also of those that were held back, and not only of what the conditions find: a message with another subject, or one that its owner has moved to another mailbox, is looked for by its MessageId.
 
@@ -29,7 +29,7 @@ What is not there yet is switched off in the window and says so.
 
 A tool for the case "a phishing message has reached many mailboxes": find it in every mailbox of the organization, keep a copy in quarantine, remove it, and prove that it is gone. For Exchange Server 2019 and SE. The design is in [docs/design.md](docs/design.md), the decisions in [docs/decisions.md](docs/decisions.md) (both in Russian).
 
-## What 2.0.0-alpha6 does
+## What 2.0.0-alpha7 does
 
 | Tab | Now |
 |-----|-----|

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    ExchangeReSearch v2.0.0-alpha6 - find a message in the mailboxes of an Exchange
+    ExchangeReSearch v2.0.0-alpha7 - find a message in the mailboxes of an Exchange
     organization and remove it. This version finds it, in all mailboxes (Incident) or in one
     (Mailbox), shows to whom it was delivered, makes a plan of what would be deleted, copies
     the messages of the plan to the quarantine mailbox, moves those with a proven copy to
@@ -14,7 +14,7 @@
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1
 .NOTES
-    Version: 2.0.0-alpha6
+    Version: 2.0.0-alpha7
     Start checks copied from ExchangeRetry 0.11.2
 #>
 

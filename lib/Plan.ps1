@@ -10,7 +10,7 @@
     whoever can write the folder can write a new sum too.
 #>
 
-$script:ProgramVersion = '2.0.0-alpha6'
+$script:ProgramVersion = '2.0.0-alpha7'
 # Properties of this many mailboxes are read one by one, of more with the whole list
 $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid

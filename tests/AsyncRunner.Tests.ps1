@@ -117,6 +117,34 @@ Describe 'Order of events' {
         $script:Events[-1] | Should -Be $Want
     }
 
+    It 'loading the files does not hold the window: it is done in the thread of the job, before the work' {
+        $text = $script:AsyncInitScriptText
+        try {
+            $script:AsyncInitScriptText = 'Start-Sleep -Seconds 3; $global:Loaded = [System.Threading.Thread]::CurrentThread.ManagedThreadId; "not an answer"; Write-Error "one file"'
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $job = Start-AsyncJob -Name 'A' -ScriptBlock { "$($global:Loaded -eq [System.Threading.Thread]::CurrentThread.ManagedThreadId)" } -OnComplete { param($r) $script:Events.Add("callback $r") }
+            $sw.ElapsedMilliseconds | Should -BeLessThan 2000
+            Wait-AllJobs
+        } finally { $script:AsyncInitScriptText = $text }
+        # What the loading writes is no answer, and its error is told apart from one of the job
+        $script:Events | Should -Contain 'callback True'
+        "$($job.Status) $($job.InitError)" | Should -Be 'Completed one file'
+        ($script:Events -join "`n") | Should -Match 'finished despite runspace init error: one file'
+    }
+
+    It 'the next runspace is opened ahead, and no job gets one that another has used' {
+        $null = Start-AsyncJob -Name 'A' -ScriptBlock { $global:Left = 1 }
+        for ($t = 0; $t -lt 100 -and "$($script:AsyncSpare.RunspaceStateInfo.State)" -ne 'Opened'; $t++) { Start-Sleep -Milliseconds 50 }
+        $ready = $script:AsyncSpare
+        $job = Start-AsyncJob -Name 'B' -ScriptBlock { "$global:Left" } -OnComplete { param($r) $script:Events.Add("callback '$r'") }
+        [object]::ReferenceEquals($job.Runspace, $ready) | Should -BeTrue
+        [object]::ReferenceEquals($script:AsyncSpare, $ready) | Should -BeFalse
+        Wait-AllJobs
+        $script:Events | Should -Contain "callback ''"
+        Close-AsyncSpare
+        $script:AsyncSpare | Should -BeNullOrEmpty
+    }
+
     It 'a stop does not wait for a command that is slow to end' {
         # Like a command of a remote session: it is told to stop and tells the server first
         if (-not ('SlowStop' -as [type])) {

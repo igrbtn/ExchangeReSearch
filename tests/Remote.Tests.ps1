@@ -17,10 +17,10 @@ Describe 'Remote mode: Exchange cmdlets in background jobs' {
             $ps = [powershell]::Create()
             $ps.Runspace = $rs
             try {
-                $failure = Invoke-AsyncInitScript -PowerShell $ps -Init $Init
-                $out = $null
-                if ($Probe) { [void]$ps.AddScript($Probe); $out = $ps.Invoke() }
-                [PSCustomObject]@{ Failure = $failure; Output = $out }
+                $said = @{}
+                Add-AsyncWork -PowerShell $ps -Init $Init -Said $said -Work $(if ($Probe) { $Probe } else { '1' })
+                $out = $ps.Invoke()
+                [PSCustomObject]@{ Failure = $said.Error; Output = $out }
             } finally {
                 $ps.Dispose(); $rs.Dispose()
             }
@@ -294,8 +294,8 @@ Describe 'Remote mode: Exchange cmdlets in background jobs' {
             try {
                 Set-AsyncExchangeModule -Path $dir
                 $job = Start-AsyncJob -Name 'Queues' -ScriptBlock { Get-Mailbox } -OnComplete { param($r) $script:Seen.Add($r) }
-                $job.InitError | Should -BeNullOrEmpty
                 Wait-AsyncJobs
+                $job.InitError | Should -BeNullOrEmpty
                 $job.Status | Should -Be 'Completed'
                 @($script:Seen[0])[0] | Should -Be 'from-module'
             } finally {

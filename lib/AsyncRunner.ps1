@@ -9,7 +9,8 @@
     Copied from ExchangeRetry 0.11.2
     Changed: jobs never load an Exchange snap-in, only the module of the remote session;
     other lib files are loaded into the runspace of a job; a job can be stopped, and a job
-    without Exchange commands of its own does not load the module; a stop does not hold the window.
+    without Exchange commands of its own does not load the module; a stop does not hold the window;
+    the files and the module are loaded in the thread of the job, and its runspace is opened ahead.
 #>
 
 # --- Job Tracker -------------------------------------------------------------
@@ -137,35 +138,57 @@ function New-AsyncInitScript {
     }
 }
 
-function Invoke-AsyncInitScript {
+# Runs the init script in front of the work, in the thread of the job. What failed goes to Said: the error
+# stream belongs to the job. One script: a batch of two statements never ends with BeginInvoke (PowerShell 7.6)
+$script:AsyncInitCallText = @'
+param($ExchangeReSearchInit, $ExchangeReSearchSaid, $ExchangeReSearchWork, $ExchangeReSearchValues)
+try {
+    $ExchangeReSearchWith = $ExchangeReSearchInit.Parameters
+    $ExchangeReSearchBad = @(. ([scriptblock]::Create($ExchangeReSearchInit.Script)) @ExchangeReSearchWith 2>&1 | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+    if ($ExchangeReSearchBad.Count) { $ExchangeReSearchSaid.Error = ($ExchangeReSearchBad | ForEach-Object { "$_" }) -join '; ' }
+} catch { $ExchangeReSearchSaid.Error = "$_" }
+$Error.Clear()
+& ([scriptblock]::Create($ExchangeReSearchWork)) @ExchangeReSearchValues
+'@
+
+function Add-AsyncWork {
     <#
     .SYNOPSIS
-        Run the init script in the job's PowerShell instance. Returns the error
-        text when anything failed, otherwise $null; leaves the instance clean
-        for the job script.
+        Give a job its script, with the init script before it. Nothing runs here: loading the files and the
+        module took up to 0.6 s, and longer in a window that had been idle, all of it in its thread.
+    .PARAMETER Said
+        Synchronized. Error: the text when anything failed.
     #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][powershell]$PowerShell,
-        [Parameter(Mandatory)]$Init
-    )
+    param([Parameter(Mandatory)][powershell]$PowerShell, [Parameter(Mandatory)]$Init, [Parameter(Mandatory)][hashtable]$Said, [Parameter(Mandatory)][string]$Work, [hashtable]$Values = @{})
+    $null = $PowerShell.AddScript($script:AsyncInitCallText).AddArgument($Init).AddArgument($Said).AddArgument($Work).AddArgument($Values)
+}
 
-    [void]$PowerShell.AddScript($Init.Script)
-    foreach ($key in $Init.Parameters.Keys) {
-        [void]$PowerShell.AddParameter($key, $Init.Parameters[$key])
+# The runspace for the next job, opened in the background
+$script:AsyncSpare = $null
+
+function New-AsyncRunspace {
+    # The one that is ready, or a new one when it is not. The next is opened meanwhile
+    [CmdletBinding()]
+    param()
+    $make = { $r = [runspacefactory]::CreateRunspace(); $r.ApartmentState = 'STA'; $r.ThreadOptions = 'ReuseThread'; $r }
+    $now = $script:AsyncSpare
+    $script:AsyncSpare = $null
+    if (-not $now -or "$($now.RunspaceStateInfo.State)" -ne 'Opened') {
+        # Still opening: it is kept for the next one
+        if ($now -and "$($now.RunspaceStateInfo.State)" -eq 'Opening') { $script:AsyncSpare = $now } elseif ($now) { $now.Dispose() }
+        $now = & $make
+        $now.Open()
     }
-    $failure = $null
-    try {
-        [void]$PowerShell.Invoke()
-        if ($PowerShell.Streams.Error.Count -gt 0) {
-            $failure = ($PowerShell.Streams.Error | ForEach-Object { $_.ToString() }) -join '; '
-        }
-    } catch {
-        $failure = "$_"
-    }
-    $PowerShell.Commands.Clear()
-    $PowerShell.Streams.Error.Clear()
-    $failure
+    if (-not $script:AsyncSpare) { $script:AsyncSpare = & $make; $script:AsyncSpare.OpenAsync() }
+    $now
+}
+
+function Close-AsyncSpare {
+    [CmdletBinding()]
+    param()
+    if ($script:AsyncSpare) { $script:AsyncSpare.Dispose() }
+    $script:AsyncSpare = $null
 }
 
 function Start-AsyncJob {
@@ -194,18 +217,14 @@ function Start-AsyncJob {
         # A read that is repeated all the time (Follow): the job log has only its
         # failures, and it does not hold up the auto-refresh
         [switch]$Quiet,
-        # Calls no Exchange command: loading the module holds up the window
+        # Calls no Exchange command, so the module is not loaded
         [switch]$NoExchange
     )
 
     $script:AsyncJobId++
     $jobId = $script:AsyncJobId
 
-    # Create runspace with imported modules
-    $runspace = [runspacefactory]::CreateRunspace()
-    $runspace.ApartmentState = 'STA'
-    $runspace.ThreadOptions = 'ReuseThread'
-    $runspace.Open()
+    $runspace = New-AsyncRunspace
 
     $link = [hashtable]::Synchronized(@{})
     $init = New-AsyncInitScript -Link $link -ScriptRoot $PSScriptRoot -WorkingDirectory $PWD.Path `
@@ -214,14 +233,8 @@ function Start-AsyncJob {
     $ps = [powershell]::Create()
     $ps.Runspace = $runspace
 
-    $initFailure = Invoke-AsyncInitScript -PowerShell $ps -Init $init
-    if ($initFailure) { Write-AsyncLog ERROR "#$jobId $Name runspace init: $initFailure" }
-
-    # Now add the actual work
-    [void]$ps.AddScript($ScriptBlock)
-    foreach ($key in $Parameters.Keys) {
-        [void]$ps.AddParameter($key, $Parameters[$key])
-    }
+    $said = [hashtable]::Synchronized(@{ Error = '' })
+    Add-AsyncWork -PowerShell $ps -Init $init -Said $said -Work "$ScriptBlock" -Values $Parameters
 
     $asyncResult = $ps.BeginInvoke()
 
@@ -244,7 +257,8 @@ function Start-AsyncJob {
         Quiet       = [bool]$Quiet
         Result      = $null
         Error       = $null
-        InitError   = $initFailure
+        Init        = $said
+        InitError   = $null
         CallbackError = $null
     }
 
@@ -422,6 +436,7 @@ function Update-AsyncJobs {
         if ($job.Status -ne 'Running') { continue }
 
         if ($job.AsyncResult.IsCompleted) {
+            $job.InitError = $job.Init.Error
             try {
                 $result = $job.PowerShell.EndInvoke($job.AsyncResult)
                 $errors = $job.PowerShell.Streams.Error
