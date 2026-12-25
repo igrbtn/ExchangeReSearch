@@ -324,6 +324,16 @@ Describe 'While it deletes and after it' {
         $script:OpLog[-1] | Should -BeLike 'Check again|*|STOPPED|*'
     }
 
+    It 'a check says Stopping only when somebody has stopped it, not at the end of its search' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        $c = $script:App.Incident.Record.Delete.Look.Control
+        $c.Stop = $true
+        (Get-DeleteView).Text | Should -BeLike 'Checking again: *'
+        $c.Stop = $false
+        & $script:Click 'BtnStopDelete'
+        (Get-DeleteView).Text | Should -BeLike 'Stopping. Checking again: *'
+    }
+
     It 'Not finished with failed ones: Retry failed asks again' {
         & $script:Ready
         & $script:Ask
