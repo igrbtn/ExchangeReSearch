@@ -47,5 +47,23 @@ $script:ReopenBack = {
 }
 $script:Came = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Back.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
 $script:WhyBack = { param([int]$No = 1) $script:Case.Back.Outcome[$No].reason }
-$script:StateBack = { (Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back)) }
+$script:StateBack = { (Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control)) }
 $script:Moves = { @($script:Calls | Where-Object { $_ -like 'MoveItem*' }).Count }
+# Another incident of this computer that has message 1 in its plan and has deleted it, by default later. Its folder
+$script:OtherDeletion = {
+    param([string]$Outcome = 'OK', [switch]$Before, [string]$Guid, [string]$MessageId)
+    $file = Read-IncidentFile -Path $script:Case.Path -Kind 'plan' -Sha256 $script:Case.Sha
+    $rows = foreach ($r in $file.Rows) {
+        if ($r.t -ceq 'mailbox' -and $Guid) { $r.guid = $Guid }
+        if ($r.t -ceq 'item' -and $MessageId) { $r.messageId = $MessageId }
+        if ($r.t -ceq 'mailbox' -or ($r.t -ceq 'item' -and [int]$r.no -eq 1)) { ConvertTo-Json -InputObject $r -Compress }
+    }
+    $o = New-Incident -With @{ operator = 'op' }
+    $sha = Write-IncidentFile -Path (Join-Path $o.Path 'plan-001.jsonl') -Kind 'plan' -Fact @{ plan = 1; quarantine = 'quar@x.test'; forDeletion = 1 } -Line @($rows)
+    $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; quarantine = 'quar@x.test' }
+    $entry = Add-IncidentEntry -Incident $o -Type INTENT -With @{ action = 'Delete'; plan = 1; run = 1; items = @(1) }
+    $null = Add-IncidentEntry -Incident $o -Type RESULT -With @{ of = $entry; action = 'Delete'; plan = 1; run = 1; items = @(@{ no = 1; outcome = $Outcome; code = ''; reason = '' }) }
+    Close-Incident -Incident $o
+    if ($Before) { $p = Join-Path $o.Path 'journal.jsonl'; $t = [System.IO.File]::ReadAllText($p); [System.IO.File]::WriteAllText($p, ($t -replace '"at":"\d{4}', '"at":"2020')) }
+    $o.Path
+}

@@ -910,6 +910,7 @@ Describe 'Former quarantines and folders of copies' {
     It 'nothing comes into a plan from <Name>' -TestCases @(
         @{ Name = 'a mailbox that was a quarantine'; With = @{ Former = @('A@x.test') } }
         @{ Name = 'the same mailbox under an address of before'; With = @{ Former = @('old@x.test'); Alias = @('old@x.test') } }
+        @{ Name = 'a mailbox whose GUID was that of a quarantine, whatever its addresses are'; With = @{ Former = @('guid:G') } }
     ) { { & $script:Plan @With } | Should -Throw '*2 in a former quarantine or in a folder of quarantine copies' }
 
     It 'the address of before is known only from <Name>' -TestCases @(@{ Name = 'the search'; Now = @(); Then = @('old@x.test') }, @{ Name = 'the properties of now'; Now = @('old@x.test'); Then = @() }) {

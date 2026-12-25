@@ -559,9 +559,11 @@ function Register-EwsRestore {
         as such. Quarantine mailboxes, the present one and former ones, are out of reach as for a deletion.
     .PARAMETER Refused
         Filled with the mailboxes that nothing is put back into, and why.
+    .PARAMETER Barred
+        Filled with the messages that are not allowed, by number (Get-RestoreBar).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{})
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{}, [hashtable]$Barred = @{})
     $script:EwsMayRestore = @{}
     $script:EwsMayMove.Clear()
     $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be restored: $Why") }
@@ -571,7 +573,9 @@ function Register-EwsRestore {
     if ("$($story.Plan.sha256)" -cne $Sha256) { & $deny 'the journal of the incident goes on with another plan' }
     if (-not $story.Delete -or -not $story.Restore) { & $deny 'the journal has no confirmed restore of its messages' }
     $rows = @{}
-    foreach ($r in (Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256).Rows) { if ($r.t -ceq 'item') { $rows[[int]$r.no] = $r } }
+    $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256
+    try { $bar = Get-RestoreBar -PlanPath $PlanPath -File $file } catch { & $deny "$_" }
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'item') { $rows[[int]$r.no] = $r } }
     $new = @{}
     foreach ($n in $No) {
         $r = $rows[$n]
@@ -582,6 +586,7 @@ function Register-EwsRestore {
         if (-not $asked -or ($was.code -ceq $script:OnlyFound -and $asked -cne $script:OnlyFound)) { & $deny "nobody has confirmed that message $n is put back$(if ($asked) { ', although the server did not confirm its deletion' })" }
         if ("$($story.Restore.Outcome[$n].outcome)" -cin 'OK', 'UNKNOWN') { & $deny "message $n was put back already, or nobody knows it yet" }
         if ("$($c.outcome)" -cne 'OK' -or -not $c.searchKey -or $c.searchKey -cne "$($r.searchKey)") { & $deny "message $n has no proven copy to compare it with" }
+        if ($bar[$n]) { $Barred[$n] = $bar[$n]; continue }
         $box = "$($r.mailbox)"
         if (-not $may.Refused.ContainsKey($box)) { $new[$n] = @{ Mailbox = $box.ToLowerInvariant(); FolderId = "$($r.folderId)"; Archive = [bool]$r.archive; SearchKey = $c.searchKey; MessageId = "$($c.messageId)" } }
     }

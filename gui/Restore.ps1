@@ -14,7 +14,7 @@ function New-RestoreRecord {
     param([Parameter(Mandatory)][hashtable]$Control, [int]$Run)
     @{
         Control = $Control; Run = $Run; Phase = 'Ended'; Kind = 'Restoring'
-        Target = ''; Reason = ''; Note = ''
+        Target = ''; Reason = ''; Note = ''; Deleted = $null
         Drawn = ''; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
     }
 }
@@ -25,7 +25,7 @@ function Get-RestoreView {
     param()
     $r = $script:App.Incident.Record
     $b = $r.Restore
-    $of = @{ Count = (Get-RestoreCount -Control $b.Control); Damage = $r.Folder.Damage }
+    $of = @{ Count = (Get-RestoreCount -Control $b.Control); Deleted = (Get-DeleteCount -Control $r.Delete.Control); Damage = $r.Folder.Damage }
     if ($b.Phase -eq 'Running') { $of.Phase = $b.Kind; $of.Stopping = $b.Control.Stop }
     Get-RestoreState @of
 }
@@ -263,6 +263,7 @@ function Start-PlanRestore {
         $said = $target
         $new = New-RestoreRecord -Control $control -Run $run
         $new.Phase = 'Running'; $new.Target = $target
+        $new.Deleted = Get-DeleteCount -Control $r.Delete.Control
         if ($Check) { $new.Kind = 'Looking' }
         $by = @{ plan = $r.Plan.Number; run = $run; operator = (Get-OperatorName); computer = [Environment]::MachineName }
         if ($r.Restore) { $null = Add-IncidentEntry -Incident $r.Folder -Type RESUMED -With ($by + @{ check = [bool]$Check; counts = $before }) }
@@ -272,6 +273,7 @@ function Start-PlanRestore {
         })
         $r.Restore = $new
         $r.Choice = $null
+        if (-not $Check) { $null = Write-WindowsEvent -Kind CONFIRMED -Text "$target run $run. $(Get-OperatorName) has confirmed that $(Format-Count $Messages message) in $(Format-Count $Mailboxes mailbox) $(if ($Messages -eq 1) { 'is' } else { 'are' }) put back. SHA-256 of the plan $($r.Plan.Sha256)." }
         # The incident goes on
         $r.Closed = $null
         $request = New-RestoreRequest -Name "$action $target" -Connection $Connection -Control $control -Check:$Check -With @{
@@ -327,8 +329,8 @@ function Complete-RestoreRun {
     $b.Phase = 'Ended'
     $b.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-RestoreCount -Control $c
-    $view = Get-RestoreState -Count $n
-    $result = if ($Failure) { 'FAILED' } elseif ($view.State -eq 'Restored') { 'OK' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } else { 'INCOMPLETE' }
+    $view = Get-RestoreState -Count $n -Deleted $b.Deleted
+    $result = if ($Failure) { 'FAILED' } elseif ($view.State -like 'Restored*') { 'OK' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } else { 'INCOMPLETE' }
     try { Write-ShellLog -Action $(if ($b.Kind -eq 'Looking') { 'Check restored' } else { 'Restore' }) -Target $b.Target -Result $result -Details "restored $($n.ok) of $($n.total), of them to the Inbox $($n.inbox), not read again $($n.notRead); there already $($n.there), failed $($n.failed), purged or gone $($n.gone), unknown $($n.unknown), not started $($n.notStarted)$(if ($b.Reason) { "; $($b.Reason)" })" }
     catch { $b.Note = "The outcome of the restore is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Restore, $b)) { return }

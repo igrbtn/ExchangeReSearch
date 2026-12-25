@@ -813,7 +813,8 @@ function Get-StoryView {
         $view.Why = "$($Story.Closed.reason)"
         $view.Open = $false
     } elseif ($Story.Restore) {
-        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Damage $Story.Damage
+        $deleted = Get-DeleteCount -Control (New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome)
+        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = $Story.Restore.Reason }
         if ($state.State -eq 'Restored') { $view.Open = [bool]$Story.Damage }

@@ -81,6 +81,75 @@ Describe 'What the client itself refuses to move' {
         & $script:Moves | Should -Be 0
     }
 
+    It 'the settings cannot be read any more: nothing goes' {
+        & $script:Confirm -No 1
+        $null = & $script:Allow 1; $null = & $script:Look
+        # Reading them throws nothing and leaves the reason here
+        Mock Get-AppSettings { $script:SettingsUnread = 'the file is damaged'; [PSCustomObject]@{ QuarantineMailbox = 'quar@x.test' } }
+        try { { & $script:Ask } | Should -Throw '*the settings cannot be read*' } finally { $script:SettingsUnread = '' }
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'more than 100 messages in one request' {
+        & $script:Confirm -No 1
+        $null = & $script:Allow 1; $null = & $script:Look
+        $ids = @(1..101 | ForEach-Object { "n$_" })
+        foreach ($i in $ids) { $script:EwsMayMove[$i] = @{ No = 1; Mailbox = 'a@x.test'; FolderId = 'F1' } }
+        { & $script:Ask -Id $ids } | Should -Throw '*names 101 messages*'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'a new look takes back what the one before has allowed, and a refused plan too' {
+        & $script:Confirm -No 1, 2
+        $null = & $script:Allow 1, 2; $null = & $script:Look
+        $null = & $script:Look @(& $script:Row 2) 'b@x.test'
+        { & $script:Ask } | Should -Throw '*was not checked*'
+        $null = & $script:Look
+        { & $script:Allow 3 } | Should -Throw
+        { & $script:Ask } | Should -Throw '*was not checked*'
+        (& $script:Look)[1].Code | Should -Be 'NotAllowed'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'the journal goes on with another plan: nothing of this one is allowed' {
+        & $script:Confirm -No 1
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        $story.Plan.sha256 = '1' * 64
+        Mock Get-IncidentStory { $story }
+        { & $script:Allow 1 } | Should -Throw '*goes on with another plan*'
+    }
+
+    It 'a deletion that this incident never began is not its own' {
+        & $script:Confirm -No 1
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        $story.Delete.Outcome[1].intent = $false
+        Mock Get-IncidentStory { $story }
+        { & $script:Allow 1 } | Should -Throw '*message 1 was not deleted by this incident*'
+    }
+
+    It 'no proven copy to compare it with: <Name>' -TestCases @(
+        @{ Name = 'the copy was not proven'; Do = { param($c) $c.outcome = 'FAILED' } }
+        @{ Name = 'the copy has no SearchKey'; Do = { param($c) $c.searchKey = '' } }
+        @{ Name = 'the copy is of another message'; Do = { param($c) $c.searchKey = 'other' } }
+    ) {
+        & $script:Confirm -No 1
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        & $Do $story.Copy.Outcome[1]
+        Mock Get-IncidentStory { $story }
+        { & $script:Allow 1 } | Should -Throw '*message 1 has no proven copy*'
+    }
+
+    It 'a message that its mailbox had twice is not allowed, whoever asks' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'), @('c@x.test', 'i3'))
+        & $script:Confirm -No 1, 2, 3
+        $bar = @{}
+        Register-EwsRestore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3 -Barred $bar | Should -Be 1
+        ($bar.Keys | Sort-Object) -join ' ' | Should -Be '1 2'
+        (& $script:Look)[1].Code | Should -Be 'NotAllowed'
+        { & $script:Ask } | Should -Throw '*was not checked*'
+    }
+
     It 'without a confirmed restore in the journal nothing is allowed' {
         { & $script:Allow 1 } | Should -Throw '*no confirmed restore*'
     }
@@ -256,6 +325,62 @@ Describe 'A restore' {
         (& $script:StateBack).Text | Should -Be 'Partly restored: 2 of 3, 1 was not brought back'
     }
 
+    It 'its mailbox had the message twice, and <Name>: neither is moved, the other mailbox goes on' -TestCases @(
+        @{ Name = 'one was purged, both are chosen'; No = 1, 2, 3; Do = { $script:Mail.Remove((& $script:Of 'i1')) }; Came = 'FAILED:Several FAILED:Several OK'; Lies = 'a:i2-r@R1 c:i3-r-m@F1' }
+        @{ Name = 'one was purged, and only that one is chosen'; No = 2, 3; Do = { $script:Mail.Remove((& $script:Of 'i2')) }; Came = '- FAILED:Several OK'; Lies = 'a:i1-r@R1 c:i3-r-m@F1' }
+        @{ Name = 'its owner has put one back'; No = 1, 2, 3; Do = { $m = & $script:Of 'i1'; $m.Id = 'own'; $m.Folder = 'F1' }; Came = 'FAILED:Several FAILED:Several OK'; Lies = 'a:own@F1 a:i2-r@R1 c:i3-r-m@F1' }
+        @{ Name = 'both are still there'; No = 1, 2, 3; Do = { }; Came = 'FAILED:Several FAILED:Several OK'; Lies = 'a:i1-r@R1 a:i2-r@R1 c:i3-r-m@F1' }
+    ) {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2', @{ Folder = 'F2' }), @('c@x.test', 'i3'))
+        & $Do
+        & $script:Restore -No $No
+        & $script:Came | Should -Be $Came
+        & $script:Lies | Should -Be $Lies
+        & $script:WhyBack 2 | Should -BeLike '*more than one message with this MessageId*Its copy is in the quarantine'
+        (& $script:StateBack).State | Should -Be 'Partly restored'
+        (& $script:StateBack).Level | Should -Be 'Warning'
+    }
+
+    It 'a second one that the plan has held back counts too' {
+        Close-Incident -Incident $script:Case.Incident
+        $key = & { & $script:NewRestoreCase; "$($script:Case.Copies[1].searchKey)" }
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -More @(, @('a@x.test', 'x9', @{ Folder = 'F2' })) -Skip (ConvertTo-Json -Compress @{ t = 'skipped'; mailbox = 'A@x.test'; itemId = 'x9'; skip = 'held back'; searchKey = $key; messageId = '<cut' })
+        & $script:Restore
+        & $script:Came | Should -Be 'FAILED:Several OK OK'
+    }
+
+    It 'another incident has deleted it later<Name>: it is restored there, the others here' -TestCases @(
+        @{ Name = ''; Outcome = 'OK' }
+        @{ Name = ', or may have'; Outcome = 'UNKNOWN' }
+        @{ Name = ', but the server refused'; Outcome = 'FAILED' }
+    ) {
+        $o = & $script:OtherDeletion -Outcome $Outcome
+        & $script:Restore
+        if ($Outcome -eq 'FAILED') { & $script:Came | Should -Be 'OK OK OK'; return }
+        & $script:Came | Should -Be 'FAILED:DeletedLater OK OK'
+        & $script:WhyBack | Should -BeLike "$(Split-Path $o -Leaf) has deleted this message after*"
+        & $script:Lies | Should -Be 'a:i1-r@R1 b:i2-r-m@F1 c:i3-r-m@F1'
+    }
+
+    It 'another incident <Name>: that says nothing about this message' -TestCases @(
+        @{ Name = 'had deleted it before'; With = @{ Before = $true } }
+        @{ Name = 'has deleted it in another mailbox'; With = @{ Guid = 'g-other' } }
+        @{ Name = 'has deleted another message with this SearchKey'; With = @{ MessageId = '<other@x>' } }
+    ) {
+        $null = & $script:OtherDeletion @With
+        & $script:Restore -No 1
+        & $script:Came | Should -Be 'OK - -'
+    }
+
+    It 'the journal of an incident with the same message is damaged: nothing is moved' {
+        $o = & $script:OtherDeletion
+        [System.IO.File]::AppendAllText((Join-Path $o 'journal.jsonl'), "nonsense`n")
+        { & $script:Restore } | Should -Throw '*whether it has deleted them later is not known*'
+        & $script:Moves | Should -Be 0
+    }
+
     It 'several in Recoverable Items have both ids: none is moved' {
         & $script:AddMail 'a@x.test' 'x9' @{ Folder = 'R1' }
         & $script:Restore
@@ -387,6 +512,73 @@ Describe 'A restore' {
         & $script:Restore
         & $script:Lies | Should -Be 'a:i1-r-m@F2 a:i2-r-m@F1 a:i3-r-m@F2'
         & $script:Moves | Should -Be 2
+    }
+
+    It 'a message of the plan that was not deleted is not the one that was put back' {
+        Close-Incident -Incident $script:Case.Incident
+        # Same ids in another folder of the mailbox: the client bars that, the look must not count it either
+        Mock Get-RestoreBar { @{} }
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2', @{ Folder = 'F2' }))
+        $m = & $script:Of 'i2'; $m.Id = 'i2'; $m.Folder = 'F2'
+        & $script:Restore -No 1
+        & $script:Came | Should -Be 'OK -'
+    }
+
+    It 'a copy in a folder of an incident is not a message that was put back' {
+        $script:Places.Q9 = @{ Root = 'msgfolderroot'; Name = 'INC-2026-0009 plan 001' }
+        & $script:AddMail 'a@x.test' 'x9' @{ Folder = 'Q9' }
+        & $script:Restore -No 1
+        & $script:Came | Should -Be 'OK - -'
+    }
+
+    It 'the caller says that a message was deleted, and the outcome says no: nothing is begun' {
+        & $script:Confirm -No 1
+        $c = $script:Case
+        $deleted = $c.Control.Outcome.Clone(); $deleted[1] = New-DeleteOutcome -No 1 -Outcome FAILED
+        $with = @{ Incident = $c.Incident; Plan = 1; Number = $c.Run; PlanPath = $c.Path; Sha256 = $c.Sha; Quarantine = 'quar@x.test'; Copies = $c.Copies; Deleted = $deleted; No = @(1); Messages = 1 }
+        { Invoke-PlanRestore -Connection (& $script:Https) -Control $c.Back -With $with } | Should -Throw 'Message 1 was not deleted by this incident'
+        $with.Deleted = $c.Control.Outcome; $with.Quarantine = 'other@x.test'
+        { Invoke-PlanRestore -Connection (& $script:Https) -Control $c.Back -With $with } | Should -Throw '*names the quarantine quar@x.test, not other@x.test'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'after the run the client allows nothing any more, also when it broke off' {
+        Mock Restore-MailboxItem { throw 'broken' }
+        { & $script:Restore } | Should -Throw 'broken'
+        $script:EwsMayRestore.Count | Should -Be 0
+        $script:EwsMayMove.Count | Should -Be 0
+    }
+
+    It 'three mailboxes in a row without an answer end the run' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
+        $script:Hook.FindItem = { 'silent' }
+        & $script:Restore
+        & $script:Came | Should -Be 'NOT STARTED:TimedOut NOT STARTED:TimedOut NOT STARTED:TimedOut -'
+        $script:Case.Back.Lost | Should -BeLike '*three mailboxes in a row*'
+    }
+
+    It 'a message whose reading takes long is moved right after it' {
+        $script:Clock = 1000.0
+        Mock Get-UptimeSec { $script:Clock }
+        $script:Hook.GetItem = { param($Who, $Ask) if (@(Get-EwsNode $Ask '//t:IncludeMimeContent').Count) { $script:Clock += 125 } }
+        & $script:Restore -No 1
+        & $script:Came | Should -Be 'OK - -'
+    }
+
+    It 'messages that were never deleted keep the incident open and yellow: <Outcome>' -TestCases @(
+        @{ Outcome = 'FAILED'; Say = 'Restored: 1 of 1. 2 messages of the plan were never deleted' }
+        @{ Outcome = 'UNKNOWN'; Say = 'Restored: 1 of 1. It is not known whether 2 messages of the plan were deleted' }
+    ) {
+        $entry = Add-IncidentEntry -Incident $script:Case.Incident -Type INTENT -With @{ action = 'Delete'; plan = 1; run = $script:Case.Run; items = @(2, 3) }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type RESULT -With @{ of = $entry; action = 'Delete'; plan = 1; run = $script:Case.Run; items = @(2, 3 | ForEach-Object { @{ no = $_; outcome = $Outcome; code = 'x'; reason = 'y' } }) }
+        & $script:Restore -No 1
+        $view = Get-StoryView -Story (& $script:Reopen)
+        $view.State | Should -Be 'Restored, not all deleted'
+        $view.Text | Should -BeExactly $Say
+        $view.Level | Should -Be 'Warning'
+        $view.Open | Should -BeTrue
+        Get-CloseReason -State $view.State | Should -BeNullOrEmpty
     }
 
     It 'after Stop no other mailbox is begun, and the one at hand is read again' {
@@ -592,6 +784,18 @@ Describe 'What the journal tells of a restore' {
         (Get-StoryView -Story $story).Level | Should -Not -Be 'Ok'
     }
 
+    It 'an entry that does not belong to the confirmed run is damage: <Name>' -TestCases @(
+        @{ Name = 'a message nobody has chosen'; Entry = @{ Type = 'INTENT'; With = @{ action = 'Restore'; run = 2; items = @(3) } }; Say = '*which nobody has chosen*' }
+        @{ Name = 'another run'; Entry = @{ Type = 'INTENT'; With = @{ action = 'Restore'; run = 7; items = @(1) } }; Say = '*nobody has confirmed*' }
+        @{ Name = 'a run out of turn'; Entry = @{ Type = 'CONFIRMED'; With = @{ action = 'Restore'; run = 9; items = @(1); found = @(); messages = 1 } }; Say = '*not the next one*' }
+    ) {
+        & $script:Confirm -No 1
+        $with = $Entry.With.Clone(); $with.plan = 1
+        if ($with.run -eq 2) { $with.run = $script:Case.Run }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type $Entry.Type -With $with
+        (& $script:Reopen).Damage | Should -BeLike $Say
+    }
+
     It 'a green incident is not green any more once a restore was confirmed' {
         $e = Add-IncidentEntry -Incident $script:Case.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $script:Case.Run }
         $null = Add-IncidentEntry -Incident $script:Case.Incident -Type VERIFY -With @{ of = $e; plan = 1; run = $script:Case.Run; result = 'OK'; counts = @{ read = 3; scope = 3; left = 0; removedIn = 3 }; file = 'verify-001.jsonl'; sha256 = 'x' }
@@ -620,6 +824,19 @@ Describe 'What the operator can choose and is asked' {
         ($a.Rows | Where-Object { $_.Name -eq 'Dangerous mail' }).State | Should -Be 'Note'
         ($a.Rows | Where-Object { $_.Name -eq 'Not proven' }).Text | Should -BeLike '*did not confirm*1 message*'
         ($a.Rows | Where-Object { $_.Name -eq 'Stay deleted' }).Text | Should -Be '1 message not chosen'
+    }
+
+    It 'the question names what is not moved, and a former quarantine that is not recognized' {
+        $o = & $script:OtherDeletion
+        $q = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $q -Type PLAN -With @{ plan = 1; quarantine = 'gone@x.test' }; Close-Incident -Incident $q
+        $script:Gone = @('gone@x.test')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2
+        @($a.Rows | Where-Object Name -eq 'Not moved')[0].Text | Should -BeLike "1 message: $(Split-Path $o -Leaf) has deleted*"
+        @($a.Rows | Where-Object Name -eq 'Other computers').Count | Should -Be 1
+        @($a.Rows | Where-Object Name -eq 'Former quarantine')[0].Text | Should -BeLike 'gone@x.test: no mailbox has this address any more*'
+        $a.Ok | Should -BeTrue
+        # Nothing of it can be moved: there is nothing to confirm
+        (Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1).Ok | Should -BeFalse
     }
 
     It 'it does not start when no mailbox may be written to' {

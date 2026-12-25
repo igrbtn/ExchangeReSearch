@@ -153,6 +153,39 @@ Describe 'Before the restore' {
         & $script:Kinds | Should -Not -Match 'CONFIRMED Restore'
     }
 
+    It 'the quarantine of the question counts, also when the plan would do' {
+        & $script:Gone3; & $script:Choose
+        Mock Assert-RestoreStart { }
+        $script:Yes = { Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }; $true }
+        & $script:Agree
+        & $script:Runs 'Restore' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike '*quarantine mailbox was changed in Settings meanwhile*'
+    }
+
+    It 'the answer to a question that is not on the page any more starts nothing' {
+        & $script:Gone3; & $script:Choose
+        & $script:Click 'BtnRestoreChosen'
+        & $script:Do 'Look at the plan' 'Test-Restore'
+        $script:App.Incident.Record.Asking = @{ Other = $true }
+        & $script:Later
+        & $script:Runs 'Restore' | Should -Be 0
+        & $script:Kinds | Should -Not -Match 'CONFIRMED Restore'
+    }
+
+    It 'the Windows Event Log has the confirmation before the first request, and none for Check unknown' {
+        & $script:Gone3; & $script:Choose
+        $script:Events = @()
+        & $script:Agree
+        @($script:Events).Count | Should -Be 1
+        $script:Events[0] | Should -BeLike 'CONFIRMED INC-* plan 1 run 3. * has confirmed that 3 messages in 2 mailboxes are put back. SHA-256 of the plan *'
+        & $script:Moves | Should -Be 0
+        $script:Hook.MoveItem = { 'lost' }
+        & $script:DoRestore
+        $script:Events = @()
+        & $script:Click 'BtnCheckRestored'
+        @($script:Events | Where-Object { $_ -like 'CONFIRMED*' }).Count | Should -Be 0
+    }
+
     It 'the check of the mailboxes refuses all: there is nothing to agree to' {
         & $script:Gone3; & $script:Choose
         $script:Gone = 'a@x.test', 'b@x.test'
@@ -175,6 +208,17 @@ Describe 'Before the restore' {
 
 Describe 'While it restores and after it' {
     AfterEach { & $script:LetGo }
+
+    It 'messages that were never deleted: yellow, named, and the incident can be closed' {
+        & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:Choose
+        & $script:Agree
+        & $script:DoRestore
+        $script:Tab.LblState.Text | Should -Be 'Restored: 2 of 2. 1 message of the plan was never deleted'
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        & $script:Ends | Should -Be 'False True True'
+        $script:OpLog[-1] | Should -BeLike 'Restore|*|OK|restored 2 of 2*'
+    }
 
     It 'Restoring, Restored: grey, with the folder, and this plan deletes and checks nothing any more' {
         & $script:Gone3 -Checked
@@ -429,7 +473,7 @@ Describe 'Close incident' {
         & $script:Choose
         & $script:Look | Should -BeLike 'Choose the messages to restore: 2 of 2|Warning|*'
         & $script:Agree; & $script:DoRestore
-        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Restored: 2 of 2|'
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Restored: 2 of 2. 1 message of the plan was never deleted|Warning'
         $story = Get-IncidentStory -Path $script:App.Incident.Record.Folder.Path
         "$($story.Damage)|$($story.ClosedNow)" | Should -Be '|False'
     }

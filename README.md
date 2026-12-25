@@ -122,15 +122,18 @@ What it can bring back:
 What it cannot bring back:
 
 - A message that its owner or Exchange has purged, or whose retention time is over. The page names its copy in the quarantine. The program never uploads that copy into a mailbox: an administrator decides about it.
-- A message whose content is not that of its proven copy any more, or of which there is more than one with the same keys. It stays where it is, with the reason.
+- A message whose content is not that of its proven copy any more. It stays where it is, with the reason.
+- A message that its mailbox had twice, with the same MessageId and the same search key, as after copying it from one folder to another. Which of the two lies in Recoverable Items cannot be told, so neither is moved. The page names the copy in the quarantine.
+- A message that another incident on this computer has deleted later: restore it there, the reason names the incident. **What was deleted from another computer or Windows account the program cannot know**; the question says so.
 - A message the owner has put back already is not moved: "there already".
 
 How it works:
 
 - All confirmed messages have a tick at first; take away those that shall stay deleted. Type the number to go on. Enter alone does nothing.
 - A request to move is sent once. After a lost answer, a killed program or **Stop** the page says "Restore interrupted". **Check unknown** looks for the messages and moves none, **Continue** asks for the rest.
-- Afterwards each message is read in its folder. "Restored: 11 of 11" is said only when it is there once. The page is grey: a restored incident is never green again.
+- Afterwards each message is read in its folder. "Restored: 11 of 11" is said only when it is there once. The page is grey: a restored incident is never green again. It is yellow and stays in the list when some messages of the plan were never deleted, and says how many.
 - After a restore this plan deletes and checks nothing any more. To delete again, search again. The copies stay in the quarantine.
+- Do not open the folder of an alpha7 with an older alpha: alpha6 takes a restore that was confirmed and not begun for a deletion that goes on.
 
 ## Report and end
 
