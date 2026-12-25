@@ -802,10 +802,20 @@ function Get-StoryView {
         State, Text and Level of an incident as the journal has it, with the texts of
         docs/design.md, section 3; Why, and Open: whether there is something left to do.
     .PARAMETER Check
-        Look at the file of the plan too.
+        Look at the files of the plan, the copies and the last check too: with a changed one nothing is
+        proven any more.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
+    $file = { param($Of) if ($Check -and "$($Of.file)") { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($Of.file)" -Leaf)) -Sha256 $Of.sha256 } }
+    $broken = ''; $seen = $null
+    if ($Story.Copy) {
+        foreach ($x in @('plan', $Story.Plan), @('list of the copies', $Story.Copy.End)) { if (-not $broken) { $why = & $file $x[1]; if ($why) { $broken = "the $($x[0]) cannot be used: $why" } } }
+        $seen = $Story.Verify
+        $why = & $file $seen
+        if ($why) { $seen = $null }
+        $lost = if ($why) { "the list of the last check cannot be used: $why" }
+    }
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
     if ($Story.ClosedNow -and -not $Story.Damage) {
         $state = Get-ClosedState -Entry $Story.Closed
@@ -814,16 +824,14 @@ function Get-StoryView {
         $view.Open = $false
     } elseif ($Story.Restore) {
         $deleted = Get-DeleteCount -Control (New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome)
-        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Damage $Story.Damage
+        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Held (Get-HeldCount -Counts $Story.Plan.counts) -Verify $seen.counts -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
-        if (-not $view.Why) { $view.Why = $Story.Restore.Reason }
+        if (-not $view.Why) { $view.Why = if ($lost) { $lost } else { $Story.Restore.Reason } }
         if ($state.State -eq 'Restored') { $view.Open = [bool]$Story.Damage }
     } elseif ($Story.Delete) {
         $control = New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome
-        $seen = $Story.Verify
         # Without its list a check proves nothing any more
-        $why = if ($Check -and $seen) { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($seen.file)" -Leaf)) -Sha256 $seen.sha256 }
-        if ($why) { $seen = $null; if (-not $view.Why) { $view.Why = "the list of the last check cannot be used: $why" } }
+        if ($lost -and -not $view.Why) { $view.Why = $lost }
         $state = Get-DeleteState -Count (Get-DeleteCount -Control $control) -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $seen.counts -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = $Story.Delete.Reason }
@@ -855,6 +863,11 @@ function Get-StoryView {
     }
     # An incident without a search is one that never began
     elseif (-not $Story.Damage) { $view.State = 'Draft'; $view.Text = 'Not searched yet'; $view.Level = ''; $view.Open = $false }
+    if ($broken -and -not $Story.Damage -and -not $Story.ClosedNow) {
+        $view.State = 'Not proven'; $view.Open = $true; $view.Why = $broken
+        $view.Text = "Not proven, $($broken -replace ':.*'). $($view.Text)"
+        if ($view.Level -ne 'Error') { $view.Level = 'Warning' }
+    }
     if ($Story.Torn -and -not $view.Why) { $view.Why = 'its last entry was written only in part' }
     if ($Story.Damage) { $view.Level = 'Warning' } elseif ($Story.Ended) { $view.Open = $false }
     $view

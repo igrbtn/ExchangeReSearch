@@ -222,7 +222,15 @@ Describe 'What is not proven is said' {
         & $script:NewRestoreCase; & $script:Check
         (& $script:Rep).Level | Should -Be 'Ok'
         [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($script:Case.Incident.Path, "$Name*.jsonl"))[0], ' ')
+        # The list of the incidents says the same
+        $view = Get-StoryView -Story (Get-IncidentStory -Path $script:Case.Incident.Path) -Check
+        "$($view.Level) $($view.Open)" | Should -Be 'Warning True'
+        $view.Why | Should -BeLike '*SHA-256*'
+        $view.State | Should -Not -BeLike 'Done*'
+        Get-CloseReason -State $view.State | Should -BeNullOrEmpty
+        if ($Name -ne 'verify') { $view.Text | Should -BeLike 'Not proven, the * cannot be used. Removed: 3 messages*' }
         $r = & $script:Rep
+        $r.Text | Should -Be $view.Text
         $r.Level | Should -Be 'Warning'
         $r.Clean | Should -Be ($Name -eq 'copies')
         if ($Name -eq 'plan') { & $script:PageOf $r | Should -BeLike '(0)*Not known: the files of the incident do not say*' }
@@ -232,8 +240,53 @@ Describe 'What is not proven is said' {
         }
     }
 
+    It 'a restored incident with a changed <Name> is open again' -TestCases @(@{ Name = 'plan' }, @{ Name = 'copies' }) {
+        & $script:NewRestoreCase; & $script:Check; & $script:Restore
+        (Get-StoryView -Story (Get-IncidentStory -Path $script:Case.Incident.Path) -Check).Open | Should -BeFalse
+        [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($script:Case.Incident.Path, "$Name*.jsonl"))[0], ' ')
+        $view = Get-StoryView -Story (Get-IncidentStory -Path $script:Case.Incident.Path) -Check
+        "$($view.State) $($view.Level) $($view.Open)" | Should -Be 'Not proven Warning True'
+        $view.Text | Should -BeLike 'Not proven, the * cannot be used. Restored: 3 of 3'
+    }
+
+    It 'a check that could not list all mailboxes for certain does not say that it has read all of them' {
+        & $script:NewRestoreCase; & $script:Check
+        $path = Join-Path $script:Case.Incident.Path 'journal.jsonl'
+        $text = [System.IO.File]::ReadAllText($path)
+        $text | Should -Match '"doubt":false'
+        [System.IO.File]::WriteAllText($path, $text.Replace('"doubt":false', '"doubt":true'))
+        $r = & $script:Rep
+        "$($r.Clean) $($r.Mailboxes.Count) $($r.Level)" | Should -Be 'False 0 Warning'
+        & $script:PageOf $r | Should -BeLike '(0)*None of those that were checked. The list of the mailboxes may not have been complete*'
+    }
+
+    It 'each mailbox keeps what the last check has said of it, also beside a restore: <State>' -TestCases @(
+        @{ State = 'left'; With = @{ left = 1 }; Is = '1 left' }
+        @{ State = 'not checked'; With = @{}; Is = 'not checked' }
+        @{ State = 'similar'; With = @{ similar = 1 }; Is = 'similar' }
+        @{ State = 'left out'; With = @{}; Is = 'left out' }
+        @{ State = 'clean'; With = @{ notSought = 1 }; Is = 'not looked for in others' }
+    ) {
+        & $script:NewRestoreCase
+        $rows = foreach ($a in 'a', 'b', 'c') { $m = @{ t = 'mailbox'; address = "$a@x.test"; state = 'clean'; left = 0; similar = 0; reason = '' }; if ($a -eq 'a') { $m.state = $State; $m.reason = 'as it was'; foreach ($k in $With.Keys) { $m[$k] = $With[$k] } }; ConvertTo-Json -Compress $m }
+        $sha = Write-IncidentFile -Path (Join-Path $script:Case.Incident.Path 'verify-001.jsonl') -Kind 'verify' -Fact @{ plan = 1 } -Line @($rows)
+        $e = Add-IncidentEntry -Incident $script:Case.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $script:Case.Run }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type VERIFY -With @{ of = $e; plan = 1; run = $script:Case.Run; result = 'OK'; counts = @{ read = 3; scope = 3; left = 0; removedIn = 3 }; file = 'verify-001.jsonl'; sha256 = $sha }
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -Be "a=$Is"
+        $r.Mailboxes[0].Reason | Should -Be 'as it was'
+        $script:Hook.MoveItem = { 'ErrorAccessDenied' }
+        & $script:Restore -No 1, 2
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -Be "a=not checked again, before that $Is,b=not checked again"
+        $r.Mailboxes[0].Reason | Should -Be "of 1 chosen to be restored 0 in the mailbox again; the check before the restore: $Is, as it was"
+        $r.Mailboxes[1].Reason | Should -Be 'of 1 chosen to be restored 0 in the mailbox again'
+        # One that has no part in the restore is listed as before
+        Close-Incident -Incident $script:Case.Incident
+    }
+
     It 'messages that were never deleted, or perhaps, are named beside a restore: <Name>' -TestCases @(
-        @{ Name = 'refused'; Hook = 'Deny'; Say = '1 message of the plan was never deleted by this program' }
+        @{ Name = 'refused'; Hook = 'Deny'; Say = '1 message was not deleted by this program' }
         @{ Name = 'no answer'; Hook = 'Lose'; Say = 'It is not known whether 1 message of the plan was deleted' }
     ) {
         & $script:NewDeleteCase
@@ -243,8 +296,25 @@ Describe 'What is not proven is said' {
         $script:Case.Back = $null; $script:Case.Chosen = @{}
         & $script:Restore -No 1
         $r = & $script:Rep
-        "$($r.State)|$($r.Level)" | Should -Be 'Restored, not all deleted|Warning'
+        "$($r.State)|$($r.Level)" | Should -Be 'Restored, still open|Warning'
         $r.Notes | Should -Contain $Say
+    }
+
+    It 'what the plan has held back and what the last check has found are named beside a restore' {
+        & $script:NewDeleteCase
+        & $script:Delete
+        $script:Case.Back = $null; $script:Case.Chosen = @{}
+        $e = Add-IncidentEntry -Incident $script:Case.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $script:Case.Run }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type VERIFY -With @{ of = $e; plan = 1; run = $script:Case.Run; result = 'OK'; counts = @{ read = 3; scope = 3; left = 2; leftIn = 1; removedIn = 3 }; file = 'verify-001.jsonl'; sha256 = 'x' }
+        & $script:Restore -No 1
+        $path = Join-Path $script:Case.Incident.Path 'journal.jsonl'
+        $text = [System.IO.File]::ReadAllText($path)
+        $text | Should -Match '"type":"PLAN"'
+        [System.IO.File]::WriteAllText($path, ($text -replace '("type":"PLAN".*?"counts":\{)', '$1"heldBack":2,'))
+        $r = & $script:Rep
+        $r.State | Should -Be 'Restored, still open'
+        $r.Notes | Should -Contain '2 messages were not deleted by this program'
+        $r.Notes | Should -Contain 'The last check, before the restore, found 2 messages left in the mailboxes'
     }
 
     It 'mailboxes that were left out, those not read and the last line that was cut are named' {
@@ -411,9 +481,13 @@ Describe 'Closing an incident' {
     }
 
     It 'the lines below a restore say what was never deleted and what is not known' {
-        $of = @{ Count = @{ ok = 1; total = 1 }; Stay = 0; Quarantine = 'q'; Folder = 'f' }
-        @(Get-RestoreDetail @of -Deleted @{ failed = 1; noCopy = 2 }) | Should -Contain '3 messages of the plan were never deleted by this program'
+        $of = @{ Count = @{ ok = 1; total = 1 }; Held = 0; Verify = $null; Stay = 0; Quarantine = 'q'; Folder = 'f' }
+        @(Get-RestoreDetail @of -Deleted @{ failed = 1; noCopy = 2 }) | Should -Contain '3 messages were not deleted by this program'
         @(Get-RestoreDetail @of -Deleted @{ unknown = 2 }) | Should -Contain 'Whether 2 messages of the plan were deleted is not known'
+        $of.Held = 2; $of.Verify = @{ left = 1 }
+        $all = @(Get-RestoreDetail @of -Deleted @{ gone = 1 })
+        $all | Should -Contain '3 messages were not deleted by this program: 1 moved or deleted by others, 2 held back by the plan'
+        $all | Should -Contain 'The last check, before the restore, found 1 message left in the mailboxes'
     }
 
     It 'a closed incident is never green, whatever its last check has found' {

@@ -107,7 +107,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - A message that came after the plan is named as new. It is not deleted: search again for a new plan.
 - **Where the messages are**: in Recoverable Items of their mailboxes for as long as Exchange keeps deleted items, unless their owner purges them earlier, and as copies in the quarantine. The page says how many of them the last check has found there.
 - **Messages that were held back** keep the page red as long as they are there. No plan of this program deletes them. Let the owner or an administrator remove a dangerous one and press **Check again**, or close the incident with a reason.
-- A MessageId of less than five characters, such as `@`, is not searched: it would fit half of the mailboxes. The message is named and the page is yellow.
+- A MessageId of less than five characters, such as `@`, is not searched: it would fit half of the mailboxes. The message is named. A deletion that the server has confirmed stays confirmed, so the page can still become green; when the message is not in its mailbox any more either, the page is grey, because it could not be looked for elsewhere.
 
 ## Restore
 
@@ -125,13 +125,14 @@ What it cannot bring back:
 - A message whose content is not that of its proven copy any more. It stays where it is, with the reason.
 - A message that its mailbox had twice, with the same MessageId and the same search key, as after copying it from one folder to another. Which of the two lies in Recoverable Items cannot be told, so neither is moved. The page names the copy in the quarantine.
 - A message that another incident on this computer has deleted later: restore it there, the reason names the incident. **What was deleted from another computer or Windows account the program cannot know**; the question says so.
+- A message that a damaged incident on this computer has in its plan: whether that one has deleted it later cannot be told. The others come back. When such a plan is missing, nothing is held back, and the question names the incident.
 - A message the owner has put back already is not moved: "there already".
 
 How it works:
 
 - All confirmed messages have a tick at first; take away those that shall stay deleted. Type the number to go on. Enter alone does nothing.
 - A request to move is sent once. After a lost answer, a killed program or **Stop** the page says "Restore interrupted". **Check unknown** looks for the messages and moves none, **Continue** asks for the rest.
-- Afterwards each message is read in its folder. "Restored: 11 of 11" is said only when it is there once. The page is grey: a restored incident is never green again. It is yellow and stays in the list when some messages of the plan were never deleted, and says how many.
+- Afterwards each message is read in its folder. "Restored: 11 of 11" is said only when it is there once. The page is grey: a restored incident is never green again. It is yellow and stays in the list as long as something of the deletion is open: messages that this program did not delete (refused, moved by their owner, held back, without a copy), messages or unread mailboxes that the last check has found, or no check after the deletion at all. It says which and how many, and **Close incident** ends it with a reason. When every message of the plan is back, the whole deletion was taken back, and the page is grey.
 - After a restore this plan deletes and checks nothing any more. To delete again, search again. The copies stay in the quarantine.
 - Do not open the folder of an alpha7 with an older alpha: alpha6 takes a restore that was confirmed and not begun for a deletion that goes on.
 

@@ -894,6 +894,13 @@ Describe 'States of a deletion' {
     It 'Not proven, the list of the mailboxes may not be complete' { & $script:State @{ ok = 11 } @{ doubt = $true } | Should -Be 'Not proven|0 left in 9 mailboxes. The list of the mailboxes may not be complete|Warning|Check again' }
     It 'Done, similar left' { & $script:State @{ ok = 11 } @{ similar = 1; leftOut = 1 } | Should -Be 'Done, similar left|0 left. 1 message with a similar MessageId was not touched|Warning|Check again,Show similar' }
     It 'Done, copies left' { & $script:State @{ ok = 11 } @{ copies = 2 } | Should -Be 'Done, copies left|0 left. 2 messages in folders of quarantine copies were not touched||Check again' }
+    It 'one that could not be looked for is named beside the others' {
+        $far = '. 1 deleted message could not be looked for in other mailboxes'
+        & $script:State @{ ok = 11 } @{ similar = 1; notSought = 1 } | Should -BeLike "Done, similar left|0 left. 1 message with a similar MessageId was not touched$far|*"
+        & $script:State @{ ok = 11 } @{ copies = 1; notSought = 1 } | Should -BeLike "Done, copies left|0 left. 1 message in folders of quarantine copies was not touched$far|*"
+        & $script:State @{ ok = 11 } @{ leftOut = 1; notSought = 1 } | Should -BeLike "Done, partial scope|0 left in the checked mailboxes. 1 mailbox was left out by the operator$far|*"
+    }
+
     It 'Done, partial scope' { & $script:State @{ ok = 11 } @{ leftOut = 1 } | Should -Be 'Done, partial scope|0 left in the checked mailboxes. 1 mailbox was left out by the operator||Check again' }
     It 'removed is only what the server has confirmed: <Name>' -TestCases @(
         @{ Name = 'one was only found'; Count = @{ ok = 11; onlyFound = 1 }; Is = 'Removed: 10 messages from 9 mailboxes, 1 message found in Recoverable Items, 0 left' }

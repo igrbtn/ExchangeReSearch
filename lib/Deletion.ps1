@@ -905,7 +905,8 @@ function Get-DeleteDetail {
             if ($v.inBin) { "Users can still recover $($v.inBin) of ${all}: the check has found $(& $many $v.inBin 'it' 'them') in Recoverable Items" }
             if ($v.inPurges) { "$($v.inPurges) of $all $(& $many $v.inPurges 'lies' 'lie') in the part of Recoverable Items that users do not see: only an administrator can recover $(& $many $v.inPurges 'it' 'them')" }
             if ($v.purged) { "$($v.purged) of $all $(& $many $v.purged 'is' 'are') not in Recoverable Items any more: deleted by this program, purged since" }
-            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged - [int]$v.notSought
+            if ($v.away) { "$($v.away) of $all $(& $many $v.away 'is' 'are') not in Recoverable Items any more, and where $(& $many $v.away 'it is' 'they are') is not known: purged, or put back and moved to somebody else" }
+            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged - [int]$v.away - [int]$v.notSought
             if ($none -gt 0) { "$none of $all $(& $many $none 'was' 'were') not found in Recoverable Items$(if ($v.notRead) { ', and not every mailbox was read' })" }
         }
         "To bring messages back press Restore. The copies are in $Quarantine, folder $Folder"

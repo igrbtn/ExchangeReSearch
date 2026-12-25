@@ -45,9 +45,18 @@ $script:ReopenBack = {
     $c.Back = New-RestoreControl -Chosen $c.Chosen -Outcome $story.Restore.Outcome
     $story
 }
+# A check of all mailboxes after the deletion that has found nothing more. With: numbers that differ
+$script:Seen3 = {
+    param([hashtable]$With = @{})
+    $c = $script:Case
+    $e = Add-IncidentEntry -Incident $c.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $c.Run }
+    $c.Seen = @{ read = 3; scope = 3; left = 0; removedIn = 3 }
+    foreach ($k in $With.Keys) { $c.Seen[$k] = $With[$k] }
+    $null = Add-IncidentEntry -Incident $c.Incident -Type VERIFY -With @{ of = $e; plan = 1; run = $c.Run; result = 'OK'; counts = $c.Seen; file = 'verify-001.jsonl'; sha256 = 'x' }
+}
 $script:Came = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Back.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
 $script:WhyBack = { param([int]$No = 1) $script:Case.Back.Outcome[$No].reason }
-$script:StateBack = { (Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control)) }
+$script:StateBack = { (Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control) -Held 0 -Verify $script:Case.Seen) }
 $script:Moves = { @($script:Calls | Where-Object { $_ -like 'MoveItem*' }).Count }
 # Another incident of this computer that has message 1 in its plan and has deleted it, by default later. Its folder
 $script:OtherDeletion = {

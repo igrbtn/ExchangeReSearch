@@ -4,7 +4,8 @@
     CSV files that a spreadsheet does not take for formulas.
 .NOTES
     Copied from ExchangeRetry 0.11.2 (lib/Core.ps1, the export)
-    Changed: the full-width forms of the signs, and a sign after a semicolon, a tab or a line break in the text
+    Changed: the full-width forms of the signs, a sign after a semicolon, a tab or a line break in the
+    text, and one after a quote at the beginning
 #>
 
 function Protect-CsvText {
@@ -20,10 +21,10 @@ function Protect-CsvText {
     param($Data)
 
     $marks = "=+-@`t`r$([char]0xFF1D)$([char]0xFF0B)$([char]0xFF0D)$([char]0xFF20)"
-    $inside = New-Object regex '[;\t\r\n]"*(?!-\))(?=[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])'
+    $inside = New-Object regex '(?:\A"[ "]*|[;\t\r\n][ "]*)(?!-\))(?=[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])'
     # A look at each value of 50000 rows takes Windows PowerShell 5.1 over 10 seconds. The
     # text of a row, '@{name=value; name=value}', says at once which of them to look at
-    $named = New-Object regex '(?:^@\{|; )([^=;]+)=[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]'
+    $named = New-Object regex '(?:^@\{|; )([^=;]+)=(?:"[ "]*)?[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]'
     $plain = $null
     foreach ($item in $Data) {
         if ($null -eq $item) { continue }

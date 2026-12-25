@@ -214,10 +214,37 @@ Describe 'While it restores and after it' {
         & $script:Choose
         & $script:Agree
         & $script:DoRestore
-        $script:Tab.LblState.Text | Should -Be 'Restored: 2 of 2. 1 message of the plan was never deleted'
+        $script:Tab.LblState.Text | Should -Be 'Restored: 2 of 2. 1 message was not deleted by this program. The mailboxes were not checked after the deletion'
         $script:Tab.StateBar.Tag | Should -Be 'Warning'
         & $script:Ends | Should -Be 'False True True'
-        $script:OpLog[-1] | Should -BeLike 'Restore|*|OK|restored 2 of 2*'
+        $script:OpLog[-1] | Should -BeLike 'Restore|*|INCOMPLETE|restored 2 of 2*'
+    }
+
+    It 'the last check found one left: yellow after the restore, and the incident can be closed' {
+        & $script:Gone3
+        & $script:AddMail 'c@x.test' 'x9'
+        & $script:Click 'BtnVerify'
+        & $script:DoVerify
+        $script:Tab.StateBar.Tag | Should -Be 'Error'
+        & $script:Choose -Not 3; & $script:Agree; & $script:DoRestore
+        $script:Tab.LblState.Text | Should -Be 'Restored: 2 of 2. The last check found 1 message left'
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        $script:Tab.LblDetail.Text | Should -BeLike '*found 1 message left in the mailboxes*'
+        & $script:Ends | Should -Be 'True True True'
+        $script:OpLog[-1] | Should -BeLike 'Restore|*|INCOMPLETE|restored 2 of 2*'
+    }
+
+    It 'the page asks something else when the answer comes: nothing is started' {
+        & $script:Gone3; & $script:Choose
+        & $script:Click 'BtnRestoreChosen'
+        & $script:Do 'Look at the plan' 'Test-Restore'
+        $script:Seen = 0
+        Mock Show-Question { $script:Seen++; $script:App.Incident.Record.Asking = @{ Other = $true }; $true }
+        & $script:Later
+        $script:Seen | Should -Be 1
+        $script:App.Incident.Record.Restore | Should -BeNullOrEmpty
+        $script:App.Incident.Record.Asking.Other | Should -BeTrue
+        $script:App.Incident.Record.Asking = $null
     }
 
     It 'Restoring, Restored: grey, with the folder, and this plan deletes and checks nothing any more' {
@@ -244,7 +271,7 @@ Describe 'While it restores and after it' {
     }
 
     It 'only some were chosen: the others stay deleted, and can be restored later' {
-        & $script:Gone3; & $script:Choose -Not 2, 3
+        & $script:Gone3 -Checked; & $script:Choose -Not 2, 3
         & $script:Agree; & $script:DoRestore
         $script:Tab.LblState.Text | Should -Be 'Restored: 1 of 1'
         $script:Tab.LblDetail.Text | Should -BeLike '*2 deleted messages were not chosen and stay deleted*'
@@ -473,7 +500,7 @@ Describe 'Close incident' {
         & $script:Choose
         & $script:Look | Should -BeLike 'Choose the messages to restore: 2 of 2|Warning|*'
         & $script:Agree; & $script:DoRestore
-        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Restored: 2 of 2. 1 message of the plan was never deleted|Warning'
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Restored: 2 of 2. 1 message was not deleted by this program. The mailboxes were not checked after the deletion|Warning'
         $story = Get-IncidentStory -Path $script:App.Incident.Record.Folder.Path
         "$($story.Damage)|$($story.ClosedNow)" | Should -Be '|False'
     }
@@ -505,8 +532,10 @@ Describe 'Close incident' {
 
     It 'the incident on the page changed while the question was open: neither of them is closed' {
         & $script:Gone3
-        $script:Yes = { $script:App.Answered = 'gone for good'; $script:App.Incident.Record = $script:App.Incident.Record.Clone(); $true }
+        $script:Yes = { $script:App.Answered = 'gone for good'; $script:App.Incident.Record = $script:App.Incident.Record.Clone(); $script:App.Incident.Record.Asking = $null; $script:Free = -not (Get-CloseBar); $true }
         & $script:Click 'BtnCloseIncident'
+        # Nothing else would have kept it from being closed
+        $script:Free | Should -BeTrue
         & $script:Kinds | Should -Not -Match 'CONCLUDED'
         $script:App.Incident.Record.Closed | Should -BeNullOrEmpty
     }

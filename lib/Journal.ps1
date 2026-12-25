@@ -410,6 +410,15 @@ function Get-IncidentFilePath {
 
 # --- Quarantines of all incidents --------------------------------------------
 
+function Read-SharedText {
+    # The text of a file that another window may have open
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    $reader = New-Object System.IO.StreamReader $stream, $script:IncidentUtf8
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
 function Get-FormerQuarantine {
     <#
     .SYNOPSIS
@@ -426,11 +435,7 @@ function Get-FormerQuarantine {
         $file = Join-Path $path 'journal.jsonl'
         # Never begun
         if (-not [System.IO.File]::Exists($file) -and [System.IO.Directory]::GetFiles($path, 'plan-*').Count -eq 0) { continue }
-        try {
-            $stream = [System.IO.File]::Open($file, 'Open', 'Read', 'ReadWrite')
-            $reader = New-Object System.IO.StreamReader $stream, $script:IncidentUtf8
-            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        } catch { throw "Which mailboxes were a quarantine before is not known, because the journal of $(Split-Path $path -Leaf) cannot be read: $(Get-PlainError $_)" }
+        try { $text = Read-SharedText -Path $file } catch { throw "Which mailboxes were a quarantine before is not known, because the journal of $(Split-Path $path -Leaf) cannot be read: $(Get-PlainError $_)" }
         # Not entry by entry: ten thousand of them take half a minute. A damaged journal gives its lines too
         foreach ($m in [regex]::Matches($text, '(?<!\\)"quarantine":("(?:[^"\\\r\n]|\\.)*")')) {
             $one = "$(ConvertFrom-Json -InputObject "[$($m.Groups[1].Value)]")".Trim()

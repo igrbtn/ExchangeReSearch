@@ -31,8 +31,7 @@ BeforeAll {
         $file = & $script:File
         $at = Find-DeletedMessage -File $file -Outcome $all -Progress $progress
         foreach ($n in $Place.Keys) { $at[$n] = $Place[$n] }
-        $r = Get-VerifyResult -File $file -Progress $progress -Outcome $all -Copy $Copy -Look @{ Place = $at; Other = $Other; Unlooked = $Unlooked } -Scope @{ Added = @(foreach ($a in $Added) { [PSCustomObject]@{ Address = $a; Guid = "g-$a" } }); Renamed = $Renamed }
-        $r.Count.doubt = [bool]$Doubt
+        $r = Get-VerifyResult -File $file -Progress $progress -Outcome $all -Copy $Copy -Look @{ Place = $at; Other = $Other; Unlooked = $Unlooked; Everywhere = $true } -Doubt:([bool]$Doubt) -Scope @{ Added = @(foreach ($a in $Added) { [PSCustomObject]@{ Address = $a; Guid = "g-$a" } }); Renamed = $Renamed }
         $r
     }
     $script:Is = { param($R) (@($R.Rows | ForEach-Object { "$($_.address -replace '@.*')=$($_.state)" }) -join ' ') }
@@ -545,6 +544,42 @@ Describe 'The job of the check' {
         $v = Get-StoryView -Story (& $script:Reopen)
         "$($a.Count.left) $($a.Count.notSought) $($v.State)" | Should -Be $Is
         $v.Level | Should -Not -Be 'Ok'
+    }
+
+    It 'not in Recoverable Items any more, and <Name>: <Is>' -TestCases @(
+        @{ Name = 'every mailbox was looked through'; Do = {}; Is = 'purged' }
+        @{ Name = 'the look for it broke off'; Do = { $script:Hook.FindItem = { param($Who, $Ask) if ($Who -like 'c*' -and @(Get-EwsNode $Ask '//t:Contains/t:Constant' | Where-Object { $_.GetAttribute('Value') -like '*1@x.test*' }).Count) { 'silent' } } }; Is = 'away' }
+        @{ Name = 'it lies in the mailbox of somebody else'; Do = { & $script:AddMail 'c@x.test' 'z1' @{ Mid = '<1@x.test>'; Key = 'S0VZMQ=='; Subject = 'note'; Folder = 'F2' } }; Is = 'away' }
+        @{ Name = 'somebody else has deleted it there'; Do = { & $script:AddMail 'c@x.test' 'z1' @{ Mid = '<1@x.test>'; Key = 'S0VZMQ=='; Subject = 'note'; Folder = 'R1' } }; Is = 'away' }
+    ) {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>'; Key = 'S0VZMQ==' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
+        & $script:Delete
+        $script:Mail.RemoveAt(0)
+        & $Do
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.purged) $($a.Count.away)" | Should -Be $(if ($Is -eq 'purged') { '1 0' } else { '0 1' })
+        $row = @(& $script:RowsOf $a | Where-Object address -EQ 'a@x.test')[0].reason
+        $row | Should -BeLike $(if ($Is -eq 'purged') { '1 deleted by this program, purged since' } else { '*1 deleted by this program, not in Recoverable Items any more, and where it is is not known*' })
+        $said = @(Get-DeleteDetail -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $a.Count -Quarantine 'q' -Folder 'f') -join "`n"
+        $said | Should -BeLike $(if ($Is -eq 'purged') { '*1 of 3 deleted messages is not in Recoverable Items any more: deleted by this program, purged since*' } else { '*1 of 3 deleted messages is not in Recoverable Items any more, and where it is is not known*' })
+        $said | Should -Not -BeLike '*not found in Recoverable Items*'
+        (Get-IncidentReport -Path $script:Case.Incident.Path).Numbers | Where-Object { $_.Name -like '*where they are is not known' } | ForEach-Object Value | Should -Be ([int]($Is -eq 'away'))
+    }
+
+    It 'purged since is not said when <Name>' -TestCases @(
+        @{ Name = 'a mailbox was not read'; With = @{ Bad = 'c' } }
+        @{ Name = 'a mailbox was left out'; With = @{}; Out = $true }
+        @{ Name = 'the list of the mailboxes may not be complete'; With = @{ Doubt = 'x' } }
+        @{ Name = 'nothing of that'; With = @{}; Purged = 1 }
+    ) {
+        param($Name, $With, [switch]$Out, [int]$Purged = 0)
+        # Only what the name says is wrong
+        $script:Was = $script:File; $script:Out = $Out
+        $script:File = { $f = & $script:Was; $f.Rows = @($f.Rows | Where-Object { $script:Out -or $_.state -cne 'left out' }); $f }
+        try { $r = & $script:Result @With -Place @{ 1 = [PSCustomObject]@{ Place = 'Nowhere'; Text = ''; Kind = ''; Ids = @(); Purged = $false; Bin = $false } } } finally { $script:File = $script:Was }
+        $r.Count.leftOut | Should -Be ([int][bool]$Out)
+        "$($r.Count.purged) $($r.Count.away)" | Should -Be "$Purged $(1 - $Purged)"
     }
 
     It 'the search itself has looked for its MessageId everywhere, however short it is: green' {

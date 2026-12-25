@@ -14,7 +14,7 @@ function New-RestoreRecord {
     param([Parameter(Mandatory)][hashtable]$Control, [int]$Run)
     @{
         Control = $Control; Run = $Run; Phase = 'Ended'; Kind = 'Restoring'
-        Target = ''; Reason = ''; Note = ''; Deleted = $null
+        Target = ''; Reason = ''; Note = ''; Deleted = $null; Held = 0; Seen = $null
         Drawn = ''; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
     }
 }
@@ -25,7 +25,7 @@ function Get-RestoreView {
     param()
     $r = $script:App.Incident.Record
     $b = $r.Restore
-    $of = @{ Count = (Get-RestoreCount -Control $b.Control); Deleted = (Get-DeleteCount -Control $r.Delete.Control); Damage = $r.Folder.Damage }
+    $of = @{ Count = (Get-RestoreCount -Control $b.Control); Deleted = (Get-DeleteCount -Control $r.Delete.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Verify = $r.Delete.Verify.Count; Damage = $r.Folder.Damage }
     if ($b.Phase -eq 'Running') { $of.Phase = $b.Kind; $of.Stopping = $b.Control.Stop }
     Get-RestoreState @of
 }
@@ -264,6 +264,8 @@ function Start-PlanRestore {
         $new = New-RestoreRecord -Control $control -Run $run
         $new.Phase = 'Running'; $new.Target = $target
         $new.Deleted = Get-DeleteCount -Control $r.Delete.Control
+        $new.Held = Get-HeldCount -Counts $r.Plan.Fact.counts
+        $new.Seen = $r.Delete.Verify.Count
         if ($Check) { $new.Kind = 'Looking' }
         $by = @{ plan = $r.Plan.Number; run = $run; operator = (Get-OperatorName); computer = [Environment]::MachineName }
         if ($r.Restore) { $null = Add-IncidentEntry -Incident $r.Folder -Type RESUMED -With ($by + @{ check = [bool]$Check; counts = $before }) }
@@ -329,8 +331,8 @@ function Complete-RestoreRun {
     $b.Phase = 'Ended'
     $b.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-RestoreCount -Control $c
-    $view = Get-RestoreState -Count $n -Deleted $b.Deleted
-    $result = if ($Failure) { 'FAILED' } elseif ($view.State -like 'Restored*') { 'OK' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } else { 'INCOMPLETE' }
+    $view = Get-RestoreState -Count $n -Deleted $b.Deleted -Held $b.Held -Verify $b.Seen
+    $result = if ($Failure) { 'FAILED' } elseif ($view.State -ceq 'Restored') { 'OK' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } else { 'INCOMPLETE' }
     try { Write-ShellLog -Action $(if ($b.Kind -eq 'Looking') { 'Check restored' } else { 'Restore' }) -Target $b.Target -Result $result -Details "restored $($n.ok) of $($n.total), of them to the Inbox $($n.inbox), not read again $($n.notRead); there already $($n.there), failed $($n.failed), purged or gone $($n.gone), unknown $($n.unknown), not started $($n.notStarted)$(if ($b.Reason) { "; $($b.Reason)" })" }
     catch { $b.Note = "The outcome of the restore is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Restore, $b)) { return }
@@ -394,7 +396,7 @@ function Show-PlanRestore {
     $ui.LblDetail.Text = @(
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { "Now: $($b.Control.Now)" }
-        elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
+        elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Held (Get-HeldCount -Counts $r.Plan.Fact.counts) -Verify $r.Delete.Verify.Count -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
         if ($b.Control.EventLog) { "Windows Event Log: not written: $($b.Control.EventLog)" }
         if ($b.Reason) { "$($b.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }

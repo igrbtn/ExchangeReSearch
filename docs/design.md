@@ -68,8 +68,11 @@
 | Restore interrupted | Возврат остановлен, программа закрыта, связь потеряна, есть UNKNOWN или письма, которые не прочитаны снова | `Restore interrupted: 4 restored, 5 not started, 2 unknown` | жёлтый | Check unknown, затем Continue |
 | Partly restored | Возврат дошёл до конца, но часть писем не вернулась или лежит не там или не один раз | `Partly restored: 9 of 11, 2 were not brought back` | жёлтый | Retry failed, если есть что повторить; Save report, Close incident |
 | Restored | Все выбранные письма прочитаны в своих папках, каждое один раз | `Restored: 11 of 11`; письмо вернул сам владелец - `Restored: 10 of 11, 1 was there already` | серый | Save report; Restore, если удалённое ещё осталось |
-| Restored, not all deleted | То же, но часть писем плана программа не удалила: отказ, не начато, нет копии, неизвестно | `Restored: 1 of 1. 2 messages of the plan were never deleted` | жёлтый, инцидент остаётся в перечне | Save report, Restore, Close incident |
+| Restored, still open | То же, но от удаления осталось незакрытое (E132): часть писем программа не удалила (отказ, не начато, нет копии, перенёс владелец, отложено планом, неизвестно), последняя проверка нашла оставшиеся, не прочитала ящик или список ящиков мог быть неполным, или проверки после удаления не было. Если вернули все письма плана - `Restored` | `Restored: 1 of 1. 2 messages were not deleted by this program`; `Restored: 1 of 1. The last check found 1 message left`; `Restored: 1 of 1. The mailboxes were not checked after the deletion` | жёлтый, инцидент остаётся в перечне | Save report, Restore, Close incident |
 | Closed | Оператор закрыл инцидент с причиной | `Closed by <оператор>: 1 message left in 1 mailbox` | серый | Save report, Restore |
+| Not known | Журнал идёт дальше записями новой версии или повреждён, а копирование, удаление или возврат уже были | `Not known what happened to these messages: the journal goes on with entries of a newer version, or it is damaged` | жёлтый | только просмотр |
+| Damaged | Журнал повреждён раньше: до первой копии | `Not known` и причина | жёлтый | только просмотр |
+| Not proven (файл) | План, опись копий изменены или пропали после удаления или возврата (только в перечне и отчёте; открытие такого инцидента называет причину) | `Not proven, the plan cannot be used. Removed: 3 messages from 3 mailboxes, 0 left` | жёлтый, инцидент в перечне | только просмотр |
 
 **Правила**
 

@@ -81,7 +81,13 @@ Describe 'CSV files and formulas' {
         @{ Text = "a;$([char]0xFF1D)1"; Is = "a;'$([char]0xFF1D)1" }
         @{ Text = 'Meeting at 10; bring a=b - all, x@y.test'; Is = 'Meeting at 10; bring a=b - all, x@y.test' }
         @{ Text = 'Thanks ;-) see you'; Is = 'Thanks ;-) see you' }
-        @{ Text = 'Re: offer; =) more; -5%'; Is = 'Re: offer; =) more; -5%' }
+        # A mark too many costs nothing
+        @{ Text = 'Re: offer; =) more; -5%'; Is = "Re: offer; '=) more; '-5%" }
+        @{ Text = 'a;  " =1'; Is = "a;  `" '=1" }
+        @{ Text = '"=1'; Is = "`"'=1" }
+        @{ Text = '" @x'; Is = "`" '@x" }
+        @{ Text = '"quoted" = text'; Is = '"quoted" = text' }
+        @{ Text = 'well; -) and'; Is = 'well; -) and' }
         @{ Text = "$([char]0x0421)$([char]0x0447)$([char]0x0435)$([char]0x0442); 5-6"; Is = "$([char]0x0421)$([char]0x0447)$([char]0x0435)$([char]0x0442); 5-6" }
     ) {
         $file = Join-Path $TestDrive 'semi.csv'
