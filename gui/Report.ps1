@@ -20,6 +20,7 @@ function Get-EndReason {
     if ($r.Folder.Damage) { return 'This incident can only be looked at' }
     if ($Of -eq 'Restore') {
         if (-not $r.Delete -or -not $r.Delete.Control.Ok) { return 'Nothing was deleted by this incident' }
+        if ($r.Fault.Plan) { return "$($r.Fault.Broken)" }
         if ($r.Restore -and -not (Get-RestoreOpen)) { return 'No deleted message is left that could be put back' }
         return
     }
@@ -93,7 +94,7 @@ function Get-OpenNow {
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    $of = @{ Copy = (Get-CopyCount -Control $r.Copy.Control) }
+    $of = @{ Copy = (Get-CopyCount -Control $r.Copy.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Unusable = "$($r.Fault.Broken -replace ':.*')" }
     if ($r.Delete) { $of.Delete = Get-DeleteCount -Control $r.Delete.Control; $of.Verify = $r.Delete.Verify.Count }
     if ($r.Restore) { $of.Restore = Get-RestoreCount -Control $r.Restore.Control }
     Get-CloseOpen @of
@@ -106,6 +107,8 @@ function Get-CloseBar {
     $r = $script:App.Incident.Record
     $never = if ($r.Delete) { Get-NeverLooked -Control $r.Delete.Control } else { Get-NeverLooked -Control $r.Copy.Control }
     if ($r.Restore) { $never += Get-NeverLooked -Control $r.Restore.Control }
+    # Nobody can look for them without the plan. The closing names their number
+    if ($r.Fault.Plan) { $never = 0 }
     Get-CloseReason -State (Get-IncidentEnd).State -Running:(Test-CopyRunning) -Unlooked $never -Damage $r.Folder.Damage
 }
 

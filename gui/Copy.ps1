@@ -49,7 +49,29 @@ function Get-CopyView {
     [CmdletBinding()]
     param()
     $c = $script:App.Incident.Record.Copy
-    Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList -Damage $script:App.Incident.Record.Folder.Damage
+    $view = Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList -Damage $script:App.Incident.Record.Folder.Damage
+    if ($c.Phase -ne 'Running') { Set-PageFault -View $view }
+    $view
+}
+
+function Set-PageFault {
+    # The page says of an incident with a changed file what the list says of it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$View)
+    $r = $script:App.Incident.Record
+    if ($r.Folder.Damage) { return }
+    Set-NotProvenView -View $View -Fault $r.Fault
+    # Without its plan every one of these steps is refused
+    if ($r.Fault.Plan) { foreach ($p in $View.PSObject.Properties) { if ($p.Name -cin 'CanCheck', 'CanContinue', 'CanDelete', 'CanVerify', 'CanShowSimilar') { $p.Value = $false } } }
+}
+
+function Get-PageFault {
+    # The line below the state: which file, and what can still be done
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if (-not $r.Fault.Broken -or $r.Folder.Damage) { return }
+    "$($r.Fault.Broken). Nothing here is proven any more$(if ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' })"
 }
 
 # --- Before the start --------------------------------------------------------
@@ -252,6 +274,8 @@ function Complete-CopyRun {
     try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $changed$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
     catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
+    # The run has written a list of its own
+    if ($Copy.Ended -and -not $script:App.Incident.Record.Fault.Plan) { $script:App.Incident.Record.Fault = $null }
     $Copy.Drawn = -1
     $Copy.NextDraw = [datetime]::MinValue
     Set-ShellReadStatus -Text "Incident: $($view.Text)" -Tab 'Incident'
@@ -314,6 +338,7 @@ function Show-PlanCopy {
         if ($runs) { "Now: $($c.Control.Now)" }
         if ($c.Control.Bad) { "$(Format-Count $c.Control.Bad copy) in the quarantine $(if ($c.Control.Bad -eq 1) { 'differs from its message and stays' } else { 'differ from their messages and stay' }) there: this program deletes nothing in the quarantine" }
         if ($c.Control.Marked) { "$(Format-Count $c.Control.Marked copy) of an invitation or an answer to one: Exchange has added a known header, all the rest is the same" }
+        if (-not $runs) { Get-PageFault }
         if ($c.Reason) { "$($c.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
         if ($c.Note) { $c.Note }

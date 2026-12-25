@@ -454,20 +454,70 @@ Describe 'A restore' {
         $a.Ok | Should -BeTrue
         $row = @($a.Rows | Where-Object Name -eq 'Other incidents')
         $row.Count | Should -Be ([int]$Named)
-        if ($Named) { "$($row[0].State) $($row[0].Text)" | Should -Be "Note $(Split-Path $o -Leaf): a plan is missing or cannot be read. This incident may have deleted some of the messages later" }
+        if ($Named) { "$($row[0].State) $($row[0].Text)" | Should -Be "Note $(Split-Path $o -Leaf): a plan is missing, was changed or cannot be read. This incident may have deleted some of the messages later" }
         & $script:Restore
         & $script:Came | Should -Be 'OK OK OK'
     }
 
+    It 'the plan of a later incident is <Name>: the question names the incident' -TestCases @(
+        @{ Name = 'empty'; To = { '' } }
+        @{ Name = 'cut after its first line'; To = { param($t) "$(($t -split "`n")[0])`n" } }
+        @{ Name = 'full of zero bytes'; To = { param($t) [string]::new([char]0, $t.Length) } }
+        @{ Name = 'without a whole SearchKey'; To = { param($t) $t.Replace('"searchKey":"', '"searchKey":"x') } }
+        @{ Name = 'open in another program'; To = $null }
+    ) {
+        $p = Join-Path (& $script:OtherDeletion) 'plan-001.jsonl'
+        $held = $null
+        if ($To) { [System.IO.File]::WriteAllText($p, (& $To ([System.IO.File]::ReadAllText($p)))) } else { $held = [System.IO.File]::Open($p, 'Open', 'ReadWrite', 'None') }
+        try { $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3 } finally { if ($held) { $held.Dispose() } }
+        $a.Ok | Should -BeTrue
+        "$(@($a.Rows | Where-Object Name -eq 'Other incidents').Text)" | Should -Be "$(Split-Path (Split-Path $p) -Leaf): a plan is missing, was changed or cannot be read. This incident may have deleted some of the messages later"
+    }
+
+    It 'a later plan that has lost one of two messages: the one it still names stays, and the question names the incident' {
+        $p = Join-Path (& $script:OtherDeletion) 'plan-001.jsonl'
+        [System.IO.File]::AppendAllText($p, ' ')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        @($a.Rows | Where-Object Name -in 'Other incidents', 'Not moved').Count | Should -Be 2
+    }
+
+    It 'neither a journal nor a plan: <Name>' -TestCases @(
+        @{ Name = 'an incident that has begun is named'; Began = $true }
+        @{ Name = 'a folder that never began is not'; Began = $false }
+    ) {
+        $o = & $script:OtherDeletion
+        [System.IO.File]::Delete((Join-Path $o 'plan-001.jsonl'))
+        [System.IO.File]::WriteAllText((Join-Path $o 'journal.jsonl'), '')
+        if ($Began) { [System.IO.File]::WriteAllText((Join-Path $o 'scope-001.jsonl'), 'x') }
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        @($a.Rows | Where-Object Name -eq 'Other incidents').Count | Should -Be ([int]$Began)
+    }
+
+    It 'a later incident whose folder was <Name> still counts' -TestCases @(
+        @{ Name = 'renamed, and its number is used again'; Emptied = $false }
+        @{ Name = 'copied, and emptied after that'; Emptied = $true }
+    ) {
+        $o = & $script:OtherDeletion
+        [System.IO.Directory]::Move($o, "$o VIP")
+        $new = New-Incident -With @{ operator = 'op' }; Close-Incident -Incident $new
+        $new.Number | Should -Not -Be (Split-Path $o -Leaf) -Because 'a renamed folder keeps its number'
+        # As an older version did it
+        $null = [System.IO.Directory]::CreateDirectory($o)
+        if (-not $Emptied) { [System.IO.File]::Copy((Join-Path $new.Path 'journal.jsonl'), (Join-Path $o 'journal.jsonl')) }
+        & $script:Restore
+        & $script:Came | Should -Be 'FAILED:DeletedLater OK OK'
+    }
+
     It 'a copy of the folder of <Name>' -TestCases @(
         @{ Name = 'this incident says nothing'; Other = $false; Came = 'OK OK OK' }
-        @{ Name = 'another one, which was moved away, counts'; Other = $true; Came = 'FAILED:DeletedLater OK OK' }
+        @{ Name = 'another one, which was moved away, counts'; Other = $true; With = @{}; Came = 'FAILED:DeletedLater OK OK' }
+        @{ Name = 'another one, which has nothing in common with this one, says nothing'; Other = $true; Stays = $true; With = @{ MessageId = '<other@x>' }; Came = 'OK OK OK' }
     ) {
-        $from = if ($Other) { & $script:OtherDeletion } else { $script:Case.Incident.Path }
+        $from = if ($Other) { & $script:OtherDeletion @With } else { $script:Case.Incident.Path }
         $to = "$from - Copy"
         $null = [System.IO.Directory]::CreateDirectory($to)
         foreach ($f in [System.IO.Directory]::GetFiles($from)) { if ($f -notlike '*.lock') { [System.IO.File]::Copy($f, (Join-Path $to (Split-Path $f -Leaf))) } }
-        if ($Other) { [System.IO.Directory]::Delete($from, $true) }
+        if ($Other -and -not $Stays) { [System.IO.Directory]::Delete($from, $true) }
         & $script:Restore
         & $script:Came | Should -Be $Came
     }
@@ -851,6 +901,36 @@ Describe 'An answer that is lost or says no' {
         & $script:Moves | Should -Be 1
     }
 
+    It 'the folder of the plan cannot be looked at, <Name>' -TestCases @(
+        @{ Name = 'no answer: it can go on later'; Kind = 'TimedOut'; Code = ''; Came = 'NOT STARTED:TimedOut - -' }
+        @{ Name = 'refused'; Kind = 'Refused'; Code = 'ErrorAccessDenied'; Came = 'FAILED:ErrorAccessDenied - -' }
+    ) {
+        $script:Fail = New-EwsFailure -Kind $Kind -Code $Code -Text 'x'
+        Mock Get-RestoreTarget { throw $script:Fail }
+        & $script:Restore -No 1
+        & $script:Came | Should -Be $Came
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'the Windows Event Log has the outcome of each mailbox in words' {
+        $script:Hook.MoveItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        $script:Event = @()
+        Mock Write-WindowsEvent { $script:Event += @($Line) }
+        & $script:Restore
+        $script:Event | Should -Contain 'a@x.test: OK 1'
+        $script:Event | Should -Contain 'b@x.test: FAILED 1'
+        # Check restored only looks: it moves nothing and writes no event
+        $script:Event = @()
+        & $script:Restore -Check
+        $script:Event.Count | Should -Be 0
+    }
+
+    It 'the question says that what was not deleted needs a new search' {
+        $row = { param($Open) @((Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2 -Open $Open).Rows | Where-Object Name -eq 'Not deleted') }
+        (& $row 1).Text | Should -BeLike '1 message of the plan was not deleted. After a restore this plan deletes nothing any more*'
+        @(& $row 0).Count | Should -Be 0
+    }
+
     It 'fewer answers than messages: all of them are UNKNOWN' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewRestoreCase -Of @(@('a@x.test', 'i1', @{ Key = 'S0E='; Mid = '<1@x>' }), @('a@x.test', 'i2', @{ Key = 'S0I='; Mid = '<2@x>' }))
@@ -866,6 +946,14 @@ Describe 'An answer that is lost or says no' {
         & $script:Restore
         & $script:Came | Should -Be 'FAILED:ErrorAccessDenied OK:FoundThere'
         & $script:Lies | Should -Be 'a:i1-r@R1 a:i2-r-m@F1'
+    }
+
+    It 'two different errors in one answer: each message has the one of its own' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1', @{ Key = 'S0E='; Mid = '<1@x>' }), @('a@x.test', 'i2', @{ Key = 'S0I='; Mid = '<2@x>' }))
+        Mock Send-Restore { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no' }; [PSCustomObject]@{ Code = 'ErrorInternalServerError'; Text = 'broken' } }
+        & $script:Restore
+        & $script:Came | Should -Be 'FAILED:ErrorAccessDenied UNKNOWN:ErrorInternalServerError'
     }
 
     It 'an answer without a code says nothing: UNKNOWN' {

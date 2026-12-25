@@ -29,6 +29,8 @@ function New-IncidentRecord {
         Delete = $null
         # gui/Restore.ps1: the restore, and the list with the ticks before it. gui/Report.ps1: the entry CONCLUDED
         Restore = $null; Choice = $null; Closed = $null
+        # Get-StoryFault when it was opened: a file of it was changed, so nothing on the page is proven
+        Fault = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
         # The page says how old the results are: once a minute anew
@@ -548,6 +550,7 @@ function Complete-IncidentOpen {
     $r = $script:App.Incident.Record = New-IncidentRecord
     $r.Folder = $folder
     $r.Warning = $Answer.Warning
+    $r.Fault = $Answer.Fault
     $r.Search = @{ Entry = 0; Number = [int]$intent.search; Scope = "$($intent.scope)"; ScopeSha = "$($intent.scopeSha256)"; Outcome = $(if ($before) { [int]$before.n } else { 0 }); Former = $null }
 
     $s = New-TabSearch -Tab 'Incident'

@@ -30,10 +30,11 @@ function Get-CloseOpen {
         restore. checked: the mailboxes were checked again after the last deletion and no restore came after it.
     .PARAMETER Copy
         Get-CopyCount, when nothing was deleted yet. Delete: Get-DeleteCount. Verify: numbers of the last
-        check. Restore: Get-RestoreCount.
+        check. Restore: Get-RestoreCount. Held: messages that the plan held back. Unusable: which file of
+        the incident cannot be used.
     #>
     [CmdletBinding()]
-    param($Copy, $Delete, $Verify, $Restore)
+    param($Copy, $Delete, $Verify, $Restore, [int]$Held, [string]$Unusable)
     $d = $Delete; $v = $Verify; $r = $Restore
     [ordered]@{
         deletion = [bool]$d; checked = [bool]$v -and -not $r; restored = [bool]$r
@@ -41,6 +42,7 @@ function Get-CloseOpen {
         deleted = [int]$d.ok - [int]$d.onlyFound; onlyFound = [int]$d.onlyFound; unknown = [int]$d.unknown; failed = [int]$d.failed; notStarted = [int]$d.notStarted; gone = [int]$d.gone; noCopy = [int]$d.noCopy
         left = [int]$v.left; leftIn = [int]$v.leftIn; notRead = [int]$v.notRead; leftOut = [int]$v.leftOut; notSought = [int]$v.notSought; similar = [int]$v.similar; copies = [int]$v.copies; doubt = [bool]$v.doubt
         restoredOk = [int]$r.ok; restoreUnknown = [int]$r.unknown; restoreNotRead = [int]$r.notRead; restoreFailed = [int]$r.failed + [int]$r.gone; restoreNotStarted = [int]$r.notStarted; restoreThere = [int]$r.there; restoreOdd = [int]$r.odd
+        held = $Held; unusable = $Unusable
     }
 }
 
@@ -51,6 +53,7 @@ function Get-CloseText {
     $o = $Open
     $is = { param($n, $One, $More) if ($n -eq 1) { $One } else { $More } }
     $all = @(
+        if ($o.unusable) { "$($o.unusable)" }
         if (-not $o.deletion) { "nothing was deleted$(if ($o.copyUnknown) { ", whether $(Format-Count $o.copyUnknown message) $(& $is $o.copyUnknown 'was' 'were') copied is not known" })" }
         if ($o.left) { "$(Format-Count $o.left message) left in $(Format-Count $o.leftIn mailbox)" }
         if ($o.unknown) { "what became of $(Format-Count $o.unknown message) is not known" }
@@ -58,6 +61,7 @@ function Get-CloseText {
         if ($o.notStarted) { "$(Format-Count $o.notStarted message) not started" }
         if ($o.noCopy) { "$(Format-Count $o.noCopy message) not deleted without a proven copy" }
         if ($o.gone) { "$(Format-Count $o.gone message) moved or deleted by others" }
+        if ($o.held) { "$(Format-Count $o.held message) held back by the plan" }
         if ($o.onlyFound) { "$(Format-Count $o.onlyFound message) only found in Recoverable Items" }
         if ($o.notRead) { "$(Format-Count $o.notRead mailbox) could not be checked" }
         if ($o.leftOut) { "$(Format-Count $o.leftOut mailbox) left out by the operator" }

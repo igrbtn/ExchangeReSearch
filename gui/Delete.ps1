@@ -44,7 +44,9 @@ function Get-DeleteView {
             if ($look) { $of.Look = $look }
         }
     } else { $of.Unlooked = Get-DeleteUnlooked -Control $d.Control }
-    Get-DeleteState @of
+    $view = Get-DeleteState @of
+    if ($d.Phase -ne 'Running') { Set-PageFault -View $view }
+    $view
 }
 
 # --- Before the start --------------------------------------------------------
@@ -399,6 +401,7 @@ function Show-PlanDeletion {
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { if ($d.Kind -ne 'Verifying') { "Now: $($d.Control.Now)" } }
         elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) -Unit "$($r.Plan.Fact.condition.unit)" }
+        if (-not $runs) { Get-PageFault }
         if ($d.Control.EventLog) { "Windows Event Log: not written: $($d.Control.EventLog)" }
         if ($d.Reason) { "$($d.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }

@@ -562,11 +562,16 @@ function Show-ShellWindow {
     }
     $dispatcher = $script:App.Window.Dispatcher
     $dispatcher.add_UnhandledException($onError)
+    # The threads of a job take all processors when a check begins: the window goes before them
+    $thread = [System.Threading.Thread]::CurrentThread
+    $priority = $thread.Priority
+    $thread.Priority = 'AboveNormal'
     try {
         Start-ShellPoller
         $script:App.Opened = $true
         [void]$script:App.Window.ShowDialog()
     } finally {
+        $thread.Priority = $priority
         Close-Shell
         # After Ctrl+C in the console the window is still on the screen, but nothing
         # answers in it any more

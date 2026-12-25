@@ -125,7 +125,7 @@ What it cannot bring back:
 - A message whose content is not that of its proven copy any more. It stays where it is, with the reason.
 - A message that its mailbox had twice, with the same MessageId and the same search key, as after copying it from one folder to another. Which of the two lies in Recoverable Items cannot be told, so neither is moved. The page names the copy in the quarantine.
 - A message that another incident on this computer has deleted later: restore it there, the reason names the incident. **What was deleted from another computer or Windows account the program cannot know**; the question says so.
-- A message that a damaged incident on this computer has in its plan: whether that one has deleted it later cannot be told. The others come back. When such a plan is missing, nothing is held back, and the question names the incident.
+- A message that a damaged incident on this computer has in its plan: whether that one has deleted it later cannot be told. The others come back. When such a plan is missing, empty or changed, only the messages it still names are held back, and the question names the incident. Do not rename or empty the folders of incidents.
 - A message the owner has put back already is not moved: "there already".
 
 How it works:

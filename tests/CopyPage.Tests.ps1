@@ -512,6 +512,28 @@ Describe 'Closing the window and the next start' {
         Should -Invoke Close-Shell -Times 1
     }
 
+    It 'the list of the copies was changed: yellow and named, and a run that writes a new one ends that' {
+        & $script:Ready
+        $script:Hook.ExportItems = { & $script:Click 'BtnStopCopy' }
+        & $script:Ask
+        & $script:DoRun
+        $script:Hook.Clear()
+        $path = $script:App.Incident.Record.Folder.Path
+        $script:App.Incident.Record.Folder.Lock.Dispose(); $script:App.Incident.Record.Folder = $null
+        [System.IO.File]::AppendAllText((Join-Path $path 'copies-001.jsonl'), ' ')
+        $quar = $script:Quar; $mail = $script:Mail
+        & $script:Window $script:AppDataPath
+        & $script:ReadList
+        & $script:Open
+        & $script:Look | Should -BeLike 'Not proven, the list of the copies cannot be used. Interrupted: 1 copied*|Warning|Continue,*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*the list of the copies cannot be used: *Nothing here is proven any more*'
+        & $script:Online
+        & $script:NewCopyBox; $script:Mail = $mail; $script:Quar = $quar; & $script:WithWindow
+        & $script:Ask 'BtnContinueCopy'
+        & $script:DoRun
+        & $script:Look | Should -BeLike '3 messages copied and checked. Nothing is deleted*|Working|*'
+    }
+
     It 'after a kill it opens as Interrupted, asks no server, and Continue makes no second copy' {
         $script:RealRow = ${function:Get-CopyRow}
         & $script:Ready

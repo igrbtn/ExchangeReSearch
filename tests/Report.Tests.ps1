@@ -258,6 +258,12 @@ Describe 'What is not proven is said' {
         $r = & $script:Rep
         "$($r.Clean) $($r.Mailboxes.Count) $($r.Level)" | Should -Be 'False 0 Warning'
         & $script:PageOf $r | Should -BeLike '(0)*None of those that were checked. The list of the mailboxes may not have been complete*'
+        # After a restore and without its plan the report does not know which mailboxes have mail again
+        & $script:Restore
+        [System.IO.File]::AppendAllText((Join-Path $script:Case.Incident.Path 'plan-001.jsonl'), ' ')
+        $r = & $script:Rep
+        "$($r.Clean) $($r.Doubt)" | Should -Be 'False False'
+        if (-not $r.Mailboxes.Count) { & $script:PageOf $r | Should -BeLike '(0)*Not known: the files of the incident do not say*' }
     }
 
     It 'each mailbox keeps what the last check has said of it, also beside a restore: <State>' -TestCases @(
@@ -456,6 +462,8 @@ Describe 'Closing an incident' {
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ copies = 2 } }; Is = '2 messages in folders of quarantine copies' }
         @{ Of = @{ Delete = @{ ok = 1; noCopy = 2 } }; Is = '2 messages not deleted without a proven copy, the mailboxes were not checked again' }
         @{ Of = @{ Delete = @{ ok = 3; onlyFound = 1; gone = 2 }; Verify = @{ read = 3 } }; Is = '2 messages moved or deleted by others, 1 message only found in Recoverable Items' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Held = 2 }; Is = '2 messages held back by the plan' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Unusable = 'the plan cannot be used' }; Is = 'the plan cannot be used' }
         @{ Of = @{ Delete = @{ ok = 11 }; Verify = @{ read = 3 }; Restore = @{ ok = 10; failed = 1 } }; Is = '10 messages put back into the mailboxes, 1 message not restored, the mailboxes were not checked after the restore' }
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Restore = @{ ok = 3; odd = 1; notRead = 1 } }; Is = '3 messages put back into the mailboxes, 1 restored message not where or not as often as expected, 1 restored message not read again, the mailboxes were not checked after the restore' }
         @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Restore = @{ gone = 2; there = 1 } }; Is = '1 message back before the restore, 2 messages not restored, the mailboxes were not checked after the restore' }

@@ -138,7 +138,7 @@ function New-Incident {
         Add-PrivateFolder -Path $root
         $year = [datetime]::Now.Year
         $last = 0
-        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d{1,9})\z' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
+        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d{1,9})(?!\d)' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
         for ($n = $last + 1; ; $n++) {
             $path = Join-Path $root ('INC-{0}-{1:0000}' -f $year, $n)
             Add-PrivateFolder -Path $path

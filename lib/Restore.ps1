@@ -72,8 +72,8 @@ function Get-LaterDeletion {
         messages that its plans name are not known, and the others are not concerned. Only this
         computer is looked at: what was deleted from another one is not known here.
     .PARAMETER Dark
-        Filled with the incidents of which it cannot be told what they have deleted: a plan is missing or
-        cannot be read.
+        Filled with the incidents of which it cannot be told what they have deleted: a plan is missing,
+        cannot be read or is not the one of the journal, or the folder has neither a journal nor a plan.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)]$File, [System.Collections.ArrayList]$Dark = @())
@@ -95,17 +95,28 @@ function Get-LaterDeletion {
         $inc = Split-Path $other -Leaf
         if ($inc -eq (Split-Path $path -Leaf)) { continue }
         $all = try { Read-SharedText -Path (Join-Path $other 'journal.jsonl') } catch { '' }
-        # A folder that was copied says what the first one says
+        # A folder that was copied says what the first one says. One that was only renamed has more to
+        # say than the folder that has its number now
         $of = try { "$((ConvertFrom-Json -InputObject ($all -split "`n", 2)[0] -ErrorAction Stop).incident)" } catch { '' }
-        if ($of -and $of -ne $inc -and [System.IO.Directory]::Exists((Join-Path (Split-Path $other) $of))) { continue }
+        if ($of -and $of -ne $inc) {
+            $origin = try { Read-SharedText -Path (Join-Path (Join-Path (Split-Path $other) $of) 'journal.jsonl') } catch { '' }
+            if ($origin.StartsWith($all, [System.StringComparison]::Ordinal)) { continue }
+        }
         # The lines of ten thousand entries take half a minute: only those that have one of these messages
-        $plans = @{}; $texts = @{}
+        $plans = @{}; $texts = @{}; $whole = @{}
         foreach ($p in [System.IO.Directory]::GetFiles($other, 'plan-*.jsonl')) {
             $leaf = Split-Path $p -Leaf
-            try { $texts[$leaf] = [System.IO.File]::ReadAllText($p) } catch { continue }
+            try { $bytes = [System.IO.File]::ReadAllBytes($p) } catch { continue }
+            $texts[$leaf] = $script:IncidentUtf8.GetString($bytes)
+            $whole[$leaf] = $all.Contains((Get-Sha256Text -Bytes $bytes))
             foreach ($m in [regex]::Matches($texts[$leaf], '"searchKey":"([^"\\]+)"')) { if ($keys.ContainsKey($m.Groups[1].Value)) { $plans[$leaf] = $p; break } }
         }
-        $gone = @([regex]::Matches($all, '"(plan-\d{3,9}\.jsonl)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $texts.ContainsKey($_) })
+        $gone = @([regex]::Matches($all, '"(plan-\d{3,9}\.jsonl)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $whole[$_] })
+        if (-not $of -and -not $texts.Count) {
+            # Neither a journal nor a plan. One that never began has nothing else either
+            if (@([System.IO.DirectoryInfo]::new($other).GetFiles() | Where-Object { $_.Name -ne 'incident.lock' -and $_.Length }).Count) { $null = $Dark.Add($inc) }
+            continue
+        }
         if (-not $plans.Count -and -not $gone.Count) { continue }
         $unsure = { param($Leaf) foreach ($no in Get-PlannedPlace -Text $texts[$Leaf] -Mine $keys) { if (-not $found[$no]) { $found[$no] = [PSCustomObject]@{ Incident = $inc; Known = $false } } } }
         $journal = Read-IncidentJournal -Path $other
@@ -127,10 +138,8 @@ function Get-LaterDeletion {
         foreach ($set in @(Get-DeletionTime -Journal $journal | Where-Object { $_.Outcome -cin 'OK', 'UNKNOWN' } | Group-Object Plan)) {
             $e = $sums[$set.Name]
             $leaf = Split-Path "$($e.file)" -Leaf
-            if (-not $plans[$leaf]) {
-                if ($gone -ccontains $leaf -and @($set.Group | Where-Object { $_.Time -ge $first })) { $null = $Dark.Add($inc) }
-                continue
-            }
+            if ($gone -ccontains $leaf -and @($set.Group | Where-Object { $_.Time -ge $first })) { $null = $Dark.Add($inc) }
+            if (-not $plans[$leaf]) { continue }
             $their = try { Read-IncidentFile -Path $plans[$leaf] -Kind 'plan' -Sha256 "$($e.sha256)" } catch { $null }
             if (-not $their) { & $unsure $leaf; continue }
             $g = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
@@ -686,7 +695,7 @@ function Test-Restore {
             $bar = Get-RestoreBar -PlanPath $PlanPath -File $plan -Dark $dark
             $by = @($No | Where-Object { $bar[$_] } | ForEach-Object { $bar[$_] })
             foreach ($set in @($by | Group-Object Text)) { & $say 'Not moved' $(if ($set.Count -eq $No.Count) { 'Stop' } else { 'Unknown' }) "$(Format-Count $set.Count message)$(if ($set.Count -gt 1) { ', for each the same reason' }): $($set.Name)" }
-            if ($dark.Count) { & $say 'Other incidents' Note "$(@($dark | Sort-Object -Unique) -join ', '): a plan is missing or cannot be read. $(if (@($dark | Sort-Object -Unique).Count -eq 1) { 'This incident' } else { 'These incidents' }) may have deleted some of the messages later" }
+            if ($dark.Count) { & $say 'Other incidents' Note "$(@($dark | Sort-Object -Unique) -join ', '): a plan is missing, was changed or cannot be read. $(if (@($dark | Sort-Object -Unique).Count -eq 1) { 'This incident' } else { 'These incidents' }) may have deleted some of the messages later" }
             if ($by.Count -lt $No.Count) { & $say 'Other computers' Note 'an incident of another computer or Windows account may have deleted the same messages later. This program cannot see that' }
             $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No -Word restored
             $not = @($names | Where-Object { $may.Refused.ContainsKey($_) } | Sort-Object)

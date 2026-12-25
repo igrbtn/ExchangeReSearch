@@ -600,14 +600,17 @@ public class StandInWindow {
         $script:Ticks = 0
         Mock Invoke-AsyncPoll {
             $script:Ticks++
-            if ($script:Ticks -eq 1) { $script:WasOpened += " $($script:App.Opened)"; $script:Width = $script:App.Window.Width; Show-RunnerLine; throw 'broken tick' }
+            if ($script:Ticks -eq 1) { $script:WasOpened += " $($script:App.Opened)"; $script:Width = $script:App.Window.Width; $script:Prio = [string][System.Threading.Thread]::CurrentThread.Priority; Show-RunnerLine; throw 'broken tick' }
             if ($script:Ticks -eq 3) { $script:App.Window.Close() }
         }
         # Through the runner, not through Write-AsyncLog: that is noted by the test
         function Show-RunnerLine { & $script:AsyncWriteLog 'a line' }
         Mock Wait-AppJobs { $script:WaitedOpen = $script:App.Window.Open }
         $script:WaitedOpen = 'not waited'
+        $before = [string][System.Threading.Thread]::CurrentThread.Priority
         Show-ShellWindow
+        $script:Prio | Should -Be 'AboveNormal' -Because 'the threads of a check must not take the processors from the window'
+        [string][System.Threading.Thread]::CurrentThread.Priority | Should -Be $before
         $script:WaitedOpen | Should -BeFalse -Because 'the jobs are waited for only when the window is gone'
         $script:Ticks | Should -BeGreaterOrEqual 3 -Because 'an error in a handler must not end the window or the polling'
         $script:Width | Should -Be 1400

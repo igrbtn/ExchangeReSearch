@@ -796,6 +796,36 @@ function Repair-Incident {
     if ($story.Damage -or (-not $journal.Torn -and $Incident.Next -eq $story.Next)) { $story } else { Get-IncidentStory -Path $Incident.Path }
 }
 
+function Get-StoryFault {
+    <#
+    .SYNOPSIS
+        What is wrong with the files of an incident that has begun to copy, by their SHA-256 in the
+        journal: Broken, a text or nothing, for the plan (then Plan is true) or the list of the copies,
+        and Lost for the list of the last check.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Story)
+    $file = { param($Of) if ("$($Of.file)") { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($Of.file)" -Leaf)) -Sha256 $Of.sha256 } }
+    $r = [PSCustomObject]@{ Broken = ''; Plan = $false; Lost = '' }
+    if (-not $Story.Copy) { return $r }
+    $why = & $file $Story.Plan
+    if ($why) { $r.Broken = "the plan cannot be used: $why"; $r.Plan = $true }
+    else { $why = & $file $Story.Copy.End; if ($why) { $r.Broken = "the list of the copies cannot be used: $why" } }
+    $why = & $file $Story.Verify
+    if ($why) { $r.Lost = "the list of the last check cannot be used: $why" }
+    $r
+}
+
+function Set-NotProvenView {
+    # A state with a changed file: whatever it was, never green or finished. Fault: Get-StoryFault
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$View, $Fault)
+    if (-not $Fault.Broken) { return }
+    $View.State = 'Not proven'
+    $View.Text = "Not proven, $($Fault.Broken -replace ':.*'). $($View.Text)"
+    if ($View.Level -ne 'Error') { $View.Level = 'Warning' }
+}
+
 function Get-StoryView {
     <#
     .SYNOPSIS
@@ -807,15 +837,9 @@ function Get-StoryView {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
-    $file = { param($Of) if ($Check -and "$($Of.file)") { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($Of.file)" -Leaf)) -Sha256 $Of.sha256 } }
-    $broken = ''; $seen = $null
-    if ($Story.Copy) {
-        foreach ($x in @('plan', $Story.Plan), @('list of the copies', $Story.Copy.End)) { if (-not $broken) { $why = & $file $x[1]; if ($why) { $broken = "the $($x[0]) cannot be used: $why" } } }
-        $seen = $Story.Verify
-        $why = & $file $seen
-        if ($why) { $seen = $null }
-        $lost = if ($why) { "the list of the last check cannot be used: $why" }
-    }
+    $fault = if ($Check) { Get-StoryFault -Story $Story }
+    $lost = $fault.Lost
+    $seen = if (-not $lost) { $Story.Verify }
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
     if ($Story.ClosedNow -and -not $Story.Damage) {
         $state = Get-ClosedState -Entry $Story.Closed
@@ -863,10 +887,9 @@ function Get-StoryView {
     }
     # An incident without a search is one that never began
     elseif (-not $Story.Damage) { $view.State = 'Draft'; $view.Text = 'Not searched yet'; $view.Level = ''; $view.Open = $false }
-    if ($broken -and -not $Story.Damage -and -not $Story.ClosedNow) {
-        $view.State = 'Not proven'; $view.Open = $true; $view.Why = $broken
-        $view.Text = "Not proven, $($broken -replace ':.*'). $($view.Text)"
-        if ($view.Level -ne 'Error') { $view.Level = 'Warning' }
+    if ($fault.Broken -and -not $Story.Damage -and -not $Story.ClosedNow) {
+        Set-NotProvenView -View $view -Fault $fault
+        $view.Open = $true; $view.Why = $fault.Broken
     }
     if ($Story.Torn -and -not $view.Why) { $view.Why = 'its last entry was written only in part' }
     if ($Story.Damage) { $view.Level = 'Warning' } elseif ($Story.Ended) { $view.Open = $false }
@@ -919,7 +942,7 @@ function Read-Incident {
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
         Progress, Control, Condition, Plan (Read-DeletionPlan) or PlanError, and Copy, the control
         of the copies when some were begun, Delete, that of the deletion, Verify (Read-VerifyFile) and
-        Restore, the control of the messages that were put back.
+        Restore, the control of the messages that were put back. Fault: Get-StoryFault.
         Asks no server.
         Control.Ready is the table of the messages that were found, filled here and not in the window,
         Copy.Ready that of the copies.
@@ -931,7 +954,7 @@ function Read-Incident {
     param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [int]$MostCopies = 300, [hashtable]$Incident)
     $story = if ($Incident) { Repair-Incident -Incident $Incident -PassThru } else { Get-IncidentStory -Path $Path }
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
-    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Parts = @{}; Age = $null }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Parts = @{}; Age = $null; Fault = (Get-StoryFault -Story $story) }
     $intent = $story.Search.Intent
     $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
     $r.Condition = ConvertFrom-ConditionFact $intent.condition

@@ -27,7 +27,9 @@ function Get-RestoreView {
     $b = $r.Restore
     $of = @{ Count = (Get-RestoreCount -Control $b.Control); Deleted = (Get-DeleteCount -Control $r.Delete.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Verify = $r.Delete.Verify.Count; Damage = $r.Folder.Damage }
     if ($b.Phase -eq 'Running') { $of.Phase = $b.Kind; $of.Stopping = $b.Control.Stop }
-    Get-RestoreState @of
+    $view = Get-RestoreState @of
+    if ($b.Phase -ne 'Running') { Set-PageFault -View $view }
+    $view
 }
 
 function Get-RestoreStay {
@@ -397,6 +399,7 @@ function Show-PlanRestore {
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { "Now: $($b.Control.Now)" }
         elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Held (Get-HeldCount -Counts $r.Plan.Fact.counts) -Verify $r.Delete.Verify.Count -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
+        if (-not $runs) { Get-PageFault }
         if ($b.Control.EventLog) { "Windows Event Log: not written: $($b.Control.EventLog)" }
         if ($b.Reason) { "$($b.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }

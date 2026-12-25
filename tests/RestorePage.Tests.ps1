@@ -414,6 +414,60 @@ Describe 'The next start' {
         & $script:Open
         "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Restored: 3 of 3|'
     }
+
+    It 'the <File> was changed while the program was closed, <Name>: the page says what the list says, and it can be closed' -TestCases @(
+        @{ File = 'plan'; Restore = $false; Name = 'after a green check'; Was = 'Removed: 3 messages from 2 mailboxes, 0 left' }
+        @{ File = 'plan'; Restore = $true; Name = 'after a restore'; Was = 'Restored: 3 of 3' }
+        @{ File = 'list of the copies'; Restore = $false; Name = 'after a green check'; Was = 'Removed: 3 messages from 2 mailboxes, 0 left' }
+        @{ File = 'list of the copies'; Restore = $true; Name = 'after a restore'; Was = 'Restored: 3 of 3' }
+    ) {
+        & $script:Gone3 -Checked
+        if ($Restore) { & $script:Choose; & $script:Agree; & $script:DoRestore }
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:LetGo
+        [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($path, $(if ($File -eq 'plan') { 'plan-*' } else { 'copies-*' })))[0], ' ')
+        & $script:Restart
+        $said = "$($script:Tab.GridUnfinished.Items[0]['State'])"
+        $said | Should -Be "Not proven, the $File cannot be used. $Was"
+        & $script:Open
+        $script:Tab.LblState.Text | Should -Be $said
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        $script:Tab.LblDetail.Text | Should -BeLike "*the $File cannot be used: *Nothing here is proven any more*"
+        & $script:Online
+        $can = $script:Tab.BtnVerify.Visibility, $script:Tab.BtnContinueDelete.Visibility, $script:Tab.BtnCheckRestored.Visibility -contains 'Visible'
+        if ($File -eq 'plan') { $can | Should -BeFalse; & $script:Ends | Should -Be 'False True True' }
+        else { $script:Tab.BtnCloseIncident.IsEnabled | Should -BeTrue }
+        & $script:Close 'the file was changed'
+        $script:Tab.LblState.Text | Should -BeLike "Closed by *: the $File cannot be used*"
+        $script:Tab.StateBar.Tag | Should -Be ''
+    }
+
+    It 'without its plan nobody can look for a message whose fate is not known: that does not keep it from being closed' {
+        & $script:Gone3
+        & $script:Choose; & $script:Agree
+        $script:Hook.MoveItem = { 'lost' }
+        & $script:DoRestore
+        $script:Hook.Clear()
+        "$($script:Tab.BtnCloseIncident.IsEnabled) $(Get-CloseBar)" | Should -BeLike 'True what became of * is not known. Press Check unknown first*'
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:LetGo
+        [System.IO.File]::AppendAllText((Join-Path $path 'plan-001.jsonl'), ' ')
+        & $script:Restart; & $script:Open
+        $script:Tab.BtnCheckRestored.Visibility | Should -Be 'Collapsed'
+        Get-CloseBar | Should -BeNullOrEmpty
+        & $script:Close 'the plan is gone'
+        $script:Tab.LblState.Text | Should -BeLike 'Closed by *whether * restored is not known*'
+    }
+
+    It 'messages that the plan has held back keep the page yellow after a restore, and the closing names them' {
+        & $script:Gone3 -Checked
+        $script:App.Incident.Record.Plan.Fact.counts.heldBack = 2
+        & $script:Choose -Not 3; & $script:Agree; & $script:DoRestore
+        $script:Tab.LblState.Text | Should -BeLike 'Restored: 2 of 2. 2 messages *'
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        & $script:Close 'the owner keeps them'
+        $script:Tab.LblState.Text | Should -BeLike 'Closed by *2 messages held back by the plan*'
+    }
 }
 
 Describe 'Save report' {

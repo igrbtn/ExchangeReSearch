@@ -227,8 +227,8 @@ function Get-IncidentReport {
         $r.Messages = @($list); $r.Kept = @($kept)
     }
     # What is not proven clean, by the last look at the mailboxes. The check is from before a restore
-    $r.Doubt = [bool]$story.Verify.counts.doubt
-    $r.Clean = [bool]($seen -and $plan -and -not $story.Restore -and -not $dark -and -not $r.Doubt)
+    $r.Doubt = [bool]($seen -and $plan -and -not $story.Restore -and $story.Verify.counts.doubt)
+    $r.Clean = [bool]($seen -and $plan -and -not $story.Restore -and -not $dark -and -not $story.Verify.counts.doubt)
     $again = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
     if ($story.Restore -and $plan) {
         foreach ($i in $plan.Rows) {
