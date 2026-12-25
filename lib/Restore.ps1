@@ -634,7 +634,7 @@ function Test-Restore {
         try {
             $bar = Get-RestoreBar -PlanPath $PlanPath -File $plan
             $by = @($No | Where-Object { $bar[$_] } | ForEach-Object { $bar[$_] })
-            foreach ($set in @($by | Group-Object Text)) { & $say 'Not moved' $(if ($set.Count -eq $No.Count) { 'Stop' } else { 'Unknown' }) "$(Format-Count $set.Count message): $($set.Name)" }
+            foreach ($set in @($by | Group-Object Text)) { & $say 'Not moved' $(if ($set.Count -eq $No.Count) { 'Stop' } else { 'Unknown' }) "$(Format-Count $set.Count message)$(if ($set.Count -gt 1) { ', for each the same reason' }): $($set.Name)" }
             if ($by.Count -lt $No.Count) { & $say 'Other computers' Note 'an incident of another computer or Windows account may have deleted the same messages later. This program cannot see that' }
             $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No -Word restored
             $not = @($names | Where-Object { $may.Refused.ContainsKey($_) } | Sort-Object)

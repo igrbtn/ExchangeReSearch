@@ -227,7 +227,7 @@
               <DataGridTextColumn Header="State" Binding="{Binding Outcome}" Width="150" MinWidth="140" ElementStyle="{StaticResource CellState}"/>
               <DataGridTextColumn Header="Restored to" Binding="{Binding Folder}" Width="1.2*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.6*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
-              <DataGridTextColumn Header="Code" Binding="{Binding Code}" Width="90" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Code" Binding="{Binding Code}" Width="112" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
             </DataGrid.Columns>
           </DataGrid>
           <DataGrid x:Name="GridPlan" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes of the plan">

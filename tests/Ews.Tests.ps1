@@ -161,6 +161,12 @@ Describe 'Nothing is written but into the quarantine' {
         $script:Sent | Should -BeGreaterThan 1
     }
 
+    It 'one message was too much for a busy server, the other one was done: each answer of <Name> goes to the caller' -TestCases @(@{ Name = 'DeleteItem' }, @{ Name = 'MoveItem' }) {
+        $body = & $script:Answer "<m:${Name}Response><m:ResponseMessages><m:${Name}ResponseMessage ResponseClass=`"Error`"><m:ResponseCode>ErrorServerBusy</m:ResponseCode></m:${Name}ResponseMessage><m:${Name}ResponseMessage ResponseClass=`"Success`"><m:ResponseCode>NoError</m:ResponseCode></m:${Name}ResponseMessage></m:ResponseMessages></m:${Name}Response>"
+        $doc = Read-EwsAnswer -Answer $body -Operation $Name -Server 'here'
+        @(Get-EwsNode $doc '//m:ResponseCode' | ForEach-Object { $_.InnerText }) -join ' ' | Should -Be 'ErrorServerBusy NoError'
+    }
+
     It 'folders are known from answers for the quarantine only' {
         $script:EwsOwnFolders.Clear()
         Mock Send-EwsBytes {

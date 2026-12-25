@@ -342,6 +342,14 @@ Describe 'A restore' {
         (& $script:StateBack).Level | Should -Be 'Warning'
     }
 
+    It 'the question says once why both of them stay' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2', @{ Folder = 'F2' }), @('c@x.test', 'i3'))
+        $rows = @((Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3).Rows | Where-Object Name -eq 'Not moved')
+        $rows.Count | Should -Be 1
+        $rows[0].Text | Should -BeLike '2 messages, for each the same reason: its mailbox had more than one message*'
+    }
+
     It 'a second one that the plan has held back counts too' {
         Close-Incident -Incident $script:Case.Incident
         $key = & { & $script:NewRestoreCase; "$($script:Case.Copies[1].searchKey)" }
@@ -349,6 +357,40 @@ Describe 'A restore' {
         & $script:NewRestoreCase -More @(, @('a@x.test', 'x9', @{ Folder = 'F2' })) -Skip (ConvertTo-Json -Compress @{ t = 'skipped'; mailbox = 'A@x.test'; itemId = 'x9'; skip = 'held back'; searchKey = $key; messageId = '<cut' })
         & $script:Restore
         & $script:Came | Should -Be 'FAILED:Several OK OK'
+    }
+
+    It 'one that lay in Recoverable Items before the plan is known by its id and does not count' {
+        Close-Incident -Incident $script:Case.Incident
+        $key = & { & $script:NewRestoreCase; "$($script:Case.Copies[1].searchKey)" }
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Skip (ConvertTo-Json -Compress @{ t = 'skipped'; mailbox = 'a@x.test'; itemId = 'x9'; skip = 'in Recoverable Items'; searchKey = $key; messageId = '<1@x>' })
+        & $script:Restore
+        & $script:Came | Should -Be 'OK OK OK'
+    }
+
+    It 'what an incident has deleted stays so when it was restored, and when that was not proven' {
+        $e = { param($type, $action, $plan, $items) [PSCustomObject]@{ type = $type; action = $action; plan = $plan; items = $items; Time = [datetime]'2026-01-02' } }
+        $all = @(Get-DeletionTime -Journal @{ Entries = @(
+                    (& $e 'INTENT' 'Delete' 1 @(1, 2)), (& $e 'RESULT' 'Delete' 1 @(@{ no = 1; outcome = 'OK' }, @{ no = 2; outcome = 'FAILED' }))
+                    (& $e 'INTENT' 'Delete' 2 @(1)), (& $e 'RESULT' 'Check' 2 @(, @{ no = 1; outcome = 'OK' }))
+                    (& $e 'CONFIRMED' 'Restore' 2 @(1)), (& $e 'RESULT' 'Check' 2 @(, @{ no = 1; outcome = 'FAILED' }))) })
+        (@($all | Sort-Object Plan, No | ForEach-Object { "$($_.Plan)/$($_.No) $($_.Outcome)" }) -join ', ') | Should -Be '1/1 OK, 1/2 FAILED, 2/1 OK'
+    }
+
+    It 'an incident without any of these messages says nothing, whatever is wrong with it: <Name>' -TestCases @(@{ Name = 'a damaged journal' }, @{ Name = 'another plan of an incident that has one' }) {
+        if ($Name -eq 'a damaged journal') {
+            $o = New-Incident -With @{ operator = 'op' }; Close-Incident -Incident $o
+            [System.IO.File]::AppendAllText((Join-Path $o.Path 'journal.jsonl'), "no entry`n")
+        } else {
+            $p = & $script:OtherDeletion -Outcome 'FAILED'
+            $o = New-IncidentHandle -Path $p -Lock (Lock-Incident -Path $p) -Next (Read-IncidentJournal -Path $p).Next
+            $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 2; file = 'plan-002.jsonl'; sha256 = 'x'; quarantine = 'quar@x.test' }
+            $n = Add-IncidentEntry -Incident $o -Type INTENT -With @{ action = 'Delete'; plan = 2; run = 1; items = @(1) }
+            $null = Add-IncidentEntry -Incident $o -Type RESULT -With @{ of = $n; action = 'Delete'; plan = 2; run = 1; items = @(@{ no = 1; outcome = 'OK'; code = ''; reason = '' }) }
+            Close-Incident -Incident $o
+        }
+        & $script:Restore
+        & $script:Came | Should -Be 'OK OK OK'
     }
 
     It 'another incident has deleted it later<Name>: it is restored there, the others here' -TestCases @(
