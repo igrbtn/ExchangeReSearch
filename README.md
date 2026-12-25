@@ -3,7 +3,7 @@
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
 > [!WARNING]
-> **Version 2 is in work. This is 2.0.0-alpha7, an alpha, and it is the first version 2 that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items. It cannot bring them back yet: that is the next version. Until then an administrator or the user recovers them. Try it in a test organization first.
+> **Version 2 is in work. This is 2.0.0-alpha7, an alpha that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items, and it can bring them back from there while Exchange keeps them. Read [what Restore can and cannot bring back](#restore) before you rely on it. Try it in a test organization first.
 
 What protects against a mistake:
 
@@ -33,7 +33,7 @@ A tool for the case "a phishing message has reached many mailboxes": find it in 
 
 | Tab | Now |
 |-----|-----|
-| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted, **Copy to quarantine** copies those messages and proves each copy, **Delete** moves them to Recoverable Items, and then all mailboxes are checked again. Shows the incidents that are not finished. Restore is switched off |
+| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted, **Copy to quarantine** copies those messages and proves each copy, **Delete** moves them to Recoverable Items, and then all mailboxes are checked again. **Restore** puts them back, **Save report** writes down what was done, **Close incident** ends one that cannot become green. Shows the incidents that are not finished, and the finished ones on request |
 | Mailbox | Finds messages in one mailbox and lists them with folder, time, sender, subject, size and attachments; the archive and Recoverable Items are named |
 | Export, Cleanup, eDiscovery | The page of the later version, switched off |
 | Audit | Shows the operator log, with the entries of 1.4.0; filters, details, export to CSV |
@@ -47,7 +47,8 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Certificate**: one that Windows does not trust is refused, with the reason. **Trust this certificate** accepts exactly this certificate for exactly this server; it is written to the operator log and can be taken back. There is no switch that turns the check off.
 - **Mail**: of the mailboxes that are searched the program only reads. Its EWS client sends `GetFolder`, `FindFolder`, `FindItem`, `GetItem` and `ExportItems`, and refuses every other operation. `GetItem` asks for what proves a copy: MessageId, class, folder, search key and, of one message at a time, the content for its hash.
 - **Writing**: `CreateFolder` and `UploadItems`, and only into the quarantine mailbox of Settings. The client itself compares each such request with the setting and refuses any other mailbox.
-- **Deleting**: `DeleteItem` with `SoftDelete` and without cancellations of meetings, at most 100 messages of one mailbox at a time. The client itself reads the file of the plan and lets through only the ids in it, each for its mailbox and once. There is no operation that moves or changes a message.
+- **Deleting**: `DeleteItem` with `SoftDelete` and without cancellations of meetings, at most 100 messages of one mailbox at a time. The client itself reads the file of the plan and lets through only the ids in it, each for its mailbox and once.
+- **Restoring**: `MoveItem`, only out of Recoverable Items of a mailbox of the plan into a folder of the same mailbox, only for messages that this incident has deleted, each once. The client itself reads the file of the plan and refuses the rest, above all the quarantine mailboxes. No operation copies a message into the mailbox of a user or changes one.
 - **Check rights** opens the quarantine mailbox as a trial and says whether this account may write there. Nothing is written to find out.
 
 ## How it searches
@@ -104,9 +105,42 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - A mailbox on hold loses the message too, but the hold keeps a copy. The page says for how many.
 - **Then all mailboxes of the search are searched again**, also those without a message in the plan, and those that have come since. The messages of the plan are also looked for by their MessageIds in all of them, up to 200 different ones, so a changed subject or a move to another mailbox does not hide one. The page says from when to when it was read. Green, "Removed: ... 0 left", needs all of this: every mailbox read whole, nothing left, no unknown outcome, no similar message, no mailbox left out. **Check again** repeats it at any time.
 - A message that came after the plan is named as new. It is not deleted: search again for a new plan.
-- **Where the messages are**: in Recoverable Items of their mailboxes for as long as Exchange keeps deleted items, unless their owner purges them earlier, and as copies in the quarantine. The page says how many of them the last check has found there. Restore from this program is not there yet.
+- **Where the messages are**: in Recoverable Items of their mailboxes for as long as Exchange keeps deleted items, unless their owner purges them earlier, and as copies in the quarantine. The page says how many of them the last check has found there.
+- **Messages that were held back** keep the page red as long as they are there. No plan of this program deletes them. Let the owner or an administrator remove a dangerous one and press **Check again**, or close the incident with a reason.
+- A MessageId of less than five characters, such as `@`, is not searched: it would fit half of the mailboxes. The message is named and the page is yellow.
 
-**Windows Event Log**: plans, confirmations, deletions and checks are also written to the log Application, where an operator cannot change them. An administrator creates the source once on each computer; without it the page says "not written" and the work goes on:
+## Restore
+
+**Restore** puts messages that this incident has deleted back into the folders they came from. **Dangerous mail is then visible to its users again**, and the question before it says so.
+
+What it can bring back:
+
+- Messages whose deletion the server has confirmed and that still lie in `Recoverable Items\Deletions` of their mailbox, or of its archive. They come back with the same content, received time and read flag.
+- Those only "found in Recoverable Items" too, but they are listed apart and have no tick: the server has not confirmed that this program deleted them.
+- Into the folder of the plan, also when it was renamed or moved. When it is gone, into the Inbox; from an archive too, because an archive has no Inbox. The page and the report name the folder.
+
+What it cannot bring back:
+
+- A message that its owner or Exchange has purged, or whose retention time is over. The page names its copy in the quarantine. The program never uploads that copy into a mailbox: an administrator decides about it.
+- A message whose content is not that of its proven copy any more, or of which there is more than one with the same keys. It stays where it is, with the reason.
+- A message the owner has put back already is not moved: "there already".
+
+How it works:
+
+- All confirmed messages have a tick at first; take away those that shall stay deleted. Type the number to go on. Enter alone does nothing.
+- A request to move is sent once. After a lost answer, a killed program or **Stop** the page says "Restore interrupted". **Check unknown** looks for the messages and moves none, **Continue** asks for the rest.
+- Afterwards each message is read in its folder. "Restored: 11 of 11" is said only when it is there once. The page is grey: a restored incident is never green again.
+- After a restore this plan deletes and checks nothing any more. To delete again, search again. The copies stay in the quarantine.
+
+## Report and end
+
+**Save report** writes one page (HTML) and one table (CSV) with the same name: conditions, scope, operator, server, times, the numbers of each step, what was not read, every message with its outcome, where the copies are, and the SHA-256 of the files. It is made from the journal and the files of the incident, not from the window. What they do not know is "not known". Subjects and addresses are written as plain text, so they are neither markup nor formulas. The content of messages is not in it. Both files are written, or none.
+
+**Close incident** is for one that cannot become green, because a mailbox is gone or a message cannot be found any more. The operator types the reason. The page is grey and says who closed it, when, why, and what was open. Unknown messages have to be looked for with **Check unknown** first; those still unknown after that are named with their number. Closing deletes nothing and moves nothing. Only a restore opens the incident again.
+
+## Logs
+
+**Windows Event Log**: plans, confirmations, deletions, restores, checks and closed incidents are also written to the log Application, where an operator cannot change them. An administrator creates the source once on each computer; without it the page says "not written" and the work goes on:
 
 ```powershell
 .\scripts\New-EventSource.ps1 -Apply
