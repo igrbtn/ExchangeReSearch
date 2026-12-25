@@ -296,16 +296,26 @@ function Read-MailboxByAddress {
     if (-not (Get-Command Get-Mailbox -ErrorAction SilentlyContinue)) { $lost = 'this account has no right to Get-Mailbox' }
     elseif ($Address.Count -gt $script:PlanSingleReads) {
         $all = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
-        try { foreach ($m in Get-Mailbox @with) { $f = ConvertTo-MailboxFact -Mailbox $m; foreach ($a in $f.Alias) { $all[$a] = $f } } } catch { $lost = "$_" }
+        # One without addresses may be any of those that are not found
+        $bare = 0
+        try { foreach ($m in Get-Mailbox @with) { $f = ConvertTo-MailboxFact -Mailbox $m; if (-not $f.Alias) { $bare++ }; foreach ($a in $f.Alias) { $all[$a] = $f } } } catch { $lost = "$_" }
     }
     foreach ($a in $Address) {
         $r[$a] = @{ Fact = $null; Why = $lost }
         if ($lost) { continue }
-        if ($all) { $r[$a].Fact = $all[$a]; continue }
+        if ($all) {
+            if (-not $all[$a] -and $bare) { $r[$a].Why = "no mailbox has this address, and Exchange did not give the addresses of $(Format-Count $bare mailbox)" }
+            elseif ($all[$a].Guid -eq 'not known') { $r[$a].Why = 'Exchange did not give the GUID of the mailbox' }
+            else { $r[$a].Fact = $all[$a] }
+            continue
+        }
         try {
             $found = @(Get-Mailbox @with -Filter "EmailAddresses -eq 'smtp:$($a -replace "'", "''")'")
             if ($found.Count -gt 1) { throw "Exchange answered with $($found.Count) mailboxes" }
-            if ($found) { $r[$a].Fact = ConvertTo-MailboxFact -Mailbox $found[0] }
+            if (-not $found) { continue }
+            $f = ConvertTo-MailboxFact -Mailbox $found[0]
+            if ($f.Guid -eq 'not known' -or $f.Alias -notcontains $a) { throw 'Exchange did not give the GUID and the addresses of the mailbox' }
+            $r[$a].Fact = $f
         } catch { $r[$a].Why = "$_"; if (Test-ConnectionCut $_) { $lost = "$_" } }
     }
     Write-Output -InputObject $r -NoEnumerate

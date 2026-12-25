@@ -20,6 +20,8 @@ BeforeAll {
         Invoke-EwsRequest -Connection (& $script:Https) -Request $r -Mailbox $Mailbox
     }
     $script:Allow = { param([int[]]$No = @(1, 2, 3)) Register-EwsDeletion -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No $No }
+    # Another incident whose quarantine this mailbox was
+    $script:Was = { param($Address) $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; quarantine = $Address }; Close-Incident -Incident $o }
     # A plan file with one message, beside the first one
     $script:OtherPlan = {
         param([hashtable]$Item = @{}, [switch]$Twice)
@@ -122,17 +124,31 @@ Describe 'What the client itself refuses' {
         @{ Name = 'the quarantine under another address of its mailbox'; Do = { $script:Boxes['quar@x.test'] = @{ EmailAddresses = @('SMTP:q2@x.test', 'smtp:quar@x.test', 'smtp:a@x.test') } }; Say = '*a@x.test is the mailbox of quar@x.test*' }
         @{ Name = 'the mailbox of the quarantine by its GUID'; Do = { $script:Boxes['quar@x.test'] = @{ ExchangeGuid = 'g-a@x.test' } }; Say = '*a@x.test is the mailbox of quar@x.test*' }
         @{ Name = 'the addresses of the quarantine cannot be read'; Do = { $script:AskFails = 'the server is busy' }; Say = '*quarantine mailbox quar@x.test could not be read: the server is busy*' }
+        @{ Name = 'the addresses of a former quarantine cannot be read'; Do = { & $script:Was 'old@x.test'; Mock Get-Mailbox { throw 'busy' } -ParameterFilter { "$Filter" -like '*smtp:old@x.test*' } }; Say = '*quarantine mailbox old@x.test could not be read: busy*' }
+        @{ Name = 'Exchange answers for a former quarantine without GUID and addresses'; Do = { & $script:Was 'old@x.test'; Mock Get-Mailbox { [PSCustomObject]@{ PrimarySmtpAddress = 'a@x.test' } } -ParameterFilter { "$Filter" -like '*smtp:old@x.test*' } }; Say = '*quarantine mailbox old@x.test could not be read: Exchange did not give the GUID and the addresses*' }
+        @{ Name = 'the list of many mailboxes breaks off'; Do = { & $script:Was 'old@x.test'; $script:PlanSingleReads = 1; $script:AskFails = 'the list broke off' }; Say = '*could not be read: the list broke off*' }
+        @{ Name = 'a mailbox in the list has no addresses, and the former quarantine is not found'; Do = { & $script:Was 'old@x.test'; $script:PlanSingleReads = 1; $script:Boxes['a@x.test'] = @{ EmailAddresses = $null } }; Say = '*old@x.test could not be read: no mailbox has this address, and Exchange did not give the addresses of 1 mailbox*' }
+        @{ Name = 'a mailbox in the list has no GUID'; Do = { & $script:Was 'old@x.test'; $script:PlanSingleReads = 1; $script:Boxes['quar@x.test'] = @{ ExchangeGuid = '' } }; Say = '*quar@x.test could not be read: Exchange did not give the GUID*' }
         @{ Name = 'the quarantine is no mailbox'; Do = { $script:Gone = @('quar@x.test') }; Say = '*no mailbox with the address of the quarantine*' }
     ) {
         $null = & $script:Allow
-        & $Do
-        { & $script:Allow } | Should -Throw $Say
+        try { & $Do; { & $script:Allow } | Should -Throw $Say } finally { $script:PlanSingleReads = 50 }
         # What was allowed before is not any more either
         $script:EwsMayDelete.Count | Should -Be 0
     }
 
+    It 'the search did not get the GUID of a mailbox: refused with that reason' {
+        $line = @($script:Case.Lines -replace '"g-a@x.test"', '"not known"')
+        $path = Get-IncidentFilePath -Path $script:Case.Incident.Path -Kind 'plan' -Number 4
+        $sha = Write-IncidentFile -Path $path -Kind 'plan' -Fact ([ordered]@{ incident = 'x'; plan = 4; quarantine = 'quar@x.test'; forDeletion = 1 }) -Line $line
+        $not = @{}
+        Register-EwsDeletion -PlanPath $path -Sha256 $sha -No 1, 2, 3 -Refused $not | Should -Be 2
+        $not['a@x.test'] | Should -BeLike 'the search did not get the GUID of this mailbox*'
+    }
+
     It 'a mailbox whose addresses are not known is refused, the others are not: <Name>' -TestCases @(
         @{ Name = 'it cannot be read'; Do = { $script:Boxes['a@x.test'] = @{ EmailAddresses = @('SMTP:a@x.test'); ExchangeGuid = 'g-a@x.test' }; $script:Boxes['a2@x.test'] = @{ EmailAddresses = @('smtp:a@x.test') } }; Say = '*could not be read: Exchange answered with 2 mailboxes' }
+        @{ Name = 'Exchange does not give its GUID now'; Do = { $script:Boxes['a@x.test'] = @{ ExchangeGuid = '' } }; Say = 'its addresses could not be read: Exchange did not give the GUID*' }
         @{ Name = 'it is gone'; Do = { $script:Gone = @('a@x.test') }; Say = 'no mailbox has this address any more' }
         @{ Name = 'the address belongs to another mailbox now'; Do = { $script:Boxes['a@x.test'] = @{ ExchangeGuid = 'g-new' } }; Say = '*belongs to another mailbox than the one that was searched*' }
     ) {
@@ -474,7 +490,7 @@ Describe 'When the server does not simply say yes' {
         $script:Case.Control.Lost | Should -BeNullOrEmpty
     }
 
-    It 'the server may still be working on it: unknown, and the next look counts from now: <What>' -TestCases @(@{ What = 'ErrorTimeoutExpired' }, @{ What = 'ErrorInternalServerError' }, @{ What = 'ErrorMailboxStoreUnavailable' }) {
+    It 'the server may still be working on it: unknown, and the next look counts from now: <What>' -TestCases @(@{ What = 'ErrorTimeoutExpired' }, @{ What = 'ErrorInternalServerError' }, @{ What = 'ErrorMailboxStoreUnavailable' }, @{ What = 'ErrorConnectionFailed' }, @{ What = 'ErrorOfTheNextVersion' }) {
         $script:What = $What
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { $script:What } }
         & $script:Delete

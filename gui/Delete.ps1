@@ -70,8 +70,15 @@ function Assert-DeleteStart {
     if ($Check) { return }
     if (-not $r.Delete -and -not (Get-CopyView).CanDelete) { throw 'The copies are not finished' }
     if ($r.Delete -and (Get-DeleteUnlooked -Control $r.Delete.Control)) { throw 'What became of some messages is not known. Press Check unknown first' }
-    $old = @(Get-DeletionAge -Fact $r.Plan.Fact -Copied $r.Copy.At -Hours ([int](Get-AppSettings).SearchValidHours) -Begun:([bool]$r.Delete) | Where-Object { $_.State -eq 'Stop' })
+    $old = @(Get-DeletionAge -Fact $r.Plan.Fact -Copied $r.Copy.At -Hours ([int](Get-AppSettings).SearchValidHours) -Begun:(Test-DeleteBegun) | Where-Object { $_.State -eq 'Stop' })
     if ($old) { throw "$($old[0].Name): $($old[0].Text)" }
+}
+
+function Test-DeleteBegun {
+    # Whether something of the plan was deleted, or may have been. A run that was refused has begun nothing
+    [CmdletBinding()]
+    param()
+    @($script:App.Incident.Record.Delete.Control.Outcome.Values | Where-Object { $_.intent -eq $true -or $_.outcome -ceq 'OK' }).Count -gt 0
 }
 
 function Request-PlanDeletion {
@@ -87,7 +94,7 @@ function Request-PlanDeletion {
         $asking = @{ Plan = $r.Plan.Sha256; Connection = $connection; Quarantine = (Get-SetQuarantine) }
         $request = New-DeleteCheckRequest -With @{
             Connection = $connection; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Quarantine = $asking.Quarantine; No = $no; NoCopy = $r.Copy.Control.Total - $r.Copy.Control.Ok
-            Copied = $r.Copy.At; Hours = [int](Get-AppSettings).SearchValidHours; Begun = [bool]$r.Delete
+            Copied = $r.Copy.At; Hours = [int](Get-AppSettings).SearchValidHours; Begun = Test-DeleteBegun
         }
         $null = Start-Request -Request $request -State @{ Asking = $asking } -OnComplete {
             param($result, $state)

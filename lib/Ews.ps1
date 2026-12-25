@@ -473,7 +473,8 @@ function Get-EwsDeletion {
         foreach ($a in @($box, "guid:$($f.Guid)") + @($f.Alias)) { if ($a -and $names.ContainsKey($a)) { & $deny "$box is the mailbox of $($names[$a]), and that is the quarantine, or was the quarantine of an incident before" } }
         if (-not $f) { $refused[$box] = if ($now[$box].Why) { "its addresses could not be read: $($now[$box].Why)" } else { 'no mailbox has this address any more' }; continue }
         $facts[$box] = $f
-        if (-not $guids[$box] -or $f.Guid -ne $guids[$box]) { $refused[$box] = 'its address belongs to another mailbox than the one that was searched. Search again' }
+        if ($guids[$box] -in '', $null, 'not known') { $refused[$box] = 'the search did not get the GUID of this mailbox, so whether it is still the same one cannot be told. Search again' }
+        elseif ($f.Guid -ne $guids[$box]) { $refused[$box] = 'its address belongs to another mailbox than the one that was searched. Search again' }
     }
     [PSCustomObject]@{ Mailbox = $of; Refused = $refused; Fact = $facts; Quarantine = $set; Lost = $lost }
 }

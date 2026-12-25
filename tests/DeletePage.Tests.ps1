@@ -324,6 +324,18 @@ Describe 'While it deletes and after it' {
         $script:OpLog[-1] | Should -BeLike 'Check again|*|STOPPED|*'
     }
 
+    It 'the seven days: a run that deleted nothing has not begun the deletion: <Name>' -TestCases @(@{ Name = 'all refused'; Who = '*'; Starts = $false }, @{ Name = 'one was deleted'; Who = 'b*'; Starts = $true }) {
+        & $script:Ready; & $script:Ask
+        $script:Who = $Who
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like $script:Who) { 'ErrorAccessDenied' } }
+        & $script:DoDelete; & $script:DoVerify
+        $f = $script:App.Incident.Record.Plan.Fact; $f.uptime = $f.uptime - 691200; foreach ($n in 'searched', 'made') { $f.$n = Format-UtcTime (ConvertTo-UtcTime $f.$n).AddDays(-8) }
+        $script:Started.Clear()
+        & $script:Click 'BtnContinueDelete'
+        [bool](& $script:Job 'Look at the plan') | Should -Be $Starts
+        if (-not $Starts) { $script:Tab.LblHint.Text | Should -BeLike '*older than 7 days: press New search*' }
+    }
+
     It 'a check says Stopping only when somebody has stopped it, not at the end of its search' {
         & $script:Ready; & $script:Ask; & $script:DoDelete
         $c = $script:App.Incident.Record.Delete.Look.Control

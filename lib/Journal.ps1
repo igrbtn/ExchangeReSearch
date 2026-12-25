@@ -413,7 +413,7 @@ function Get-IncidentFilePath {
 function Get-FormerQuarantine {
     <#
     .SYNOPSIS
-        Every mailbox that was the quarantine of an incident of this computer, by address. It has the
+        Every mailbox that was the quarantine of an incident of this Windows account, by address. It has the
         copies, so nothing is ever deleted from it, whatever the settings say now. Throws when a
         journal cannot be read: then not all of them are known.
     #>

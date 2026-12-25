@@ -19,6 +19,9 @@ $script:DeleteFlushSec = 30
 $script:DeleteStaleSec = 120
 # A first deletion does not begin on an older search
 $script:DeleteOldDays = 7
+# Answers after which nothing goes on in the server. After any other one a message that is still there may
+# go later, so its outcome is not known
+$script:DeleteRefused = '^Error(AccessDenied|ImpersonateUserDenied|ImpersonationDenied|ImpersonationFailed|CannotDeleteObject|ItemNotFound|NonExistentMailbox|MissingEmailAddress|InvalidSmtpAddress|ServerBusy|SchemaValidation|InvalidRequest|InvalidId\w*)\z'
 # Folders of Recoverable Items that have versions of messages that are still in use
 $script:NotDeletedPlace = '\A\\(Versions|Calendar Logging|Audits)(\\|\z)'
 
@@ -446,7 +449,7 @@ function Remove-Batch {
             $p = $where[[int]$i.no]
             $e = if (-not $f -and $answers[$n].Code -cne 'NoError') { $answers[$n] } else { $first }
             if ($p.Place -eq 'Unread') { & $outcome $i 'UNKNOWN' 'NotFound' "the server reported $($e.Code), and the mailbox could not be looked into: $($p.Text)"; $lost = "after an error in a deletion the mailbox $Mailbox could not be read" }
-            elseif ($p.Place -eq 'There' -and $e.Code -cmatch 'Timeout|InternalServer|Failover|MoveInProgress|StoreUnavailable') { $o = & $outcome $i 'UNKNOWN' $e.Code "it is still at its place, but the server may still be working on it: $($e.Text)"; $o.at = Format-UtcTime ([datetime]::UtcNow); $o }
+            elseif ($p.Place -eq 'There' -and $e.Code -cnotmatch $script:DeleteRefused) { $o = & $outcome $i 'UNKNOWN' $e.Code "it is still at its place, but the server may still be working on it: $($e.Text)"; $o.at = Format-UtcTime ([datetime]::UtcNow); $o }
             elseif ($p.Place -eq 'There') { & $outcome $i 'FAILED' $e.Code "the server did not delete it: $($e.Text)" }
             else { Get-PlaceOutcome -No $i.no -Place $p -Former ([PSCustomObject]@{ intent = $true }) }
         })
@@ -691,7 +694,7 @@ function Test-Deletion {
             $hold = @($facts | Where-Object { $_.Hold -eq 'yes' }).Count
             $dark = @($facts | Where-Object { $_.Hold -eq 'not known' }).Count
             if ($not) { & $say 'Mailboxes' $(if ($not.Count -eq $names.Count) { 'Stop' } else { 'Unknown' }) "nothing is deleted from $(Format-Count $not.Count mailbox). $($not[0]): $($may.Refused[$not[0]])" }
-            if ($may.Lost) { & $say 'Former quarantine' Note "$($may.Lost -join ', '): no mailbox has this address any more" }
+            if ($may.Lost) { & $say 'Former quarantine' Note "$($may.Lost -join ', '): no mailbox has this address any more. If the mailbox still exists under another address, it is not recognized as a former quarantine" }
             if ($hold) { & $say 'On hold' Note "$(Format-Count $hold mailbox): the message goes from the mailbox, the hold copy stays" }
             if ($dark) { & $say 'On hold, not known' Note "$(Format-Count $dark mailbox): Exchange did not say whether $(if ($dark -eq 1) { 'it is' } else { 'they are' }) on hold" }
             if ($facts) { & $say 'Can be undone' Ok (Get-KeepText -Fact $facts) }
