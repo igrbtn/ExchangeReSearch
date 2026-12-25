@@ -84,10 +84,9 @@ Describe 'What this version must not do' {
             # Both ways to it are watched in the runspace itself
             $null = $ps.AddScript('$global:Loads = 0; function global:Add-PSSnapin { $global:Loads++ }; function global:Get-PSSnapin { $global:Loads++ }').Invoke()
             $ps.Commands.Clear()
-            $said = @{}
-            Add-AsyncWork -PowerShell $ps -Init $init -Said $said -Work '"$global:Loads $([bool](Get-Command Get-OperatorLog -ErrorAction SilentlyContinue))"'
+            Invoke-AsyncInitScript -PowerShell $ps -Init $init | Should -BeNullOrEmpty
+            $null = $ps.AddScript('"$global:Loads $([bool](Get-Command Get-OperatorLog -ErrorAction SilentlyContinue))"')
             $ps.Invoke() | Should -Be '0 True'
-            $said.Error | Should -BeNullOrEmpty
         } finally { $ps.Dispose() }
     }
 

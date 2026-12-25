@@ -254,7 +254,6 @@ function Wait-AppJobs {
     $until = (Get-Date).AddSeconds($WaitSec)
     while ((Get-AsyncCleanupCount) -gt 0 -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 50 }
     Close-AsyncCleaner
-    Close-AsyncSpare
 
     # Including the folder of a Connect job that had just exported it (V3)
     Remove-RemoteModuleFolder -Path (Get-AsyncExchangeModule)

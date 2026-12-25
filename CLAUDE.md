@@ -74,7 +74,6 @@ Invoke-Pester -Path ./tests/
 - `ItemId` и `FolderId` различаются регистром: хранить в `OrderedDictionary` или `Hashtable` с `Ordinal`, сравнивать через `-ceq`.
 - Проверка сертификата - на каждый запрос. `ServicePointManager.ServerCertificateValidationCallback` не трогать.
 - `Save-AppSettings` получает только изменённые значения; остальное в файле, в том числе значения 1.4.0, остаётся.
-- Функции и модуль задания загружает само задание (`$script:AsyncInitCallText`), один сценарий на `PowerShell`: два `Statement` с `BeginInvoke` не заканчиваются. Запасной runspace закрывает `Close-AsyncSpare`.
 - Обработчики и callbacks не видят локальных переменных функции, которая их добавила: контекст - через `$script:App` или `-State`.
 - Скопированный из ExchangeRetry файл имеет в шапке `Copied from ExchangeRetry 0.11.2` и строку `Changed`. Правки, нужные обоим проектам, вносятся сначала там.
 - `.ps1` и `.xaml` - только ASCII, код для Windows PowerShell 5.1.
