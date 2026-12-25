@@ -2,8 +2,9 @@
 .SYNOPSIS
     ExchangeReSearch v2.0.0-alpha6 - find a message in the mailboxes of an Exchange
     organization and remove it. This version finds it, in all mailboxes (Incident) or in one
-    (Mailbox), shows to whom it was delivered, makes a plan of what would be deleted, and
-    copies the messages of the plan to the quarantine mailbox. It does not delete or change mail.
+    (Mailbox), shows to whom it was delivered, makes a plan of what would be deleted, copies
+    the messages of the plan to the quarantine mailbox, moves those with a proven copy to
+    Recoverable Items, and checks the mailboxes again. It cannot bring them back yet.
 .DESCRIPTION
     Starts from any folder, with -File, and by a right click, Run with PowerShell. Takes no
     parameters; the environment variable EXCHANGE_SERVER fills in the server name. Works

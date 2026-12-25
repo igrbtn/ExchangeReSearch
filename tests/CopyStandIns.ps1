@@ -8,7 +8,27 @@
 # out, and the program is gone at that moment), a response code, or a changed Mime with 'mime:'.
 # For DeleteItem also 'few' (carried out, one answer less), 'odd:Error...' (every second message is
 # refused) and 'fault:Error...'. A deleted message has a new id and lies in Recoverable Items
+# Get-Mailbox of the session. Boxes: address -> what differs. A mailbox is there when it is named in
+# Boxes, has mail, or is the quarantine; GUID g-<address>. Gone: addresses no mailbox has. AskFails:
+# what Exchange answers instead
+$script:Boxes = @{}; $script:Gone = @(); $script:AskFails = ''
+function Get-Mailbox {
+    [CmdletBinding()]
+    param($Identity, $ResultSize, [switch]$IgnoreDefaultScope, $OrganizationalUnit, $Filter)
+    if ($script:AskFails) { throw $script:AskFails }
+    $all = @(@($script:Boxes.Keys) + @($script:Mail | ForEach-Object { $_.Mailbox }) + 'quar@x.test' | Where-Object { $_ -and $_ -notin $script:Gone } | Sort-Object -Unique)
+    foreach ($a in $all) {
+        $p = [ordered]@{ PrimarySmtpAddress = $a; ExchangeGuid = "g-$a"; Guid = "g-$a"; ArchiveGuid = [guid]::Empty; RecipientTypeDetails = 'UserMailbox'; DistinguishedName = "CN=$a"
+            LitigationHoldEnabled = $a -like 'a*'; ComplianceTagHoldApplied = $false; DelayHoldApplied = $false; InPlaceHolds = @(); EmailAddresses = @("SMTP:$a"); UseDatabaseRetentionDefaults = $true; RetainDeletedItemsFor = '14.00:00:00' }
+        if ($a -like 'b*') { $p.ArchiveGuid = [guid]'11111111-1111-1111-1111-111111111111' }
+        foreach ($k in @($script:Boxes[$a].Keys)) { if ($k) { $p[$k] = $script:Boxes[$a][$k] } }
+        if ($Filter -and "$Filter" -match "smtp:(.+)'\z" -and "smtp:$($Matches[1])" -notin $p.EmailAddresses) { continue }
+        if ($Identity -and $Identity -notin $a, "CN=$a") { continue }
+        [PSCustomObject]$p
+    }
+}
 $script:NewCopyBox = {
+    $script:Boxes = @{ 'a@x.test' = @{}; 'b@x.test' = @{}; 'c@x.test' = @{} }; $script:Gone = @(); $script:AskFails = ''
     $script:Mail = New-Object System.Collections.ArrayList
     $script:Quar = @{ Address = 'quar@x.test'; Folders = [ordered]@{}; Items = New-Object System.Collections.ArrayList; Next = 0; Hierarchy = 'true'; Contents = 'true' }
     $script:Hook = @{}
@@ -73,6 +93,9 @@ $script:AnswerCopy = {
             & $page 'Items' @(foreach ($m in $script:Mail) {
                 if ($m.Mailbox -ne $who -or $m.Folder -cne $root.GetAttribute('Id')) { continue }
                 if ($mids -and -not @($mids | Where-Object { "$($m.Mid)".IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { continue }
+                # As Exchange does it: a subject that was changed does not fit any more
+                $said = @(Get-EwsNode $op ".//t:Contains[t:FieldURI/@FieldURI='item:Subject']/t:Constant" | ForEach-Object { $_.Value })
+                if ($said -and "$(if ($m.Subject) { $m.Subject } else { 'Pay' })".IndexOf($said[0], [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
                 if ($keys -and "$($m.Meet)" -cnotin $keys) { continue }
                 $kind = if ($m.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
                 $meet = if ($m.Meet) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($m.Meet)</t:Value></t:ExtendedProperty>" }

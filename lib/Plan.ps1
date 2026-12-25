@@ -186,8 +186,9 @@ function ConvertTo-MailboxFact {
     <#
     .SYNOPSIS
         What the plan says of a mailbox, from an object of Get-Mailbox: Guid, Type, Hold (yes,
-        no or not known), HoldKind, Archive, Dn, Alias. A property that did not come is not
-        known, never no.
+        no or not known), HoldKind, Archive, Dn, Alias, and Keep: for how many days it keeps a deleted
+        message, database when that is a setting of its database, which the role of an operator does
+        not show. A property that did not come is not known, never no.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Mailbox)
@@ -207,12 +208,16 @@ function ConvertTo-MailboxFact {
     $archive = "$(& $get 'ArchiveGuid')"
     $guid = "$(& $get 'ExchangeGuid')"
     $type = "$(& $get 'RecipientTypeDetails')"
+    $keep = $null
+    $time = [timespan]::Zero
+    if ("$(& $get 'UseDatabaseRetentionDefaults')" -eq 'True') { $keep = 'database' }
+    elseif ("$(& $get 'UseDatabaseRetentionDefaults')" -eq 'False' -and [timespan]::TryParse("$(& $get 'RetainDeletedItemsFor')", [cultureinfo]::InvariantCulture, [ref]$time)) { $keep = [int][math]::Floor($time.TotalDays) }
     [PSCustomObject]@{
         Guid = $(if ($guid) { $guid } else { 'not known' }); Type = $(if ($type) { $type } else { 'not known' })
         Hold = $(if ($kinds) { 'yes' } elseif ($unknown) { 'not known' } else { 'no' }); HoldKind = $kinds -join ', '
         Archive = $(if (-not $archive) { 'not known' } elseif ($archive -eq [guid]::Empty.ToString()) { 'no' } else { 'yes' })
         Dn = "$(& $get 'DistinguishedName')"; Why = $(if ($unknown -and -not $kinds) { "Exchange did not give $($unknown -join ', ')" } else { '' })
-        Alias = @(foreach ($a in $addresses) { if ("$a" -match '^smtp:(.+)\z') { $Matches[1] } })
+        Alias = @(foreach ($a in $addresses) { if ("$a" -match '^smtp:(.+)\z') { $Matches[1] } }); Keep = $keep
     }
 }
 
@@ -222,7 +227,7 @@ function New-UnknownFact {
     param($Former, [Parameter(Mandatory)][string]$Why)
     [PSCustomObject]@{
         Guid = $(if ("$($Former.Guid)") { "$($Former.Guid)" } else { 'not known' }); Type = $(if ("$($Former.Type)") { "$($Former.Type)" } else { 'not known' })
-        Hold = 'not known'; HoldKind = ''; Archive = 'not known'; Dn = "$($Former.Dn)"; Why = $Why; Alias = @($Former.Alias)
+        Hold = 'not known'; HoldKind = ''; Archive = 'not known'; Dn = "$($Former.Dn)"; Why = $Why; Alias = @($Former.Alias); Keep = $null
     }
 }
 
@@ -273,6 +278,37 @@ function Read-PlanMailbox {
         $facts[$m.Address] = $new
     }
     Write-Output -InputObject $facts -NoEnumerate
+}
+
+function Read-MailboxByAddress {
+    <#
+    .SYNOPSIS
+        Which mailbox has each of these addresses now, by address: Fact (ConvertTo-MailboxFact), nothing
+        when no mailbox has it, and Why when that could not be read.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Address)
+    $r = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    $lost = ''
+    $all = $null
+    # Without IgnoreDefaultScope a mailbox of another domain of the forest would look like one that is gone
+    $with = @{ ResultSize = 'Unlimited'; IgnoreDefaultScope = $true; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
+    if (-not (Get-Command Get-Mailbox -ErrorAction SilentlyContinue)) { $lost = 'this account has no right to Get-Mailbox' }
+    elseif ($Address.Count -gt $script:PlanSingleReads) {
+        $all = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+        try { foreach ($m in Get-Mailbox @with) { $f = ConvertTo-MailboxFact -Mailbox $m; foreach ($a in $f.Alias) { $all[$a] = $f } } } catch { $lost = "$_" }
+    }
+    foreach ($a in $Address) {
+        $r[$a] = @{ Fact = $null; Why = $lost }
+        if ($lost) { continue }
+        if ($all) { $r[$a].Fact = $all[$a]; continue }
+        try {
+            $found = @(Get-Mailbox @with -Filter "EmailAddresses -eq 'smtp:$($a -replace "'", "''")'")
+            if ($found.Count -gt 1) { throw "Exchange answered with $($found.Count) mailboxes" }
+            if ($found) { $r[$a].Fact = ConvertTo-MailboxFact -Mailbox $found[0] }
+        } catch { $r[$a].Why = "$_"; if (Test-ConnectionCut $_) { $lost = "$_" } }
+    }
+    Write-Output -InputObject $r -NoEnumerate
 }
 
 # --- Messages of which only the beginning of the MessageId is known ----------
@@ -519,6 +555,8 @@ function New-DeletionPlan {
     $all.computer = [Environment]::MachineName
     $all.operator = Get-OperatorName
     $all.program = $script:ProgramVersion
+    # Former quarantines were kept out of it. A plan without this is never deleted from
+    $all.forDeletion = 1
     $content = New-PlanContent -Mailbox $Mailbox -Progress $Progress -Condition $Condition -Fact $facts -Exclude $Exclude -HeldWhy $why -With $all -Quarantine $Quarantine -Former (Get-FormerQuarantine -Root (Split-Path (Split-Path $Path)))
     $sha = Write-IncidentFile -Path $Path -Kind 'plan' -Fact $content.Fact -Line $content.Line
     Read-DeletionPlan -Path $Path -Sha256 $sha
@@ -749,7 +787,11 @@ function Get-StoryView {
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
     if ($Story.Delete) {
         $control = New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome
-        $state = Get-DeleteState -Count (Get-DeleteCount -Control $control) -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $Story.Verify.counts -Damage $Story.Damage
+        $seen = $Story.Verify
+        # Without its list a check proves nothing any more
+        $why = if ($Check -and $seen) { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($seen.file)" -Leaf)) -Sha256 $seen.sha256 }
+        if ($why) { $seen = $null; if (-not $view.Why) { $view.Why = "the list of the last check cannot be used: $why" } }
+        $state = Get-DeleteState -Count (Get-DeleteCount -Control $control) -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $seen.counts -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = $Story.Delete.Reason }
         if ($state.State -like 'Done*') { $view.Open = [bool]$Story.Damage }
@@ -906,7 +948,11 @@ function Read-Incident {
         $r.Delete.Reason = $story.Delete.Reason
         $rows = Get-DeleteRow -Control $r.Delete -Most $MostCopies
         $r.Delete.Ready = @{ Changes = $r.Delete.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
-        if ($story.Verify) { $r.Verify = Read-VerifyFile -Path (& $file $story.Verify.file) -Sha256 $story.Verify.sha256 -Most $MostCopies }
+        # A list that is damaged takes away the check, not the incident: the mailboxes can be checked again
+        if ($story.Verify) {
+            try { $r.Verify = Read-VerifyFile -Path (& $file $story.Verify.file) -Sha256 $story.Verify.sha256 -Most $MostCopies }
+            catch { $story.Verify = $null; $r.Delete.Reason = "the list of the last check cannot be used: $_" }
+        }
     }
     $r
 }

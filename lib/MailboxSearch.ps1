@@ -339,7 +339,7 @@ function New-MailboxResult {
     # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0; Part = 0 }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0; Part = 0; At = $null; WithArchive = $false }
 }
 
 function ConvertFrom-EwsItem {
@@ -497,6 +497,9 @@ function Search-EwsMailbox {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition)
 
     $result = New-MailboxResult -Address $Address
+    # When this reading began, and whether it covers an archive
+    $result.At = [datetime]::UtcNow
+    $result.WithArchive = $HasArchive
     $seen = $null
     for ($n = 1; ; $n++) {
         $pass = @{ Found = (New-Object System.Collections.Specialized.OrderedDictionary); NotExact = (New-Object System.Collections.Specialized.OrderedDictionary); Missing = (New-Object System.Collections.ArrayList); Seen = '' }
@@ -705,6 +708,8 @@ function Save-MailboxResult {
             if ($Result.State -eq 'Checked' -and -not $Result.Kind) { $Result.Kind = "$($old.NextKind)"; $Result.Reason = "$($old.NextReason)" }
         }
         $Result.Late = $old.Late
+        # Only the calendar entries were read now
+        if ($Control.Again -and $old.At) { $Result.At = $old.At }
         # What stays from an earlier part of the search keeps the age of that part
         $Result.Part = if ($old.Part -and ($Control.Again -or ($Result.State -ne 'Checked' -and @($old.Found).Count + @($old.NotExact).Count -gt 0))) { $old.Part } else { $Control.Part }
         Set-ResultRow -Result $Result -Condition $(if ($Control.Asked) { $Control.Asked } else { @{} })

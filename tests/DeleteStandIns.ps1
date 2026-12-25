@@ -26,7 +26,7 @@ $script:NewDeleteCase = {
     $done = Add-IncidentEntry -Incident $i -Type RESULT -With @{ of = 2; action = 'Search'; result = 'OK'; file = 'search-001.jsonl'; counts = @{} }
     $path = Get-IncidentFilePath -Path $i.Path -Kind 'plan' -Number 1
     $counts = @{ messages = $n; mailboxes = $boxes.Count }
-    $fact = [ordered]@{ incident = $i.Number; plan = 1; quarantine = 'quar@x.test'; counts = $counts; text = 'MessageId a@x.test'; made = (Format-UtcTime ([datetime]::UtcNow)); searched = (Format-UtcTime ([datetime]::UtcNow.AddMinutes(-3))); uptime = (Get-UptimeSec) }
+    $fact = [ordered]@{ incident = $i.Number; plan = 1; quarantine = 'quar@x.test'; counts = $counts; forDeletion = 1; condition = @{ messageId = 'a@x.test' }; text = 'MessageId a@x.test'; made = (Format-UtcTime ([datetime]::UtcNow)); searched = (Format-UtcTime ([datetime]::UtcNow.AddMinutes(-3))); uptime = (Get-UptimeSec) }
     $sha = Write-IncidentFile -Path $path -Kind 'plan' -Fact $fact -Line $lines
     $null = Add-IncidentEntry -Incident $i -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; searchResult = $done; counts = $counts; quarantine = 'quar@x.test' }
     $script:Case = @{ Incident = $i; Path = $path; Sha = $sha; Total = $n; Run = 1; Copies = $null; Control = $null; Lines = $lines }

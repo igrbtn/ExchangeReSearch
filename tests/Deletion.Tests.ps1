@@ -22,11 +22,11 @@ BeforeAll {
     $script:Allow = { param([int[]]$No = @(1, 2, 3)) Register-EwsDeletion -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No $No }
     # A plan file with one message, beside the first one
     $script:OtherPlan = {
-        param([hashtable]$Item = @{})
+        param([hashtable]$Item = @{}, [switch]$Twice)
         $i = @{ t = 'item'; no = 1; mailbox = 'a@x.test'; itemId = 'i1'; folder = '\Inbox' }
         foreach ($k in $Item.Keys) { $i[$k] = $Item[$k] }
         $script:Case.Path = Get-IncidentFilePath -Path $script:Case.Incident.Path -Kind 'plan' -Number 2
-        $script:Case.Sha = Write-IncidentFile -Path $script:Case.Path -Kind 'plan' -Fact ([ordered]@{ incident = 'x'; plan = 2; quarantine = 'quar@x.test' }) -Line @((ConvertTo-Json -Compress @{ t = 'mailbox'; address = "$($i.mailbox)" }), (ConvertTo-Json -Compress $i))
+        $script:Case.Sha = Write-IncidentFile -Path $script:Case.Path -Kind 'plan' -Fact ([ordered]@{ incident = 'x'; plan = 2; quarantine = 'quar@x.test'; forDeletion = 1 }) -Line @((ConvertTo-Json -Compress @{ t = 'mailbox'; address = "$($i.mailbox)"; guid = "g-$($i.mailbox)" }), (ConvertTo-Json -Compress $i) + @(if ($Twice) { $i.no = 2; ConvertTo-Json -Compress $i }))
     }
 }
 
@@ -59,6 +59,7 @@ Describe 'What the client itself refuses' {
         @{ Name = 'the same message twice'; With = @{ Id = 'i1', 'i1' }; Say = '*names a message twice*' }
         @{ Name = 'no message'; With = @{ Change = { param($r) @(Get-EwsNode $r.Operation 'm:ItemIds')[0].RemoveAll() } }; Say = '*names 0 messages*' }
         @{ Name = 'the quarantine mailbox'; With = @{ Mailbox = 'quar@x.test' }; Say = '*nothing is ever deleted from the quarantine*' }
+        @{ Name = 'an id with a ChangeKey'; With = @{ Change = { param($r) @(Get-EwsNode $r.Operation './/t:ItemId')[0].SetAttribute('ChangeKey', 'c') } }; Say = '*not one message by its ItemId*' }
         @{ Name = 'a whole series'; With = @{ Change = { param($r) $null = Add-EwsNode @(Get-EwsNode $r.Operation 'm:ItemIds')[0] 't:RecurringMasterItemId' @{ OccurrenceId = 'i1' } } }; Say = '*RecurringMasterItemId*' }
         @{ Name = 'a mailbox in the header other than the one named'; With = @{ Change = { param($r) @(Get-EwsNode $r.Document '//t:ConnectingSID/t:SmtpAddress')[0].InnerText = 'b@x.test' } }; Say = '*does not name one mailbox*' }
         @{ Name = 'another way to name the mailbox'; With = @{ Change = { param($r) $null = Add-EwsNode @(Get-EwsNode $r.Document '//t:ConnectingSID')[0] 't:PrimarySmtpAddress' -Text 'b@x.test' } }; Say = '*does not name one mailbox*' }
@@ -71,6 +72,7 @@ Describe 'What the client itself refuses' {
     }
 
     It 'more than 100 messages in one request' {
+        $null = & $script:Allow
         foreach ($n in 1..101) { $script:EwsMayDelete["x$n"] = 'a@x.test' }
         { & $script:Ask -Id @(1..101 | ForEach-Object { "x$_" }) } | Should -Throw '*names 101 messages*'
         $null = & $script:Ask -Id @(1..100 | ForEach-Object { "x$_" })
@@ -108,17 +110,50 @@ Describe 'What the client itself refuses' {
         @{ Name = 'another hash'; Do = { $script:Case.Sha = 'F' * 64 }; Say = '*SHA-256*' }
         @{ Name = 'another quarantine is set'; Do = { Save-AppSettings @{ QuarantineMailbox = 'other@x.test' } }; Say = '*other@x.test*' }
         @{ Name = 'a message in the quarantine'; Do = { & $script:OtherPlan @{ mailbox = 'quar@x.test' } }; Say = '*the quarantine is one of its mailboxes*' }
+        @{ Name = 'the same message twice'; Do = { & $script:OtherPlan -Twice }; Say = '*is in it twice*' }
         @{ Name = 'a message without an id'; Do = { & $script:OtherPlan @{ itemId = '' } }; Say = '*has no id*' }
         @{ Name = 'a mailbox that was a quarantine in this incident'; Do = { $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ plan = 1; run = 9; quarantine = 'A@x.test' } }; Say = '*that was the quarantine of an incident before*' }
         @{ Name = 'a mailbox that was a quarantine in another incident'; Do = { $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; quarantine = 'a@x.test' }; Close-Incident -Incident $o }; Say = '*that was the quarantine of an incident before*' }
         @{ Name = 'another incident whose journal cannot be read'; Do = { $d = Join-Path (Get-IncidentRoot) 'INC-2026-0998'; $null = [System.IO.Directory]::CreateDirectory($d); [System.IO.File]::WriteAllText((Join-Path $d 'plan-001.jsonl'), 'x') }; Say = '*INC-2026-0998*' }
         @{ Name = 'a folder of copies in a usual mailbox'; Do = { & $script:OtherPlan @{ folder = '\Old\INC-2026-0004 plan 001 0123456789AB\00001 x' } }; Say = '*folder of quarantine copies*' }
+        @{ Name = 'a plan of a version that could not delete'; Do = { $script:Case.Sha = Write-IncidentFile -Path ($script:Case.Path = Get-IncidentFilePath -Path $script:Case.Incident.Path -Kind 'plan' -Number 3) -Kind 'plan' -Fact ([ordered]@{ incident = 'x'; plan = 3; quarantine = 'quar@x.test'; program = '2.0.0-alpha5' }) -Line $script:Case.Lines }; Say = '*made by a version that could not delete*Search again for a new plan*' }
+        @{ Name = 'a former quarantine under another address of its mailbox'; Do = { $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; quarantine = 'a-old@x.test' }; Close-Incident -Incident $o; $script:Boxes['a@x.test'] = @{ EmailAddresses = @('SMTP:a@x.test', 'smtp:A-old@x.test') } }; Say = '*a@x.test is the mailbox of a-old@x.test*' }
+        @{ Name = 'the quarantine under another address of its mailbox'; Do = { $script:Boxes['quar@x.test'] = @{ EmailAddresses = @('SMTP:q2@x.test', 'smtp:quar@x.test', 'smtp:a@x.test') } }; Say = '*a@x.test is the mailbox of quar@x.test*' }
+        @{ Name = 'the mailbox of the quarantine by its GUID'; Do = { $script:Boxes['quar@x.test'] = @{ ExchangeGuid = 'g-a@x.test' } }; Say = '*a@x.test is the mailbox of quar@x.test*' }
+        @{ Name = 'the addresses of the quarantine cannot be read'; Do = { $script:AskFails = 'the server is busy' }; Say = '*quarantine mailbox quar@x.test could not be read: the server is busy*' }
+        @{ Name = 'the quarantine is no mailbox'; Do = { $script:Gone = @('quar@x.test') }; Say = '*no mailbox with the address of the quarantine*' }
     ) {
         $null = & $script:Allow
         & $Do
         { & $script:Allow } | Should -Throw $Say
         # What was allowed before is not any more either
         $script:EwsMayDelete.Count | Should -Be 0
+    }
+
+    It 'a mailbox whose addresses are not known is refused, the others are not: <Name>' -TestCases @(
+        @{ Name = 'it cannot be read'; Do = { $script:Boxes['a@x.test'] = @{ EmailAddresses = @('SMTP:a@x.test'); ExchangeGuid = 'g-a@x.test' }; $script:Boxes['a2@x.test'] = @{ EmailAddresses = @('smtp:a@x.test') } }; Say = '*could not be read: Exchange answered with 2 mailboxes' }
+        @{ Name = 'it is gone'; Do = { $script:Gone = @('a@x.test') }; Say = 'no mailbox has this address any more' }
+        @{ Name = 'the address belongs to another mailbox now'; Do = { $script:Boxes['a@x.test'] = @{ ExchangeGuid = 'g-new' } }; Say = '*belongs to another mailbox than the one that was searched*' }
+    ) {
+        & $Do
+        $not = @{}
+        Register-EwsDeletion -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3 -Refused $not | Should -Be 2
+        "$($not.Keys)" | Should -Be 'a@x.test'
+        $not['a@x.test'] | Should -BeLike $Say
+        { & $script:Ask } | Should -Throw '*not in the checked plan*'
+        # In a run it is a reason of its messages, and stops nobody
+        & $script:Delete
+        & $script:Fate | Should -Be 'NOT STARTED:Addresses OK OK'
+        & $script:Why | Should -BeLike "nothing was deleted from this mailbox: $Say"
+        $script:Case.Control.Lost | Should -BeNullOrEmpty
+    }
+
+    It 'a former quarantine that no mailbox has any more stops nobody, and with many mailboxes the whole list is read once' {
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ plan = 1; run = 9; quarantine = 'dead@x.test' }
+        $may = Get-EwsDeletion -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        "$($may.Mailbox.Count) $($may.Lost)" | Should -Be '3 dead@x.test'
+        $script:PlanSingleReads = 1
+        try { & $script:Allow | Should -Be 3; $script:Boxes['a@x.test'] = @{ EmailAddresses = @('SMTP:a@x.test', 'smtp:dead@x.test') }; { & $script:Allow } | Should -Throw '*a@x.test is the mailbox of dead@x.test*' } finally { $script:PlanSingleReads = 50 }
     }
 
     It 'a text cannot make a mailbox a former quarantine, and an incident that never began does not count' {
@@ -148,7 +183,7 @@ Describe 'Before a message is deleted' {
         $script:Deleted -join ',' | Should -Be 'a i1,b i2,c i3'
         & $script:Said | Should -Be 'CONFIRMED Delete, INTENT Delete 1, RESULT Delete 1=OK, INTENT Delete 2, RESULT Delete 2=OK, INTENT Delete 3, RESULT Delete 3=OK'
         # Every copy was read again right before, and its message after that
-        ($script:Calls | Where-Object { $_ -match '^(GetItem|DeleteItem)' } | Select-Object -First 3) -join ',' | Should -Be 'GetItem quar,GetItem a,DeleteItem a'
+        ($script:Calls | Where-Object { $_ -match '^(GetItem|DeleteItem)' } | Select-Object -First 3) -join ',' | Should -Be 'GetItem quar,GetItem a,GetItem a'
         $script:EwsMayDelete.Count | Should -Be 0
     }
 
@@ -184,6 +219,7 @@ Describe 'Before a message is deleted' {
         @{ Name = 'gone'; Do = { $script:Mail.RemoveAt(0) }; Fate = 'MOVED OR GONE:ErrorItemNotFound'; Say = '*moved or deleted*' }
         @{ Name = 'its folder was deleted with it'; Do = { $script:Places.F1.Root = 'recoverableitemsroot' }; Fate = 'MOVED OR GONE:InRecoverable'; Say = '*in Recoverable Items now' }
         @{ Name = 'another content'; Do = { $script:Mail[0].Mime = 'changed'; $script:Mail[0].Change = 'new' }; Fate = 'FAILED:Changed'; Say = 'it was changed after it was copied*' }
+        @{ Name = 'another content of the same length'; Do = { $script:Mail[0].Mime = $script:Mail[0].Mime -replace 'text', 'TEXT'; $script:Mail[0].Change = 'new' }; Fate = 'FAILED:Changed'; Say = 'it was changed after it was copied*' }
         @{ Name = 'another MessageId'; Do = { $script:Mail[0].Mid = '<b@x.test>' }; Fate = 'FAILED:OtherMessage'; Say = '*another message than the one that was copied*' }
         @{ Name = 'another search key'; Do = { $script:Mail[0].Key = 'WA==' }; Fate = 'FAILED:OtherMessage'; Say = '*another message than the one that was copied*' }
         @{ Name = 'another class'; Do = { $script:Mail[0].Class = 'IPM.Note.X' }; Fate = 'FAILED:OtherMessage'; Say = '*another message than the one that was copied*' }
@@ -196,14 +232,95 @@ Describe 'Before a message is deleted' {
         $script:Deleted -join ',' | Should -Be 'b i2'
     }
 
+    It 'changed while the content of another one was read: <Name>' -TestCases @(
+        @{ Name = 'its content'; Do = { $script:Mail[0].Mime = 'edited'; $script:Mail[0].Change = 'edited' }; Fate = 'NOT STARTED:Touched'; Again = 'FAILED:Changed' }
+        @{ Name = 'only marked as read'; Do = { $script:Mail[0].Change = 'read' }; Fate = 'NOT STARTED:Touched'; Again = 'OK' }
+        @{ Name = 'moved'; Do = { $script:Mail[0].Folder = 'F2' }; Fate = 'NOT STARTED:Touched'; Again = 'MOVED OR GONE:Moved' }
+        @{ Name = 'deleted'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1' }; Fate = 'MOVED OR GONE:ErrorItemNotFound'; Again = 'MOVED OR GONE:ErrorItemNotFound' }
+    ) {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'))
+        $script:Mail[1].Change = 'read'
+        $script:Then = $Do
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'a*' -and @(Get-EwsNode $Ask './/t:IncludeMimeContent').Count) { & $script:Then }; '' }
+        & $script:Delete
+        & $script:Fate | Should -Be "$Fate OK"
+        $script:Deleted -join ',' | Should -Be 'a i2'
+        $script:Hook.Clear()
+        & $script:Delete
+        & $script:Fate | Should -Be "$Again OK"
+    }
+
+    It 'the content comes from another folder: moved while it was read' {
+        & $script:NewDeleteCase
+        $script:Mail[0].Change = 'read'
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'a*' -and @(Get-EwsNode $Ask './/t:IncludeMimeContent').Count) { $script:Mail[0].Folder = 'F2' }; '' }
+        & $script:Delete
+        & $script:Fate | Should -Be 'FAILED:Changed OK OK'
+    }
+
+    It 'one message whose content cannot be read does not keep the others: <What>' -TestCases @(
+        @{ What = 'ErrorContentConversionFailed'; Fate = 'FAILED:ErrorContentConversionFailed' }
+        @{ What = 'silent'; Fate = 'NOT STARTED:TimedOut' }
+    ) {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'), @('a@x.test', 'i3'))
+        $script:Mail[1].Change = 'read'; $script:What = $What
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'a*' -and @(Get-EwsNode $Ask './/t:IncludeMimeContent').Count) { $script:What } }
+        & $script:Delete
+        & $script:Fate | Should -Be "OK $Fate OK"
+        & $script:Why 2 | Should -BeLike 'it was changed after it was copied, and its content could not be read again*'
+    }
+
+    It 'the content does not come, and neither does the mailbox: the batch waits, the next mailbox goes on' {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'), @('b@x.test', 'i3'))
+        $script:Mail[1].Change = 'read'
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'a*' -and @(Get-EwsNode $Ask './/t:IncludeMimeContent').Count) { 'silent' } }
+        $script:Hook.GetFolder = { param($Who) if ($Who -like 'a*') { 'silent' } }
+        & $script:Delete
+        & $script:Fate | Should -Be 'NOT STARTED:TimedOut NOT STARTED:TimedOut OK'
+    }
+
+    It 'one that did not come the last time is last and in a batch of its own' {
+        & $script:NewDeleteCase -Of @(1..4 | ForEach-Object { , @('a@x.test', "i$_") })
+        $script:Case.Control = @{ Outcome = @{ 2 = (New-DeleteOutcome -No 2 -Code 'TimedOut'); 3 = (New-DeleteOutcome -No 3 -Code 'TimedOut') } }
+        & $script:Delete
+        (& $script:Entries | Where-Object { $_.type -ceq 'INTENT' -and $_.action -ceq 'Delete' } | ForEach-Object { @($_.items) -join '/' }) -join ',' | Should -Be '1/4,2,3'
+    }
+
+    It 'an answer that does not fit is no proof: <Name>' -TestCases @(
+        @{ Name = 'the id of another message'; Change = { param($Body) $Body -creplace 'ItemId Id="i1"', 'ItemId Id="I1"' }; Fate = 'FAILED:OtherMessage' }
+        @{ Name = 'fewer messages than asked'; Change = { param($Body) $Body -creplace '(?s)<m:GetItemResponseMessage(?!.*<m:GetItemResponseMessage).*?</m:GetItemResponseMessage>', '' }; Fate = 'FAILED:Partial' }
+        @{ Name = 'no search key'; Change = { param($Body) $Body -creplace '<t:Value>U0s=</t:Value>', '<t:Value></t:Value>' }; Fate = 'FAILED:OtherMessage' }
+    ) {
+        & $script:NewDeleteCase
+        $script:Turn = $Change
+        Mock Send-EwsBytes {
+            $r = & $script:AnswerCopy $Bytes
+            $ask = [System.Text.Encoding]::UTF8.GetString($Bytes)
+            if ($ask -match 'GetItem' -and $ask -match '>a@x.test<') { $r.Body = [System.Text.Encoding]::UTF8.GetBytes((& $script:Turn ([System.Text.Encoding]::UTF8.GetString($r.Body)))) }
+            $r
+        }
+        & $script:Delete
+        & $script:Fate | Should -Be "$Fate OK OK"
+        $script:Deleted -join ',' | Should -Be 'b i2,c i3'
+    }
+
+    It 'the source gives no search key, and the list has none either: nothing proves that it is this message' {
+        & $script:NewDeleteCase
+        $script:Mail[0].Key = ''
+        $c = $script:Case.Copies[1].PSObject.Copy(); $c.searchKey = ''
+        $item = ConvertFrom-Json (@($script:Case.Lines | Where-Object { $_ -like '*"item"*' })[0])
+        $w = Test-DeleteSource -Run @{ Connection = (& $script:Https); Copies = @{ 1 = $c }; Control = @{ Outcome = @{} } } -Mailbox 'a@x.test' -Item @($item) -Bin @{ $false = (New-Object 'System.Collections.Generic.HashSet[string]') } -Proven @{}
+        $w[1].code | Should -Be 'OtherMessage'
+    }
+
     It 'marked as read since: its content is compared, and it goes' {
         & $script:NewDeleteCase
         $script:Mail[0].Change = 'read'
         & $script:Delete
         & $script:Fate | Should -Be 'OK OK OK'
         # The content of the first one only
-        @($script:Calls | Where-Object { $_ -ceq 'GetItem a' }).Count | Should -Be 2
-        @($script:Calls | Where-Object { $_ -ceq 'GetItem b' }).Count | Should -Be 1
+        @($script:Calls | Where-Object { $_ -ceq 'GetItem a' }).Count | Should -Be 3
+        @($script:Calls | Where-Object { $_ -ceq 'GetItem b' }).Count | Should -Be 2
     }
 
     It 'a copy of an earlier version, without the ChangeKey: the content is compared' {
@@ -221,6 +338,18 @@ Describe 'Before a message is deleted' {
         & $script:Fate | Should -Be 'OK - OK'
         "$($script:Case.Control.Total) $($script:Case.Control.Ok) $($script:Case.Control.Without.Keys)" | Should -Be '2 2 2'
         $script:Deleted -join ',' | Should -Be 'a i1,c i3'
+    }
+
+    It 'a copy that is not proven is not good, whoever asks: <Name>' -TestCases @(
+        @{ Name = 'it failed'; Of = @{ outcome = 'FAILED' } }
+        @{ Name = 'no id'; Of = @{ copyId = '' } }
+        @{ Name = 'no hash'; Of = @{ sha256 = '' } }
+    ) {
+        $c = $script:Case.Copies[1].PSObject.Copy()
+        foreach ($k in $Of.Keys) { $c.$k = $Of[$k] }
+        $item = ConvertFrom-Json (@($script:Case.Lines | Where-Object { $_ -like '*"item"*' })[0])
+        $o = Test-DeleteCopy -Run @{ Copies = @{ 1 = $c }; Control = @{ Outcome = @{} } } -Item $item
+        "$($o.outcome):$($o.code)" | Should -Be 'FAILED:NoCopy'
     }
 
     It 'nothing at all is deleted: <Name>' -TestCases @(
@@ -269,6 +398,13 @@ Describe 'Before a message is deleted' {
         & $script:Delete
         & $script:Fate | Should -Be 'OK'
         & $script:Lies | Should -Be 'b:i1-r@AR'
+    }
+
+    It 'its folder in the archive was deleted with it: Recoverable Items of the archive are asked, not of the mailbox' {
+        & $script:NewDeleteCase -Of @(, @('b@x.test', 'i1', @{ Folder = 'A1' }))
+        $script:Places.A1.Root = 'archiverecoverableitemsroot'
+        & $script:Delete
+        & $script:Fate | Should -Be 'MOVED OR GONE:InRecoverable'
     }
 }
 
@@ -337,11 +473,74 @@ Describe 'When the server does not simply say yes' {
         $script:Case.Control.Lost | Should -BeNullOrEmpty
     }
 
-    It 'the server may still be working on it: unknown, and the next look counts from now' {
-        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'ErrorTimeoutExpired' } }
+    It 'the server may still be working on it: unknown, and the next look counts from now: <What>' -TestCases @(@{ What = 'ErrorTimeoutExpired' }, @{ What = 'ErrorInternalServerError' }, @{ What = 'ErrorMailboxStoreUnavailable' }) {
+        $script:What = $What
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { $script:What } }
         & $script:Delete
-        & $script:Fate | Should -Be 'UNKNOWN:ErrorTimeoutExpired OK OK'
+        & $script:Fate | Should -Be "UNKNOWN:$What OK OK"
         $script:Case.Control.Outcome[1].at | Should -Not -BeNullOrEmpty
+    }
+
+    It 'the mailbox went away in the middle: what was carried out is found, nothing is called refused: <What>' -TestCases @(@{ What = 'ErrorMailboxFailover' }, @{ What = 'ErrorMailboxMoveInProgress' }, @{ What = 'ErrorMailboxStoreUnavailable' }, @{ What = 'ErrorServerBusy' }) {
+        $script:What = $What
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { $script:Mail[0].Id = 'i1-r'; $script:Mail[0].Folder = 'R1'; "fault:$script:What" } }
+        & $script:Delete
+        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Requests | Should -Be 3
+    }
+
+    It 'the whole request came to <What>: that is a lost answer' -TestCases @(@{ What = 'ErrorTimeoutExpired' }, @{ What = 'ErrorInternalServerError' }) {
+        $script:What = $What
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { "fault:$script:What" } }
+        & $script:Delete
+        & $script:Fate | Should -BeLike 'UNKNOWN:* - -'
+        $script:Case.Control.Lost | Should -BeLike 'the answer to the deletion was lost*'
+    }
+
+    It 'after an error the mailbox cannot be read: unknown, and the run stops' {
+        $script:Hook.DeleteItem = { $script:Hook.GetItem = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }; 'ErrorAccessDenied' }
+        & $script:Delete
+        & $script:Fate | Should -Be 'UNKNOWN:NotFound - -'
+        $script:Case.Control.Lost | Should -BeLike '*a@x.test could not be read'
+    }
+
+    It 'the client refuses: the run stops' {
+        $script:Hook.GetItem = { param($Who) if ($Who -like 'a*') { $script:EwsMayDelete.Clear() }; '' }
+        & $script:Delete
+        & $script:Fate | Should -Be 'FAILED:NotAllowed - -'
+        $script:Case.Control.Lost | Should -BeLike 'Nothing was deleted, the request was not sent*'
+    }
+
+    It 'an answer that calls itself an error and has the code of a success is no success' {
+        Mock Send-EwsBytes { $r = & $script:AnswerCopy $Bytes; if ([System.Text.Encoding]::UTF8.GetString($Bytes) -match 'DeleteItem') { $r.Body = [System.Text.Encoding]::UTF8.GetBytes(([System.Text.Encoding]::UTF8.GetString($r.Body) -creplace 'ResponseClass="Success"', 'ResponseClass="Error"')) }; $r }
+        Mock Find-PlannedItem { @{ [int]$Item[0].no = [PSCustomObject]@{ Place = 'There'; Text = ''; Kind = ''; Ids = @() } } }
+        & $script:Delete
+        & $script:Fate | Should -BeLike 'UNKNOWN:ErrorInternalServerError *'
+    }
+
+    It 'a lost request is carried out late: Continue finds it and does not call it gone' {
+        $script:Hook.DeleteItem = { 'silent' }
+        & $script:Delete
+        $script:Hook.Clear()
+        & $script:Delete -Check
+        $script:Case.Control.Outcome[1].at = Format-UtcTime ([datetime]::UtcNow.AddSeconds(-301))
+        & $script:Delete -Check
+        & $script:Fate | Should -Be 'NOT STARTED:StillThere - -'
+        $script:Mail[0].Id = 'i1-r'; $script:Mail[0].Folder = 'R1'
+        & $script:Delete
+        & $script:Fate | Should -Be 'OK OK OK'
+        & $script:Requests | Should -Be 3
+    }
+
+    It 'refused, then deleted by its owner: not counted as deleted by this program, also after a restart' {
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }
+        & $script:Delete
+        $script:Hook.Clear()
+        $script:Mail[0].Id = 'i1-owner'; $script:Mail[0].Folder = 'R1'
+        $null = & $script:Reopen
+        "$($script:Case.Control.Outcome[1].intent)" | Should -Be 'False'
+        & $script:Delete
+        & $script:Fate | Should -BeLike 'MOVED OR GONE:* OK OK'
     }
 
     It 'a busy server that takes no request: nothing is sent again, each message is looked for' {
@@ -413,6 +612,8 @@ Describe 'Where a message is now' {
         @{ Name = 'only a version of it is there'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'RV' }; Fate = 'MOVED OR GONE:Nowhere' }
         @{ Name = 'another message with the same MessageId is there'; Do = { $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'R1'; $script:Mail[0].Key = 'WA==' }; Fate = 'MOVED OR GONE:Nowhere' }
         @{ Name = 'one that lay there before the plan does not count'; Skip = '{"t":"skipped","skip":"in Recoverable Items","mailbox":"a@x.test","itemId":"old","searchKey":"U0s=","messageId":"<a@x.test>"}'; Do = { $script:Mail[0].Id = 'old'; $script:Mail[0].Folder = 'R1' }; Fate = 'MOVED OR GONE:Nowhere' }
+        @{ Name = 'moved into an archive that is new since the search'; Do = { $script:Boxes['a@x.test'] = @{ ArchiveGuid = [guid]'11111111-1111-1111-1111-111111111112' }; $script:Mail[0].Id = 'x'; $script:Mail[0].Folder = 'A1' }; Fate = 'MOVED OR GONE:Moved' }
+        @{ Name = 'Exchange does not say whether there is an archive'; Do = { $script:Boxes['a@x.test'] = @{ ArchiveGuid = $null }; $script:Mail.RemoveAt(0) }; Fate = 'UNKNOWN:NoAnswer' }
         @{ Name = 'the mailbox cannot be read'; Do = { $script:Mail.RemoveAt(0); $script:Hook.FindItem = { 'ErrorAccessDenied' } }; Fate = 'UNKNOWN:NoAnswer' }
     ) {
         & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1')) -Skip $(if ($Skip) { $Skip } else { @() })
@@ -520,7 +721,7 @@ Describe 'The program was killed' {
 }
 
 Describe 'What is said before' {
-    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; Mock Read-PlanMailbox { $h = @{}; foreach ($m in $Mailbox) { $h[$m.Address] = $m.Fact }; $h }; & $script:NewDeleteCase }
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; & $script:NewDeleteCase }
     AfterEach { Close-Incident -Incident $script:Case.Incident }
 
     It 'messages, mailboxes, what stays, hold, how it is undone, and the log of Windows' {
@@ -529,7 +730,7 @@ Describe 'What is said before' {
         $by = @{}; foreach ($r in $a.Rows) { $by[$r.Name] = "$($r.State): $($r.Text)" }
         $by['Without a proven copy'] | Should -Be 'Note: 1 message is not deleted and stays in the mailboxes. After this only a new search can take it up'
         $by['On hold'] | Should -Be 'Note: 1 mailbox: the message goes from the mailbox, the hold copy stays'
-        $by['Can be undone'] | Should -BeLike 'Ok: The messages go to Recoverable Items and can be brought back in 2 mailboxes as long as Exchange keeps*'
+        $by['Can be undone'] | Should -BeLike 'Ok: The messages go to Recoverable Items and can be brought back in 2 mailboxes for the time set on the database, which the role of an operator does not show*'
         $by['Copies'] | Should -BeLike 'Ok: in quar@x.test, folder INC-*'
         $by['Age of the search'] | Should -BeLike 'Ok: begun at * 3 min ago'
         $by['Age of the copies'] | Should -BeLike 'Ok: *'
@@ -541,12 +742,21 @@ Describe 'What is said before' {
         @{ Name = 'the plan was changed'; Do = { [System.IO.File]::AppendAllText($script:Case.Path, ' ') }; Row = 'Plan' }
         @{ Name = 'the copies are gone'; Do = { $script:Quar.Folders.Clear() }; Row = 'Copies' }
         @{ Name = 'the quarantine does not answer'; Do = { $script:Hook.FindFolder = { 'silent' } }; Row = 'Copies' }
-        @{ Name = 'an address belongs to another mailbox now'; Do = { Mock Read-PlanMailbox { throw 'a@x.test is another mailbox now' } }; Row = 'Mailboxes' }
+        @{ Name = 'a mailbox of the plan was a quarantine under another address'; Do = { $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; quarantine = 'b-old@x.test' }; Close-Incident -Incident $o; $script:Boxes['b@x.test'] = @{ EmailAddresses = @('SMTP:b@x.test', 'smtp:b-old@x.test') } }; Row = 'Mailboxes' }
+        @{ Name = 'the addresses of no mailbox can be read'; Do = { $script:AskFails = 'busy' }; Row = 'Mailboxes' }
+        @{ Name = 'every address belongs to another mailbox now'; Do = { foreach ($x in 'a', 'b', 'c') { $script:Boxes["$x@x.test"] = @{ ExchangeGuid = "new-$x" } } }; Row = 'Mailboxes' }
     ) {
         . $Do
         $a = Test-Deletion -Connection (& $script:Https) -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -Quarantine 'quar@x.test' -No 1, 2, 3 -Copied ([datetime]::UtcNow)
         $a.Ok | Should -BeFalse
         @($a.Rows | Where-Object State -eq 'Stop' | ForEach-Object Name) -join ',' | Should -Be $Row
+    }
+
+    It 'one mailbox belongs to somebody else now: that is said, and the others can go' {
+        $script:Boxes['a@x.test'] = @{ ExchangeGuid = 'new' }
+        $a = Test-Deletion -Connection (& $script:Https) -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -Quarantine 'quar@x.test' -No 1, 2, 3 -Copied ([datetime]::UtcNow)
+        $a.Ok | Should -BeTrue
+        @($a.Rows | Where-Object Name -eq 'Mailboxes')[0].Text | Should -BeLike 'nothing is deleted from 1 mailbox. a@x.test: its address belongs to another mailbox*'
     }
 
     It 'the age of the search: <Name>' -TestCases @(
@@ -571,8 +781,10 @@ Describe 'What is said before' {
     }
 
     It 'until when: by the mailbox that keeps it for the shortest time' {
-        $t = Get-KeepText -Now ([datetime]'2026-12-25T12:00:00Z') -Fact @([PSCustomObject]@{ Keep = 30 }, [PSCustomObject]@{ Keep = 14 }, [PSCustomObject]@{ Keep = $null })
-        $t | Should -BeLike '*2 mailboxes until about 2027-01-08 or later*1 mailbox as long as Exchange keeps*'
+        $t = Get-KeepText -Now ([datetime]'2026-12-25T12:00:00Z') -Fact @([PSCustomObject]@{ Keep = 30 }, [PSCustomObject]@{ Keep = 14 }, [PSCustomObject]@{ Keep = 'database' }, [PSCustomObject]@{ Keep = $null })
+        $t | Should -BeLike '*2 mailboxes until about 2027-01-08 or later*1 mailbox for the time set on the database*1 mailbox for a time that was not read*'
+        $f = { param($Base) (ConvertTo-MailboxFact -Mailbox ([PSCustomObject]@{ UseDatabaseRetentionDefaults = $Base; RetainDeletedItemsFor = '30.00:00:00' })).Keep }
+        "$(& $f $false) $(& $f $true) $(& $f $null)" | Should -Be '30 database '
     }
 }
 
@@ -604,6 +816,15 @@ Describe 'States of a deletion' {
     It 'Done, copies left' { & $script:State @{ ok = 11 } @{ copies = 2 } | Should -Be 'Done, copies left|0 left. 2 messages in folders of quarantine copies were not touched||Check again' }
     It 'Done, partial scope' { & $script:State @{ ok = 11 } @{ leftOut = 1 } | Should -Be 'Done, partial scope|0 left in the checked mailboxes. 1 mailbox was left out by the operator||Check again' }
     It 'Done: the only green one' { & $script:State @{ ok = 11 } @{} | Should -Be 'Done|Removed: 11 messages from 9 mailboxes, 0 left|Ok|Check again' }
+    It 'Done offers no Continue, also when some were not started or failed: they are not there any more' {
+        & $script:State @{ ok = 9; failed = 1; notStarted = 1 } @{} | Should -Not -Match 'Continue|Retry failed'
+    }
+    It 'the table of the numbers marks what is not known, not started and failed' {
+        $c = New-DeleteControl -Messages 4 -Copy @{ 1 = (New-CopyOutcome -No 1 -Outcome OK); 2 = (New-CopyOutcome -No 2 -Outcome OK); 3 = (New-CopyOutcome -No 3 -Outcome OK) } -Outcome @{ 1 = (New-DeleteOutcome -No 1 -Outcome UNKNOWN); 2 = (New-DeleteOutcome -No 2 -Outcome FAILED) }
+        $r = Get-DeleteNumber -Control $c -Fact ([PSCustomObject]@{ quarantine = 'q'; incident = 'INC-2026-0001'; plan = 1 }) -Sha256 ('A' * 64) -Verify @{ added = 2 }
+        (@($r | Where-Object { $_.RowLevel }) | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ',' | Should -Be 'Without a proven copy, they stay=1,Not deleted=1,Not known whether deleted=1,Not started=1'
+        @($r | Where-Object Name -eq 'Mailboxes new since the search')[0].Value | Should -Be '2'
+    }
     It 'Not known: a damaged journal' { & $script:State @{ ok = 11 } @{} @{ Damage = 'x' } | Should -BeLike 'Not known|Not known what happened*|Warning|' }
     It 'Copy incomplete offers the other ones, Copied all of them' {
         $c = @{ total = 11; ok = 9; failed = 2; unknown = 0; gone = 0; notStarted = 0; bad = 0 }
@@ -617,15 +838,32 @@ Describe 'States of a deletion' {
     }
 
     It 'the details say what is on hold, that it can be recovered, and where the messages are' {
-        $v = @{ fresh = 1; moved = 0; heldBack = 0; leftOut = 2; similar = 0; copies = 0; onHold = 3; holdNotKnown = 1 }
+        $v = @{ scope = 9; read = 7; notRead = 0; added = 1; inBin = 9; from = '2026-12-25T10:02:00.000Z'; to = '2026-12-25T10:31:00.000Z'; fresh = 1; moved = 0; heldBack = 0; leftOut = 2; similar = 0; copies = 0; onHold = 3; holdNotKnown = 1 }
         $t = @(Get-DeleteDetail -Count @{ ok = 11; gone = 1; noCopy = 2 } -Verify $v -Quarantine 'quar@x.test' -Folder 'INC-1') -join "`n"
         $t | Should -Match '2 messages have no proven copy and were not deleted'
         $t | Should -Match '1 message is new: it is not in the plan. Search again for a new plan'
         $t | Should -Match '2 mailboxes left out by the operator, not checked'
         $t | Should -Match 'Removed from the mailbox, the hold copy stays: 3 mailboxes'
         $t | Should -Match 'Whether a hold copy stays is not known: 1 mailbox'
-        $t | Should -Match 'Users can still recover the message from Recoverable Items'
-        $t | Should -Match 'Restore is not in this version. The messages are in Recoverable Items of their mailboxes, the copies in quar@x.test, folder INC-1'
-        @(Get-DeleteDetail -Count @{ ok = 0; gone = 1; noCopy = 0 } -Verify $v -Quarantine 'q' -Folder 'f') -join "`n" | Should -Not -Match 'Removed|recover'
+        $t | Should -Match 'Users can still recover 9 of 11 deleted messages: the check has found them in Recoverable Items'
+        $t | Should -Match '2 of 11 deleted messages were not found in Recoverable Items'
+        $t | Should -Match 'Checked from \d\d:02 to \d\d:31: 7 of 9 mailboxes of the organization, with their archives'
+        $t | Should -Match '1 mailbox has come since the search and was checked too'
+        $t | Should -Match 'Restore is not in this version. The copies are in quar@x.test, folder INC-1'
+        $v.inBin = 0
+        @(Get-DeleteDetail -Count @{ ok = 0; gone = 1; noCopy = 0 } -Verify $v -Quarantine 'q' -Folder 'f') -join "`n" | Should -Not -Match 'Removed|recover '
+        # Nothing was looked for yet, so nothing is promised
+        $t = @(Get-DeleteDetail -Count @{ ok = 1; gone = 0; noCopy = 0 } -Quarantine 'q' -Folder 'f') -join "`n"
+        $t | Should -Match 'Whether the deleted messages are still in Recoverable Items was not checked yet'
+        $t | Should -Not -Match 'can still recover'
+    }
+
+    It 'the details name every kind of message that is still open' {
+        $t = @(Get-DeleteDetail -Count @{ ok = 3; failed = 2; unknown = 1; notStarted = 4; gone = 1; noCopy = 0 } -Verify @{ scope = 1; read = 1 } -Unit 'x.test/Staff' -Quarantine 'q' -Folder 'f') -join "`n"
+        $t | Should -Match '2 messages were not deleted, the reason is in the list'
+        $t | Should -Match '4 messages were not started'
+        $t | Should -Match 'What became of 1 message is not known: press Check unknown'
+        $t | Should -Match '1 message was moved or deleted by somebody else'
+        $t | Should -Match '1 mailbox in x.test/Staff'
     }
 }

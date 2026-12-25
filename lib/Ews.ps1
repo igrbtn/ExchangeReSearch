@@ -30,6 +30,8 @@ $script:EwsMostDeletes = 100
 $script:EwsDeleteForm = [ordered]@{ DeleteType = 'SoftDelete'; SendMeetingCancellations = 'SendToNone'; SuppressReadReceipts = 'true' }
 # Mailbox of each message that may be deleted, by its ItemId (Register-EwsDeletion)
 $script:EwsMayDelete = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+# The quarantine they were compared with, by all its addresses
+$script:EwsDeleteBeside = ''
 # The header Message-ID. FindItem cuts it after 255 characters
 $script:EwsHeaderField = 'message:InternetMessageId'
 # All that GetItem may ask for beside the content (MIME)
@@ -408,31 +410,38 @@ function Assert-EwsWrite {
     if ($folders -eq 0) { & $no 'it does not say into which folder' }
 }
 
-function Register-EwsDeletion {
+function Get-EwsDeletion {
     <#
     .SYNOPSIS
-        Allow the client to delete the messages of this plan, each of them once and only from its
-        own mailbox. What was allowed before is not any more. Returns how many there are.
+        What of a plan may be deleted: Mailbox (of each message, by its ItemId), Refused (why, by the
+        mailbox), Fact (by the mailbox), Quarantine and Lost (former quarantines that no mailbox has any
+        more). Throws when nothing of it may be.
     .DESCRIPTION
         The client reads the file itself and compares its SHA-256: it takes no list from a caller.
         A plan that names the quarantine as one of its mailboxes, or another quarantine than the
-        settings, or a message in a mailbox that was a quarantine before, allows nothing.
+        settings, or a message in a mailbox that was a quarantine before, allows nothing. A mailbox has
+        several addresses, so Exchange is asked for all of them, now: a mailbox of the plan whose
+        addresses it does not give is refused.
     .PARAMETER No
-        Numbers of the messages in the plan that this run is about. The others stay forbidden.
+        Numbers of the messages in the plan that this is about.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No)
-    $script:EwsMayDelete.Clear()
-    $deny = { param($Why) $script:EwsMayDelete.Clear(); throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $Why") }
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No)
+    $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $Why") }
     try { $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256 } catch { & $deny "$_" }
     $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
     if ($script:SettingsUnread) { & $deny "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
     if (-not $set -or $set -ne "$($file.Fact.quarantine)") { & $deny "it names the quarantine '$($file.Fact.quarantine)', and the settings have '$set'" }
+    if ($file.Fact.forDeletion -ne 1) { & $deny 'it was made by a version that could not delete, and that did not look for former quarantine mailboxes. Search again for a new plan' }
     # The copies of earlier incidents lie there, whatever the settings say now
     try { $former = Get-FormerQuarantine -Root (Split-Path (Split-Path $PlanPath)) } catch { & $deny "$_" }
     $wanted = New-Object 'System.Collections.Generic.HashSet[int]' (, $No)
+    $of = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $guids = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    $boxes = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($r in $file.Rows) {
+        if ($r.t -ceq 'mailbox') { $guids["$($r.address)"] = "$($r.guid)" }
         if ($r.t -ceq 'mailbox' -and "$($r.address)" -eq $set) { & $deny 'the quarantine is one of its mailboxes' }
         if ($r.t -cne 'item') { continue }
         $id = "$($r.itemId)"; $box = "$($r.mailbox)"
@@ -440,8 +449,50 @@ function Register-EwsDeletion {
         if ($former.Contains($box)) { & $deny "message $($r.no) lies in $box, and that was the quarantine of an incident before" }
         if (Test-CopyPlace "$($r.folder)") { & $deny "message $($r.no) lies in a folder of quarantine copies" }
         if (-not $seen.Add($id)) { & $deny "message $($r.no) is in it twice" }
-        if ($wanted.Contains([int]$r.no)) { $script:EwsMayDelete[$id] = $box.ToLowerInvariant() }
+        $null = $boxes.Add($box)
+        if ($wanted.Contains([int]$r.no)) { $of[$id] = $box }
     }
+    # Every address of each quarantine, the present one and the former ones
+    $old = @(@($set) + @($former) | Select-Object -Unique)
+    $now = Read-MailboxByAddress -Address ([string[]]$old)
+    # Which quarantine has this address or GUID
+    $names = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($q in $old) { $names[$q] = $q }
+    $lost = @()
+    foreach ($q in $old) {
+        $n = $now[$q]
+        if ($n.Why) { & $deny "the addresses of the quarantine mailbox $q could not be read: $($n.Why)" }
+        if (-not $n.Fact) { if ($q -eq $set) { & $deny "Exchange has no mailbox with the address of the quarantine, $q" }; $lost += $q; continue }
+        foreach ($a in @("guid:$($n.Fact.Guid)") + @($n.Fact.Alias)) { if ($a -ne 'guid:not known') { $names[$a] = $q } }
+    }
+    $refused = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    $facts = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
+    $now = Read-MailboxByAddress -Address ([string[]]@($boxes))
+    foreach ($box in $boxes) {
+        $f = $now[$box].Fact
+        foreach ($a in @($box, "guid:$($f.Guid)") + @($f.Alias)) { if ($a -and $names.ContainsKey($a)) { & $deny "$box is the mailbox of $($names[$a]), and that is the quarantine, or was the quarantine of an incident before" } }
+        if (-not $f) { $refused[$box] = if ($now[$box].Why) { "its addresses could not be read: $($now[$box].Why)" } else { 'no mailbox has this address any more' }; continue }
+        $facts[$box] = $f
+        if (-not $guids[$box] -or $f.Guid -ne $guids[$box]) { $refused[$box] = 'its address belongs to another mailbox than the one that was searched. Search again' }
+    }
+    [PSCustomObject]@{ Mailbox = $of; Refused = $refused; Fact = $facts; Quarantine = $set; Lost = $lost }
+}
+
+function Register-EwsDeletion {
+    <#
+    .SYNOPSIS
+        Allow the client to delete the messages of this plan that Get-EwsDeletion finds, each of them once
+        and only from its own mailbox. What was allowed before is not any more. Returns how many there are.
+    .PARAMETER Refused
+        Filled with the mailboxes that nothing is deleted from, and why.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{})
+    $script:EwsMayDelete.Clear()
+    $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No
+    foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
+    foreach ($id in $may.Mailbox.Keys) { $box = $may.Mailbox[$id]; if (-not $may.Refused.ContainsKey($box)) { $script:EwsMayDelete[$id] = $box.ToLowerInvariant() } }
+    $script:EwsDeleteBeside = $may.Quarantine
     $script:EwsMayDelete.Count
 }
 
@@ -465,6 +516,7 @@ function Assert-EwsDelete {
     $who = @(Get-EwsNode $Document '/s:Envelope/s:Header//t:ConnectingSID/*')
     if ($who.Count -ne 1 -or $who[0].LocalName -cne 'SmtpAddress' -or -not $Mailbox -or $who[0].InnerText -ne $Mailbox) { & $no 'it does not name one mailbox' }
     if (-not $set -or $Mailbox -eq $set) { & $no 'nothing is ever deleted from the quarantine mailbox, and one has to be set' }
+    if ($set -ne $script:EwsDeleteBeside) { & $no "the plan was checked with another quarantine than $set" }
     $box = $Mailbox.ToLowerInvariant()
     $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $lists = 0

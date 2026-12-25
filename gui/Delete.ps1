@@ -36,7 +36,7 @@ function Get-DeleteView {
     if ($d.Phase -eq 'Running') {
         $of.Phase = $d.Kind
         $of.Stopping = $d.Control.Stop
-        if ($d.Kind -eq 'Verifying') { $of.Read = $d.Look.Control.Checked; $of.Asked = $d.Look.Total; $of.Stopping = $d.Look.Control.Stop }
+        if ($d.Kind -eq 'Verifying') { $of.Read = $d.Look.Control.Checked; $of.Asked = if ($d.Look.Control.Scope) { $d.Look.Control.Scope } else { $d.Look.Total }; $of.Stopping = $d.Look.Control.Stop }
     } else { $of.Unlooked = Get-DeleteUnlooked -Control $d.Control }
     Get-DeleteState @of
 }
@@ -247,7 +247,7 @@ function Complete-DeleteRun {
     $d.Phase = 'Ended'
     $d.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-DeleteCount -Control $c
-    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } elseif ($n.ok -eq $n.total) { 'OK' } else { 'INCOMPLETE' }
+    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } elseif ($n.ok -eq $n.total -and -not $n.noCopy) { 'OK' } else { 'INCOMPLETE' }
     try { Write-ShellLog -Action $(if ($check) { 'Check deleted' } else { 'Delete' }) -Target $d.Target -Result $result -Details "deleted $($n.ok) of $($n.total), failed $($n.failed), unknown $($n.unknown), moved or gone $($n.gone), not started $($n.notStarted), without a proven copy $($n.noCopy)$(if ($d.Reason) { "; $($d.Reason)" })" }
     catch { $d.Note = "The outcome of the deletion is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)) { return }
@@ -266,7 +266,8 @@ function Start-PlanVerify {
     .SYNOPSIS
         Search all mailboxes of the incident again by its conditions. Reads only.
     .PARAMETER Rest
-        Retry unchecked: only the mailboxes the last check could not read, when this window has it.
+        Retry unchecked: the mailboxes the last check could not read, when this window has it, and those
+        it has read more than an hour ago (Reset-OldReading).
     #>
     [CmdletBinding()]
     param([switch]$Rest)
@@ -285,10 +286,15 @@ function Start-PlanVerify {
         $boxes = @(foreach ($m in $s.Mailbox) { if (-not $out.Contains("$($m.Address)")) { $m } })
         $kept = if ($Rest -and $d.Look -and $d.Look.Total -eq $boxes.Count) { $d.Look }
         $progress = if ($kept) { $kept.Progress } else { New-SearchProgress -Mailbox $boxes }
-        $pending = if ($kept) { @(Reset-UncheckedMailbox -Mailbox $boxes -Progress $progress) } else { $boxes }
+        if ($kept) { Reset-OldReading -Progress $progress }
+        $pending = @(if ($kept) { Reset-UncheckedMailbox -Mailbox $boxes -Progress $progress } else { $boxes })
+        # Every mailbox was read, and only a message of the plan was not found: all of it again
+        if (-not $pending) { $progress = New-SearchProgress -Mailbox $boxes; $pending = $boxes }
         # Calendar entries are found by the key of their meeting, also when the invitation is gone
         $control = New-SearchControl -Mailbox $pending -Progress $progress -MeetingKey ([string[]]@($s.Control.Known))
         $control.Halted = ''
+        # Filled by the job from the list as it is then
+        $control.Scope = 0
         $condition = $s.Condition.Clone()
         $condition.MeetingKey = [string[]]@($s.Control.Known)
         $stamp = New-RequestStamp
@@ -300,8 +306,8 @@ function Start-PlanVerify {
         $answer = [hashtable]::Synchronized(@{ Count = $null; Table = $null; File = ''; Sha256 = ''; Reason = '' })
         $look = @{ Control = $control; Progress = $progress; Answer = $answer; Total = $boxes.Count }
         $request = New-VerifyRequest -Name "Check again $target" -With @{
-            Connection = $connection; Mailbox = $boxes; Condition = $condition; Progress = $progress; Control = $control; Answer = $answer; AtOnce = $atOnce; Most = $script:CopyMostRows
-            With = @{ Incident = $r.Folder; Plan = $r.Plan.Number; Number = $d.Run; Entry = $entry; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Outcome = (Get-CopyOutcome -Control $d.Control); Copies = (Get-CopyOutcome -Control $r.Copy.Control) }
+            Connection = $connection; Condition = $condition; Progress = $progress; Control = $control; Answer = $answer; AtOnce = $atOnce; Most = $script:CopyMostRows
+            With = @{ Incident = $r.Folder; Plan = $r.Plan.Number; Number = $d.Run; Entry = $entry; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Copies = (Get-CopyOutcome -Control $r.Copy.Control); Deletion = $d.Control }
         }
         $d.Target = $target
         $d.Look = $look
@@ -379,7 +385,7 @@ function Show-PlanDeletion {
     $ui.LblDetail.Text = @(
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { if ($d.Kind -ne 'Verifying') { "Now: $($d.Control.Now)" } }
-        elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) }
+        elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) -Unit "$($r.Plan.Fact.condition.unit)" }
         if ($d.Control.EventLog) { "Windows Event Log: not written: $($d.Control.EventLog)" }
         if ($d.Reason) { "$($d.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
@@ -445,6 +451,13 @@ function Show-PlanDeletion {
     $d.Drawn = $now
     $script:App.Incident.DeletedOf = $r.Plan.Sha256
     if ($runs) { $d.NextDraw = [datetime]::UtcNow.AddMilliseconds([math]::Max(2000, 20 * $watch.ElapsedMilliseconds)) }
+}
+
+function Get-FormerText {
+    # Below the search itself: what stands in its tables is from before the deletion
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan)
+    "These are the findings from before the deletion. Of them $(Format-Count ([int]$Delete.Control.Ok) message) $(if ($Delete.Control.Ok -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number): press Show plan"
 }
 
 function Switch-DeleteTable {

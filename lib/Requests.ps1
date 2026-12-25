@@ -389,8 +389,7 @@ function New-DeleteRequest {
 
     @{
         Name        = $Name
-        # Reads and deletes through EWS only
-        NoExchange  = $true
+        # Deletes through EWS only. Exchange is asked whether a mailbox has an archive by now
         ScriptBlock = {
             param($Connection, $With, $Control, $Check)
             Invoke-PlanDeletion -Connection $Connection -With $With -Control $Control -Check:$Check
@@ -406,10 +405,9 @@ function New-VerifyRequest {
 
     @{
         Name        = $Name
-        NoExchange  = $true
         ScriptBlock = {
             param($With, $Init)
-            Invoke-PlanVerify @With -Init $Init
+            Invoke-PlanVerify @With -Init $Init -Link $ExchangeReSearchLink
         }
         Parameters  = @{ With = $With; Init = (New-WorkerInit) }
     }

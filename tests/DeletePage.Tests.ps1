@@ -199,6 +199,15 @@ Describe 'Before the deletion' {
         $script:Asked.Count | Should -Be 0
     }
 
+    It 'the client would refuse the plan: the dialogue does not come' {
+        & $script:Ready
+        $script:Boxes['a@x.test'] = @{ EmailAddresses = @('SMTP:a@x.test', 'smtp:quar@x.test') }
+        & $script:Click 'BtnDelete'
+        & $script:Do 'Look at the plan' 'Test-Deletion'
+        & $script:Later
+        "$($script:Asked.Count) $($null -eq $script:App.Incident.Record.Delete)" | Should -Be '0 True'
+    }
+
     It 'a second window cannot open the incident' {
         & $script:Ready
         { Lock-Incident -Path $script:App.Incident.Record.Folder.Path } | Should -Throw
@@ -219,7 +228,7 @@ Describe 'While it deletes and after it' {
         $script:OpLog[-2] | Should -BeLike 'Delete|*|OK|deleted 3 of 3, failed 0*'
         & $script:DoVerify
         & $script:Look | Should -Be 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|Check again,Show messages,Back to the search,New search'
-        $script:Tab.LblDetail.Text | Should -BeLike '*the hold copy stays: 1 mailbox*Users can still recover the message*Restore is not in this version*quar@x.test*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*the hold copy stays: 1 mailbox*Users can still recover 3 of 3 deleted messages*Restore is not in this version*quar@x.test*'
         $script:Tab.GridVerify.Items.Count | Should -Be 3
         $script:OpLog[-1] | Should -BeLike 'Check again|*|OK|*checked 3 of 3*verify-001.jsonl SHA-256*'
         $script:Events[-1] | Should -BeLike 'VERIFIED *0 left*'
@@ -322,6 +331,109 @@ Describe 'While it deletes and after it' {
         & $script:DoDelete
         & $script:DoVerify
         & $script:Look | Should -Be 'Not finished: 1 message is left in 1 mailbox|Error|Retry failed...,Check again,Show messages,Back to the search,New search'
+    }
+
+    It 'a planned message that the conditions do not find any more is never green: <Name>' -TestCases @(
+        @{ Name = 'its subject was changed, then it was refused'; Do = { $script:Mail[2].Subject = 'note'; $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } } }; Say = 'Not finished: 1 message is left in 1 mailbox|Error|Retry failed*' }
+        @{ Name = 'edited after it was copied'; Do = { $script:Mail[2].Subject = 'note'; $script:Mail[2].Mime = 'edited'; $script:Mail[2].Change = 'edited' }; Say = 'Not finished: 1 message is left in 1 mailbox|Error|Retry failed*' }
+        @{ Name = 'edited and moved'; Do = { $script:Mail[2].Subject = 'note'; $script:Mail[2].Folder = 'F2'; $script:Mail[2].Id = 'i2moved' }; Say = 'Not finished: 1 message is left in 1 mailbox|Error|*' }
+        @{ Name = 'its copy is gone'; Do = { $script:Mail[2].Subject = 'note'; $script:Quar.Items.RemoveAt(2) }; Say = 'Not finished: 1 message is left in 1 mailbox|Error|Retry failed*' }
+        @{ Name = 'moved into an archive that is new'; Do = { $script:Boxes['b@x.test'] = @{ ArchiveGuid = [guid]'11111111-1111-1111-1111-111111111112' }; $script:Mail[2].Folder = 'A1'; $script:Mail[2].Id = 'i2arch' }; Say = 'Not finished: 1 message is left in 1 mailbox|Error|*' }
+    ) {
+        & $script:Ready
+        $script:App.Search.Incident.Condition = New-SearchCondition -Subject 'Pay'
+        & $script:Ask
+        & $Do
+        & $script:DoDelete
+        $script:Hook.Clear()
+        & $script:DoVerify
+        & $script:Look | Should -BeLike $Say
+        $script:OpLog[-1] | Should -BeLike 'Check again|*|INCOMPLETE|*'
+        (& $script:Journal)[-1].result | Should -Be 'INCOMPLETE'
+        $script:Events[-1] | Should -BeLike 'VERIFIED * !'
+    }
+
+    It 'what is yellow is not OK in the operator log: <Name>' -TestCases @(
+        @{ Name = 'a similar one'; Do = { & $script:AddMail 'c@x.test' 'near' @{ Mid = '<xa@x.test>' } } }
+        @{ Name = 'a mailbox was not read'; Do = { $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } } } }
+    ) {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        & $Do
+        & $script:DoVerify
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        $script:OpLog[-1] | Should -BeLike 'Check again|*|INCOMPLETE|*'
+    }
+
+    It 'a message without a copy stays: the deletion is not OK in the operator log' {
+        & $script:Ready -NoCopy
+        & $script:Ask -Answer (& $script:Answer 2 1)
+        & $script:DoDelete
+        @($script:OpLog | Where-Object { $_ -like 'Delete|*' })[-1] | Should -BeLike 'Delete|*|INCOMPLETE|*'
+    }
+
+    It 'the check gets the keys of the meetings, and what the last check has found goes when it starts' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        & $script:DoVerify
+        $script:App.Search.Incident.Control.Known = @('TUs=')
+        & $script:Click 'BtnVerify'
+        $script:App.Incident.Record.Delete.Verify | Should -BeNullOrEmpty
+        @((& $script:Job 'Check again').Request.Parameters.With.Condition.MeetingKey) -join ',' | Should -Be 'TUs='
+    }
+
+    It 'Retry unchecked keeps what was read, a full check, another scope and a Continue do not' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } }
+        & $script:DoVerify
+        $script:Hook.Clear()
+        $pending = { (& $script:Job 'Check again').Request.Parameters.With.Control.Queue.Count }
+        & $script:Click 'BtnVerify'
+        & $pending | Should -Be 1
+        $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } }
+        & $script:DoVerify
+        $script:App.Incident.Record.Delete.Look.Total = 9
+        & $script:Click 'BtnVerify'
+        & $pending | Should -Be 3
+        & $script:DoVerify
+        # A deletion or a look for unknown ones begins a new record
+        $d = $script:App.Incident.Record.Delete
+        & $script:Click 'BtnCheckDeleted'
+        & $script:DoDelete
+        [object]::ReferenceEquals($d, $script:App.Incident.Record.Delete) | Should -BeFalse
+        & $script:Click 'BtnVerify'
+        & $pending | Should -Be 3
+    }
+
+    It 'every mailbox was read, and one message could not be looked for: Retry unchecked reads all again' {
+        & $script:Ready; & $script:Ask
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoDelete
+        $script:Mail[2].Mid = '<other@x.test>'
+        $script:Hook.GetItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoVerify
+        $script:Tab.LblState.Text | Should -Be '0 left in 2 mailboxes, 1 could not be checked'
+        & $script:Click 'BtnVerify'
+        (& $script:Job 'Check again').Request.Parameters.With.Control.Queue.Count | Should -Be 3
+    }
+
+    It 'why a check was stopped stands on the page' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        $script:Hook.FindItem = { & $script:Click 'BtnStopDelete'; '' }
+        & $script:DoVerify
+        $script:Tab.LblDetail.Text | Should -BeLike '*stopped by the operator*'
+    }
+
+    It 'purged from Recoverable Items: nobody promises them any more' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete
+        $script:Mail.Clear()
+        & $script:DoVerify
+        $script:Tab.LblDetail.Text | Should -BeLike '*3 of 3 deleted messages were not found in Recoverable Items*'
+        $script:Tab.LblDetail.Text | Should -Not -BeLike '*can still recover*'
+    }
+
+    It 'back to the search: its findings are from before the deletion' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete; & $script:DoVerify
+        & $script:Click 'BtnBack'
+        $script:Tab.LblDetail.Text | Should -BeLike '*These are the findings from before the deletion. Of them 3 messages were deleted by plan 1: press Show plan*'
     }
 
     It 'a job that breaks says why and can go on' {
@@ -451,6 +563,19 @@ Describe 'Closing the window and the next start' {
         $script:Deleted -join ',' | Should -Be 'b i2'
         & $script:DoVerify
         & $script:Look | Should -BeLike 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|*'
+    }
+
+    It 'a damaged list of the check takes the check away, not the incident' {
+        & $script:Ready; & $script:Ask; & $script:DoDelete; & $script:DoVerify
+        $file = Join-Path $script:App.Incident.Record.Folder.Path 'verify-001.jsonl'
+        & $script:App.Tabs[0].Closing
+        [System.IO.File]::AppendAllText($file, 'x')
+        & $script:Window $script:AppDataPath
+        & $script:ReadList
+        "$($script:Tab.GridUnfinished.Items[0]['State'])" | Should -BeLike 'Interrupted: 3 deleted*not checked again*'
+        & $script:Open
+        & $script:Look | Should -BeLike 'Interrupted: 3 deleted*|Warning|Check again*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*the list of the last check cannot be used: *SHA-256*'
     }
 
     It 'a finished incident is not among the unfinished ones, one with something left is' {

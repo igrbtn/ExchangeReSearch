@@ -83,7 +83,7 @@ function Save-DeleteOutcome {
 function Add-DeleteIntent {
     # What is going to be deleted, or only looked at. Throws when that is not on the disk
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][int[]]$No, [Parameter(Mandatory)][ValidateSet('Delete', 'Check')][string]$Action)
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][AllowEmptyString()][string]$Mailbox, [Parameter(Mandatory)][int[]]$No, [Parameter(Mandatory)][ValidateSet('Delete', 'Check')][string]$Action)
     $Run.Batch++
     Add-IncidentEntry -Incident $Run.Incident -Type INTENT -With @{ action = $Action; plan = $Run.Plan; run = $Run.Number; batch = $Run.Batch; mailbox = $Mailbox; items = @($No) }
 }
@@ -181,10 +181,13 @@ function Test-DeleteSource {
         at its place. Returns by number the outcome of those that are not.
     .DESCRIPTION
         The content is read again and compared when the message was touched since its copy was made. A
-        mark as read is such a touch, and does not change the content.
+        mark as read is such a touch, and does not change the content. Reading takes time, in which the
+        others can be changed: Test-DeleteTouched looks at all of them again.
+    .PARAMETER Proven
+        Filled with the ChangeKey of each message, by number, whose content is that of its copy.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item, [Parameter(Mandatory)][hashtable]$Bin)
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item, [Parameter(Mandatory)][hashtable]$Bin, [Parameter(Mandatory)][hashtable]$Proven)
     $wrong = @{}
     $now = Read-PlannedItem -Run $Run -Mailbox $Mailbox -Item $Item
     foreach ($i in $Item) {
@@ -197,15 +200,69 @@ function Test-DeleteSource {
         if (-not $n.FolderId -or $n.FolderId -cne "$($i.folderId)") { & $say 'MOVED OR GONE' 'Moved' 'it lies in another folder than in the plan'; continue }
         if ($Bin[[bool]$i.archive].Contains($n.FolderId)) { & $say 'MOVED OR GONE' 'InRecoverable' 'its folder is in Recoverable Items now'; continue }
         if ($n.MessageId -cne "$($c.messageId)" -or -not $n.SearchKey -or $n.SearchKey -cne "$($c.searchKey)" -or $n.Class -cne "$($c.class)") { & $say 'FAILED' 'OtherMessage' 'under its id there is another message than the one that was copied, so it was not deleted'; continue }
-        if ($c.changeKey -and $n.ChangeKey -ceq "$($c.changeKey)") { continue }
-        $full = Read-EwsProof -Connection (Get-CopyConnection -Connection $Run.Connection -Bytes (2 * [long]$c.length)) -Mailbox $Mailbox -ItemId $i.itemId
+        if ($c.changeKey -and $n.ChangeKey -ceq "$($c.changeKey)") { $Proven[$no] = $n.ChangeKey; continue }
+        try { $full = Read-EwsProof -Connection (Get-CopyConnection -Connection $Run.Connection -Bytes (2 * [long]$c.length)) -Mailbox $Mailbox -ItemId $i.itemId }
+        catch {
+            $f = Get-EwsFailure $_
+            if ($f.Code -ceq 'ErrorItemNotFound') { & $say 'MOVED OR GONE' $f.Code 'it is not at its place any more: moved or deleted since it was copied'; continue }
+            # One message that cannot be read is no reason to leave the others
+            if ($f.Kind -in $script:SilentKinds) { if (Test-MailboxSilent -Connection $Run.Connection -Mailbox $Mailbox -FolderId $n.FolderId) { throw }; & $say 'NOT STARTED' $f.Kind "it was changed after it was copied, and its content could not be read again, so it was not deleted: $($f.Text)"; continue }
+            & $say 'FAILED' $(if ($f.Code) { $f.Code } else { $f.Kind }) "it was changed after it was copied, and its content could not be read again, so it was not deleted: $($f.Text)"; continue
+        }
         Clear-CopyMemory -Bytes $full.Length
         if ($full.Sha256 -cne "$($c.sha256)" -or [long]$full.Length -ne [long]$c.length -or $full.MessageId -cne "$($c.messageId)" -or $full.SearchKey -cne "$($c.searchKey)" -or $full.FolderId -cne "$($i.folderId)") { & $say 'FAILED' 'Changed' 'it was changed after it was copied: its content is not that of its copy, so it was not deleted. Search again for a new plan and a new copy' }
+        else { $Proven[$no] = $full.ChangeKey }
+    }
+    $wrong
+}
+
+function Test-DeleteTouched {
+    <#
+    .SYNOPSIS
+        Directly before the entry in the journal: which of these messages are not any more what was
+        proven a moment ago. One request, no content. Returns their outcomes by number.
+    .DESCRIPTION
+        The server deletes by the ItemId alone and does not mind an older ChangeKey
+        (docs/lab-facts.md), so what the owner changes between this look and the deletion goes with it.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item, [Parameter(Mandatory)][hashtable]$Proven)
+    $wrong = @{}
+    $now = Read-PlannedItem -Run $Run -Mailbox $Mailbox -Item $Item
+    foreach ($i in $Item) {
+        $no = [int]$i.no
+        $n = $now[$no]
+        $former = $Run.Control.Outcome[$no]
+        $new = @{ No = $no; Former = $former }
+        if ($n.Code -ceq 'ErrorItemNotFound') {
+            # A lost request of an earlier run may be carried out just now
+            if ($former.intent -eq $true) { $new.Outcome = 'UNKNOWN'; $new.Code = 'NotFound'; $new.Reason = 'it went from its place while it was looked at. Check unknown finds out where it is' }
+            else { $new.Outcome = 'MOVED OR GONE'; $new.Code = $n.Code; $new.Reason = 'it was moved or deleted while it was looked at' }
+        }
+        elseif ($n.Code -cne 'NoError') { $new.Outcome = 'FAILED'; $new.Code = $n.Code; $new.Reason = "it could not be read again, so it was not deleted: $($n.Code): $($n.Text)" }
+        elseif (-not $n.ChangeKey -or $n.ChangeKey -cne $Proven[$no] -or $n.FolderId -cne "$($i.folderId)") { $new.Outcome = 'NOT STARTED'; $new.Code = 'Touched'; $new.Reason = 'it was changed or moved while it was looked at, so it was not deleted. Continue compares it again' }
+        else { continue }
+        $wrong[$no] = New-DeleteOutcome @new
     }
     $wrong
 }
 
 # --- Where is it now ---------------------------------------------------------
+
+function Read-BoxArchive {
+    # Whether the mailbox has an archive now: Has, and Why when that is not known
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox)
+    $of = $Run.Mailboxes[$Mailbox]
+    # The check has read the list of all mailboxes a moment ago
+    if ($of.Now) { return $of.Now }
+    $now = (Read-MailboxByAddress -Address $Mailbox)[$Mailbox]
+    $why = if ($now.Why) { "whether the mailbox has an archive now could not be read: $($now.Why)" }
+    elseif (-not $now.Fact) { 'no mailbox has this address any more' }
+    elseif ("$($of.guid)" -and $now.Fact.Guid -ne $of.guid) { 'its address belongs to another mailbox now' }
+    elseif ($now.Fact.Archive -cnotin 'yes', 'no') { 'Exchange did not say whether the mailbox has an archive now' }
+    @{ Has = $now.Fact.Archive -ceq 'yes'; Why = "$why" }
+}
 
 function Find-PlannedItem {
     <#
@@ -216,12 +273,14 @@ function Find-PlannedItem {
         A deleted message has another ItemId, so it is looked for in all folders of the mailbox by its
         MessageId and SearchKey, a calendar entry by the key of its meeting. Several messages of a
         mailbox can have both the same: then each one in Recoverable Items stands for one of them.
-        Recoverable means in Recoverable Items and in no folder.
+        Recoverable means in Recoverable Items and in no folder. Ids are those of the messages that lie
+        elsewhere. An archive may have come since the plan was made, so Exchange is asked for it again:
+        without its answer nothing is said of a message that is not at its place.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item)
     $r = @{}
-    $put = { param($No, $Place, $Text, $Kind) $r[[int]$No] = [PSCustomObject]@{ Place = $Place; Text = "$Text"; Kind = "$Kind" } }
+    $put = { param($No, $Place, $Text, $Kind, $Ids = @()) $r[[int]$No] = [PSCustomObject]@{ Place = $Place; Text = "$Text"; Kind = "$Kind"; Ids = @($Ids) } }
     try { $now = Read-PlannedItem -Run $Run -Mailbox $Mailbox -Item $Item }
     catch { $f = Get-EwsFailure $_; foreach ($i in $Item) { & $put $i.no 'Unread' $f.Text $f.Kind }; return $r }
     $lost = @(foreach ($i in $Item) {
@@ -233,10 +292,12 @@ function Find-PlannedItem {
     })
     if (-not $lost) { return $r }
     $of = $Run.Mailboxes[$Mailbox]
+    $archive = Read-BoxArchive -Run $Run -Mailbox $Mailbox
+    if ($archive.Why) { foreach ($i in $lost) { & $put $i.no 'Unread' $archive.Why }; return $r }
     # As the header stands there; the SearchKey decides, so its beginning is enough
     $ids = @($lost | ForEach-Object { $t = "$($_.messageId)".Trim(); $t.Substring(0, [math]::Min(200, $t.Length)) } | Where-Object { $_ } | Select-Object -Unique)
     $keys = @($lost | Where-Object { "$($_.type)" -ceq 'Meeting' } | ForEach-Object { "$($_.meetingKey)" } | Where-Object { $_ } | Select-Object -Unique)
-    $found = Search-EwsMailbox -Connection $Run.Connection -Address $Mailbox -HasArchive ("$($of.archive)" -cne 'no') -Condition @{ MessageId = ''; Sender = ''; Subject = ''; From = $null; Before = $null; HasAttachment = $null; MeetingKey = $keys; AnyId = $ids }
+    $found = Search-EwsMailbox -Connection $Run.Connection -Address $Mailbox -HasArchive $archive.Has -Condition @{ MessageId = ''; Sender = ''; Subject = ''; From = $null; Before = $null; HasAttachment = $null; MeetingKey = $keys; AnyId = $ids }
     if ($found.State -ne 'Checked') { foreach ($i in $lost) { & $put $i.no 'Unread' $found.Reason $found.Kind }; return $r }
     $planned = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     foreach ($i in $of.Items) { $null = $planned.Add("$($i.itemId)") }
@@ -248,7 +309,7 @@ function Find-PlannedItem {
         $one = $groups[$key][0]
         $same = @($found.Found | Where-Object { $_.SearchKey -and $_.SearchKey -ceq "$($one.searchKey)" -and ($_.MessageId -ceq "$($one.messageId)" -or ($_.Cut -and "$($one.messageId)".StartsWith($_.MessageId.TrimEnd(), [System.StringComparison]::Ordinal))) })
         $live = @($same | Where-Object { -not $_.InRecoverable -and -not $planned.Contains($_.ItemId) })
-        if ($live) { foreach ($i in $groups[$key]) { & $put $i.no 'Elsewhere' "it lies in $($live[0].FolderPath)" }; continue }
+        if ($live) { foreach ($i in $groups[$key]) { & $put $i.no 'Elsewhere' "it lies in $(if ($live[0].InArchive) { 'Archive ' })$($live[0].FolderPath)" '' @($live | ForEach-Object { $_.ItemId }) }; continue }
         # What lay there when the plan was made was deleted by somebody else
         $gone = @($same | Where-Object { $_.InRecoverable -and -not $of.Before.ContainsKey($_.ItemId) -and $_.FolderPath -notmatch $script:NotDeletedPlace }).Count
         # Those that are known to be deleted already have taken theirs
@@ -333,28 +394,33 @@ function Remove-Batch {
         One batch whose copies were proven a moment ago: the last look at the messages, the entry in the
         journal, the deletion, the outcome of each. Returns why the server is silent, or nothing.
     .PARAMETER Ready
-        Item and At, when its copy was proven.
+        Item and At, when its copy was proven (Get-UptimeSec: the clock can be set).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Ready, [Parameter(Mandatory)][hashtable]$Bin)
     $c = $Run.Control
     $items = @($Ready | ForEach-Object { $_.Item })
     $outcome = { param($Item, $Outcome, $Code, $Reason) New-DeleteOutcome -No $Item.no -Outcome $Outcome -Code $Code -Reason $Reason -Former $c.Outcome[[int]$Item.no] }
-    try { $wrong = Test-DeleteSource -Run $Run -Mailbox $Mailbox -Item $items -Bin $Bin }
+    $proven = @{}
+    try {
+        $wrong = Test-DeleteSource -Run $Run -Mailbox $Mailbox -Item $items -Bin $Bin -Proven $proven
+        # A lost request of an earlier run may have been carried out late
+        $late = @($items | Where-Object { $wrong[[int]$_.no].outcome -ceq 'MOVED OR GONE' -and $c.Outcome[[int]$_.no].intent -eq $true })
+        if ($late) {
+            $where = Find-PlannedItem -Run $Run -Mailbox $Mailbox -Item $late
+            foreach ($i in $late) { $at = $where[[int]$i.no]; $wrong[[int]$i.no] = if ($at.Place -in 'There', 'Unread') { & $outcome $i 'UNKNOWN' 'NotFound' "it was not at its place, and where it is could not be read: $($at.Text)" } else { Get-PlaceOutcome -No $i.no -Place $at -Former $c.Outcome[[int]$i.no] } }
+        }
+        $last = @($items | Where-Object { -not $wrong[[int]$_.no] })
+        if ($last) { $touched = Test-DeleteTouched -Run $Run -Mailbox $Mailbox -Item $last -Proven $proven; foreach ($no in $touched.Keys) { $wrong[$no] = $touched[$no] } }
+    }
     catch {
         $f = Get-EwsFailure $_
         $quiet = $f.Kind -in $script:SilentKinds
         Save-DeleteLeft -Run $Run -Mailbox $Mailbox -Outcome @(foreach ($i in $items) { & $outcome $i $(if ($quiet) { 'NOT STARTED' } else { 'FAILED' }) $(if ($f.Code) { $f.Code } else { $f.Kind }) "it could not be read again, so it was not deleted: $($f.Text)" })
         return $(if ($quiet) { $f.Text })
     }
-    # A lost request of an earlier run may have been carried out late
-    $late = @($items | Where-Object { $wrong[[int]$_.no].outcome -ceq 'MOVED OR GONE' -and $c.Outcome[[int]$_.no].intent -eq $true })
-    if ($late) {
-        $where = Find-PlannedItem -Run $Run -Mailbox $Mailbox -Item $late
-        foreach ($i in $late) { $at = $where[[int]$i.no]; $wrong[[int]$i.no] = if ($at.Place -in 'There', 'Unread') { & $outcome $i 'UNKNOWN' 'NotFound' "it was not at its place, and where it is could not be read: $($at.Text)" } else { Get-PlaceOutcome -No $i.no -Place $at -Former $c.Outcome[[int]$i.no] } }
-    }
-    $now = [datetime]::UtcNow
-    foreach ($x in $Ready) { if (-not $wrong[[int]$x.Item.no] -and ($now - $x.At).TotalSeconds -gt $script:DeleteStaleSec) { $wrong[[int]$x.Item.no] = & $outcome $x.Item 'NOT STARTED' 'TooSlow' "its copy was proven more than $script:DeleteStaleSec s before it could be deleted. The server is slow: continue later" } }
+    $now = Get-UptimeSec
+    foreach ($x in $Ready) { if (-not $wrong[[int]$x.Item.no] -and $now - $x.At -gt $script:DeleteStaleSec) { $wrong[[int]$x.Item.no] = & $outcome $x.Item 'NOT STARTED' 'TooSlow' "its copy was proven more than $script:DeleteStaleSec s before it could be deleted. The server is slow: continue later" } }
     Save-DeleteLeft -Run $Run -Mailbox $Mailbox -Outcome @(foreach ($i in $items) { if ($wrong[[int]$i.no]) { $wrong[[int]$i.no] } })
     $go = @($items | Where-Object { -not $wrong[[int]$_.no] })
     if (-not $go -or $c.Stop) { return }
@@ -367,7 +433,7 @@ function Remove-Batch {
         # The client has not sent it: something is wrong with the program or the plan, so no more of it
         $new = @(foreach ($i in $go) { & $outcome $i 'FAILED' $f.Kind $f.Text }); $lost = $f.Text
     }
-    elseif ($f -and $f.Kind -cin 'Refused', 'NoMailbox') { $new = @(foreach ($i in $go) { & $outcome $i 'FAILED' $f.Code "the server refused: $($f.Text)" }) }
+    elseif ($f -and $f.Kind -ceq 'Refused' -and $f.Code -cmatch '^Error') { $new = @(foreach ($i in $go) { & $outcome $i 'FAILED' $f.Code "the server refused: $($f.Text)" }) }
     elseif ($f -and ($f.Code -cnotmatch '^Error' -or $f.Code -cmatch 'Timeout|InternalServer')) { $why = "the answer to the deletion was lost: $($f.Text)" }
     elseif (-not $f -and $answers.Count -ne $go.Count) { $why = "the server answered for $($answers.Count) of $($go.Count) messages of a deletion" }
     elseif (-not $f -and @($answers | Where-Object { $_.Code -cne 'NoError' }).Count -eq 0) { $new = @(foreach ($i in $go) { & $outcome $i 'OK' '' '' }) }
@@ -380,13 +446,14 @@ function Remove-Batch {
             $p = $where[[int]$i.no]
             $e = if (-not $f -and $answers[$n].Code -cne 'NoError') { $answers[$n] } else { $first }
             if ($p.Place -eq 'Unread') { & $outcome $i 'UNKNOWN' 'NotFound' "the server reported $($e.Code), and the mailbox could not be looked into: $($p.Text)"; $lost = "after an error in a deletion the mailbox $Mailbox could not be read" }
-            elseif ($p.Place -eq 'There' -and $e.Code -cmatch 'Timeout|InternalServer') { $o = & $outcome $i 'UNKNOWN' $e.Code "it is still at its place, but the server may still be working on it: $($e.Text)"; $o.at = Format-UtcTime ([datetime]::UtcNow); $o }
+            elseif ($p.Place -eq 'There' -and $e.Code -cmatch 'Timeout|InternalServer|Failover|MoveInProgress|StoreUnavailable') { $o = & $outcome $i 'UNKNOWN' $e.Code "it is still at its place, but the server may still be working on it: $($e.Text)"; $o.at = Format-UtcTime ([datetime]::UtcNow); $o }
             elseif ($p.Place -eq 'There') { & $outcome $i 'FAILED' $e.Code "the server did not delete it: $($e.Text)" }
             else { Get-PlaceOutcome -No $i.no -Place $p -Former ([PSCustomObject]@{ intent = $true }) }
         })
     }
     if ($why) { $new = @(foreach ($i in $go) { & $outcome $i 'UNKNOWN' $(if ($f) { $f.Kind } else { 'Partial' }) "whether it was deleted is not known: $why" }); $lost = $why }
-    foreach ($o in $new) { $o.intent = $true }
+    # Known not to be carried out: whoever deletes it later, it was not this attempt
+    foreach ($o in $new) { $o.intent = $o.outcome -cne 'FAILED' }
     # Before the journal: whatever happens to that, nothing more is begun
     if ($lost) { $c.Lost = $lost }
     Save-DeleteOutcome -Run $Run -Entry $entry -Action Delete -Outcome $new
@@ -411,9 +478,13 @@ function Remove-MailboxItem {
     }
     $ready = New-Object System.Collections.ArrayList
     $bytes = 0L
-    foreach ($i in $Item) {
+    # One whose content did not come the last time took the time of its whole batch: last, and alone
+    $slow = { param($One) "$($c.Outcome[[int]$One.no].code)" -in $script:SilentKinds }
+    $alone = $false
+    foreach ($i in @($Item | Where-Object { -not (& $slow $_) }) + @($Item | Where-Object { & $slow $_ })) {
+        if (& $slow $i) { $alone = $true }
         $size = [math]::Max([long]$i.size, [long]$Run.Copies[[int]$i.no].length)
-        if ($ready.Count -and ($ready.Count -ge $script:EwsMostDeletes -or $bytes + $size -gt $script:CopyUsualSize -or ([datetime]::UtcNow - $ready[0].At).TotalSeconds -ge $script:DeleteFlushSec)) {
+        if ($ready.Count -and ($alone -or $ready.Count -ge $script:EwsMostDeletes -or $bytes + $size -gt $script:CopyUsualSize -or (Get-UptimeSec) - $ready[0].At -ge $script:DeleteFlushSec)) {
             $silent = Remove-Batch -Run $Run -Mailbox $Mailbox -Ready @($ready) -Bin $bin
             $ready.Clear(); $bytes = 0L
             if ($silent) { return $silent }
@@ -421,9 +492,26 @@ function Remove-MailboxItem {
         # Nothing of a batch that is only being looked at is deleted after Stop
         if ($c.Stop -or $c.Lost) { return }
         $wrong = Test-DeleteCopy -Run $Run -Item $i
-        if ($wrong) { Save-DeleteLeft -Run $Run -Mailbox $Mailbox -Outcome @($wrong) } else { $null = $ready.Add(@{ Item = $i; At = [datetime]::UtcNow }); $bytes += $size }
+        if ($wrong) { Save-DeleteLeft -Run $Run -Mailbox $Mailbox -Outcome @($wrong) } else { $null = $ready.Add(@{ Item = $i; At = (Get-UptimeSec) }); $bytes += $size }
     }
     if ($ready.Count -and -not $c.Stop -and -not $c.Lost) { Remove-Batch -Run $Run -Mailbox $Mailbox -Ready @($ready) -Bin $bin }
+}
+
+function Get-PlanBox {
+    # The mailboxes of a plan by address: Items, its messages, and Before, the ids of what was found
+    # and is not in the plan, for example because it lay in Recoverable Items already
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$File)
+    $boxes = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $File.Rows) { if ($r.t -ceq 'mailbox') { $boxes["$($r.address)"] = @{ guid = "$($r.guid)"; Items = (New-Object System.Collections.ArrayList); Before = (New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)); Now = $null } } }
+    foreach ($i in $File.Rows) {
+        $box = "$($i.mailbox)"
+        if ($i.t -ceq 'skipped' -and $boxes.Contains($box)) { $boxes[$box].Before["$($i.itemId)"] = $true }
+        if ($i.t -cne 'item') { continue }
+        if (-not $boxes.Contains($box)) { throw "The plan has a message in $box, and does not name that mailbox" }
+        $null = $boxes[$box].Items.Add($i)
+    }
+    Write-Output -InputObject $boxes -NoEnumerate
 }
 
 function Invoke-PlanDeletion {
@@ -443,17 +531,13 @@ function Invoke-PlanDeletion {
     $to.Quarantine = $With.Quarantine
     $file = Read-IncidentFile -Path $With.PlanPath -Kind 'plan' -Sha256 $With.Sha256
     if ("$($file.Fact.quarantine)" -ne $With.Quarantine) { throw "The plan names the quarantine $($file.Fact.quarantine), not $($With.Quarantine)" }
-    $boxes = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($r in $file.Rows) { if ($r.t -ceq 'mailbox') { $boxes["$($r.address)"] = @{ archive = "$($r.archive)"; Items = (New-Object System.Collections.ArrayList); Before = (New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)) } } }
+    $boxes = Get-PlanBox -File $file
     $total = 0; $open = 0
     $work = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
     $no = New-Object System.Collections.ArrayList
     foreach ($i in $file.Rows) {
-        if ($i.t -ceq 'skipped' -and $boxes.Contains("$($i.mailbox)")) { $boxes["$($i.mailbox)"].Before["$($i.itemId)"] = $true }
         if ($i.t -cne 'item') { continue }
         $box = "$($i.mailbox)"
-        if (-not $boxes.Contains($box)) { throw "The plan has a message in $box, and does not name that mailbox" }
-        $null = $boxes[$box].Items.Add($i)
         if ("$($With.Copies[[int]$i.no].outcome)" -cne 'OK') { continue }
         $total++
         $what = "$($Control.Outcome[[int]$i.no].outcome)"
@@ -466,6 +550,7 @@ function Invoke-PlanDeletion {
     if ($total -ne $Control.Total) { throw 'The plan has another number of messages with a proven copy than was confirmed' }
     if (-not $Check -and $open -ne $With.Messages) { throw "$open messages are to be deleted, and $($With.Messages) were confirmed" }
     $run = @{ Connection = $to; Incident = $With.Incident; Control = $Control; Quarantine = $With.Quarantine; Plan = $With.Plan; Number = $With.Number; Batch = 0; Copies = $With.Copies; Mailboxes = $boxes; FolderId = ''; Folder = $null }
+    $refused = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
     try {
         if (-not $Check -and $open) {
             $Control.Now = 'the copies in the quarantine'
@@ -473,12 +558,13 @@ function Invoke-PlanDeletion {
             $run.FolderId = Find-CopyFolder -Connection $to -Mailbox $With.Quarantine -Name $name
             if (-not $run.FolderId) { throw "The quarantine has no folder $name any more: no message has a copy, so none is deleted" }
             $run.Folder = Read-CopyFolder -Connection $to -Mailbox $With.Quarantine -FolderId $run.FolderId
-            $null = Register-EwsDeletion -PlanPath $With.PlanPath -Sha256 $With.Sha256 -No ([int[]]@($no))
+            $null = Register-EwsDeletion -PlanPath $With.PlanPath -Sha256 $With.Sha256 -No ([int[]]@($no)) -Refused $refused
         }
         $silent = 0; $asked = 0
         foreach ($box in @($work.Keys)) {
             if ($Control.Stop -or $Control.Lost) { break }
             $Control.Now = $box
+            if ($refused[$box]) { Save-DeleteLeft -Run $run -Mailbox $box -Outcome @(foreach ($i in $work[$box]) { New-DeleteOutcome -No $i.no -Code 'Addresses' -Reason "nothing was deleted from this mailbox: $($refused[$box])" -Former $Control.Outcome[[int]$i.no] }); continue }
             $asked++
             $why = if ($Check) { Resolve-UnknownDeletion -Run $run -Mailbox $box -Item @($work[$box]) } else { Remove-MailboxItem -Run $run -Mailbox $box -Item @($work[$box]) }
             if ($why) { $silent++; if ($silent -ge 3 -and -not $Control.Lost) { $Control.Lost = "the server did not answer for three mailboxes in a row: $why" } } else { $silent = 0 }
@@ -519,10 +605,12 @@ function Get-KeepText {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Fact, [datetime]$Now = [datetime]::UtcNow)
     $days = @($Fact | Where-Object { $_.Keep -is [int] } | ForEach-Object { $_.Keep } | Sort-Object)
-    $rest = $Fact.Count - $days.Count
+    $base = @($Fact | Where-Object { "$($_.Keep)" -ceq 'database' }).Count
+    $rest = $Fact.Count - $days.Count - $base
     $text = @(
         if ($days) { "in $(Format-Count $days.Count mailbox) until about $($Now.ToLocalTime().AddDays($days[0]).ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)) or later" }
-        if ($rest) { "in $(Format-Count $rest mailbox) as long as Exchange keeps deleted messages, which the role of an operator does not show (usually 14 days)" }
+        if ($base) { "in $(Format-Count $base mailbox) for the time set on the database, which the role of an operator does not show" }
+        if ($rest) { "in $(Format-Count $rest mailbox) for a time that was not read" }
     ) -join ', '
     "The messages go to Recoverable Items and can be brought back $text. The owner of a mailbox can purge them there earlier. The copies in the quarantine stay"
 }
@@ -595,14 +683,18 @@ function Test-Deletion {
             $id = Find-CopyFolder -Connection $Connection -Mailbox $Quarantine -Name $name
             if ($id) { & $say 'Copies' Ok "in $Quarantine, folder $name. Each one is read and compared again right before its message is deleted" } else { & $say 'Copies' Stop "the quarantine $Quarantine has no folder $name any more" }
         } catch { & $say 'Copies' Stop "the quarantine cannot be read: $_" }
-        $some = @(foreach ($m in $plan.Rows) { if ($m.t -ceq 'mailbox' -and $names.Contains("$($m.address)")) { [PSCustomObject]@{ Address = "$($m.address)"; Fact = [PSCustomObject]@{ Guid = "$($m.guid)"; Type = "$($m.type)"; Hold = "$($m.hold)"; HoldKind = "$($m.holdKind)"; Archive = "$($m.archive)"; Dn = ''; Why = ''; Alias = @() } } } })
+        # What the client would refuse in the run stands here, before anything is confirmed
         try {
-            $facts = Read-PlanMailbox -Mailbox $some
-            $hold = @($facts.Values | Where-Object { $_.Hold -eq 'yes' }).Count
-            $dark = @($facts.Values | Where-Object { $_.Why -and $_.Hold -ne 'yes' })
-            if ($dark) { & $say 'Mailboxes' Unknown "the properties of $(Format-Count $dark.Count mailbox) could not be read again: $($dark[0].Why). Each message is compared before it is deleted" }
+            $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No
+            $facts = @(foreach ($a in $names) { if ($may.Fact[$a]) { $may.Fact[$a] } })
+            $not = @($names | Where-Object { $may.Refused.ContainsKey($_) } | Sort-Object)
+            $hold = @($facts | Where-Object { $_.Hold -eq 'yes' }).Count
+            $dark = @($facts | Where-Object { $_.Hold -eq 'not known' }).Count
+            if ($not) { & $say 'Mailboxes' $(if ($not.Count -eq $names.Count) { 'Stop' } else { 'Unknown' }) "nothing is deleted from $(Format-Count $not.Count mailbox). $($not[0]): $($may.Refused[$not[0]])" }
+            if ($may.Lost) { & $say 'Former quarantine' Note "$($may.Lost -join ', '): no mailbox has this address any more" }
             if ($hold) { & $say 'On hold' Note "$(Format-Count $hold mailbox): the message goes from the mailbox, the hold copy stays" }
-            & $say 'Can be undone' Ok (Get-KeepText -Fact @($facts.Values))
+            if ($dark) { & $say 'On hold, not known' Note "$(Format-Count $dark mailbox): Exchange did not say whether $(if ($dark -eq 1) { 'it is' } else { 'they are' }) on hold" }
+            if ($facts) { & $say 'Can be undone' Ok (Get-KeepText -Fact $facts) }
         } catch { & $say 'Mailboxes' Stop "$_" }
     }
     $why = Get-EventLogReason
@@ -650,6 +742,7 @@ function Add-DeleteStory {
             foreach ($i in $e.items) {
                 if ($script:CopyOutcomes -cnotcontains $i.outcome -or $i.no -lt 1 -or $i.no -gt $Story.Plan.counts.messages) { return "entry $($e.n) of the journal has an outcome this version does not know: $($i.no) $($i.outcome)" }
                 $o = New-DeleteOutcome -No $i.no -Outcome $i.outcome -Code "$($i.code)" -Reason "$($i.reason)" -Former $by[[int]$i.no]
+                if ($what -ceq 'RESULT Delete') { $o.intent = $o.outcome -cne 'FAILED' }
                 $o.at = if ($i.at -is [datetime]) { Format-UtcTime $i.at } else { "$($i.at)" }
                 $by[[int]$i.no] = $o
             }
@@ -729,9 +822,19 @@ function Get-DeleteState {
 function Get-DeleteDetail {
     # The lines below the state: what is left and why, what is on hold, and where the messages are
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, $Verify, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder)
+    param([Parameter(Mandatory)]$Count, $Verify, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder, [string]$Unit)
     $c = $Count; $v = $Verify
     $many = { param($n, $One, $More) if ($n -eq 1) { $One } else { $More } }
+    $time = { param($t) $t = ConvertTo-UtcTime $t; if ($t) { $t.ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture) } }
+    if ($v) {
+        # Green is a word about this time and these mailboxes only
+        $from = & $time $v.from; $to = & $time $v.to
+        "Checked$(if ($from) { " from $from to $to" }): $($v.read) of $(Format-Count $v.scope mailbox) $(if ($Unit) { "in $Unit" } else { 'of the organization' }), with their archives. Not in it: the quarantine and public folders"
+        if ($v.added) { "$(Format-Count $v.added mailbox) $(& $many $v.added 'has' 'have') come since the search and $(& $many $v.added 'was' 'were') checked too" }
+    }
+    if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not deleted, the reason is in the list of the messages" }
+    if ($c.notStarted -and $v) { "$(Format-Count $c.notStarted message) $(& $many $c.notStarted 'was' 'were') not started" }
+    if ($c.unknown -and $v) { "What became of $(Format-Count $c.unknown message) is not known: press Check unknown" }
     if ($c.noCopy) { "$(Format-Count $c.noCopy message) $(& $many $c.noCopy 'has' 'have') no proven copy and $(& $many $c.noCopy 'was' 'were') not deleted" }
     if ($v) {
         if ($v.fresh) { "$(Format-Count $v.fresh message) $(& $many $v.fresh 'is' 'are') new: $(& $many $v.fresh 'it is' 'they are') not in the plan. Search again for a new plan" }
@@ -745,8 +848,12 @@ function Get-DeleteDetail {
     if ($c.ok) {
         if ($v.onHold) { "Removed from the mailbox, the hold copy stays: $(Format-Count $v.onHold mailbox)" }
         if ($v.holdNotKnown) { "Whether a hold copy stays is not known: $(Format-Count $v.holdNotKnown mailbox)" }
-        'Users can still recover the message from Recoverable Items'
-        "Restore is not in this version. The messages are in Recoverable Items of their mailboxes, the copies in $Quarantine, folder $Folder"
+        if (-not $v) { 'Whether the deleted messages are still in Recoverable Items was not checked yet' }
+        else {
+            if ($v.inBin) { "Users can still recover $($v.inBin) of $(Format-Count $c.ok 'deleted message'): the check has found $(& $many $v.inBin 'it' 'them') in Recoverable Items" }
+            if ($c.ok -gt $v.inBin) { "$($c.ok - $v.inBin) of $(Format-Count $c.ok 'deleted message') $(& $many ($c.ok - $v.inBin) 'was' 'were') not found in Recoverable Items$(if ($v.notRead) { ', and not every mailbox was read' })" }
+        }
+        "Restore is not in this version. The copies are in $Quarantine, folder $Folder"
     }
 }
 
@@ -801,6 +908,7 @@ function Get-DeleteNumber {
         & $row 'Messages left' $v.left $(if ($v.left) { 'Error' })
         if ($v.fresh) { & $row 'Of them new since the plan' $v.fresh 'Error' }
         & $row 'Similar, not touched' $v.similar (& $warn $v.similar)
+        if ($v.added) { & $row 'Mailboxes new since the search' $v.added }
         & $row 'Found in Recoverable Items' $v.recoverable
         & $row 'On hold, the hold copy stays' $v.onHold
     } else { & $row 'Mailboxes checked again' 'not yet' }

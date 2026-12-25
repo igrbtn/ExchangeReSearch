@@ -705,12 +705,19 @@ function Test-QuarantineSilent {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run)
-    $quick = $Run.Connection.Clone()
+    Test-MailboxSilent -Connection $Run.Connection -Mailbox $Run.Quarantine -FolderId $Run.FolderId
+}
+
+function Test-MailboxSilent {
+    # The same for any mailbox and a folder of it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string]$FolderId)
+    $quick = $Connection.Clone()
     $quick.TimeoutSec = [math]::Min($quick.TimeoutSec, 30)
-    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Run.Quarantine
+    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Mailbox
     $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderShape') 't:BaseShape' -Text 'IdOnly'
-    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:FolderId' @{ Id = $Run.FolderId }
-    try { $null = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $quick -Request $request -Mailbox $Run.Quarantine) }
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:FolderId' @{ Id = $FolderId }
+    try { $null = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $quick -Request $request -Mailbox $Mailbox) }
     catch { $f = Get-EwsFailure $_; if ($f.Kind -in $script:SilentKinds) { $f.Text } }
 }
 

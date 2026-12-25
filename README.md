@@ -10,9 +10,10 @@ What protects against a mistake:
 - Only a message of the confirmed plan is deleted, by its id. There is no "delete whatever matches".
 - Only a message with a proven copy in the quarantine. The copy is read and compared again right before the deletion, and so is the message. In doubt it stays, with the reason.
 - The operator types the number of messages. Enter alone does nothing.
-- It goes to Recoverable Items (`SoftDelete`). The EWS client of the program refuses every other kind of deletion, every message that is not in the checked plan, and the quarantine mailbox, also one of earlier incidents.
+- It goes to Recoverable Items (`SoftDelete`). The EWS client of the program refuses every other kind of deletion, every message that is not in the checked plan, and the quarantine mailbox. That holds for a quarantine of earlier incidents of this Windows account too, under every address of its mailbox. Incidents of another operator are not known here.
+- Plans that were made by a version before 2.0.0-alpha6 are never deleted from. Search again for a new plan.
 - A request to delete is sent once. When its answer is lost, the program stops and looks before it goes on.
-- Afterwards all mailboxes of the search are read again. "Removed" stands only for what the server has confirmed, and green only when nothing is left anywhere.
+- Afterwards all mailboxes of the search are read again. "Removed" stands only for what the server has confirmed, and green only when nothing is left in any of the mailboxes that the search covered: those of the organization or of one organizational unit, with their archives, without the quarantine and public folders.
 
 What is not there yet is switched off in the window and says so.
 
@@ -96,14 +97,14 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 
 - Before the start a window shows the number of messages and mailboxes, how many have no copy, what is on hold, whether and how long it can be undone, and how old the search and the copies are. Type the number to go on. When the search began longer ago than Settings allow, that is yellow: new mail is not in the plan. After 7 days a deletion does not begin any more.
 - Nothing starts when the operator log or the journal of the incident cannot be written.
-- One mailbox after the other. Right before a message goes, its copy is read from the quarantine and compared again, and then the message: same id, folder, MessageId and search key, and the same content when it was touched since the copy. Between the check of a copy and the deletion are about 30 seconds at most, on a slow server never more than 120. What is not good any more stays, with its own reason, and the others go on.
+- One mailbox after the other. Right before a message goes, its copy is read from the quarantine and compared again, and then the message: same id, folder, MessageId and search key, and the same content when it was touched since the copy. Directly before the request all messages of the batch are looked at once more, and one that was changed in that moment stays. Between the check of a copy and the deletion are about 30 seconds at most, on a slow server never more than 120. What is not good any more stays, with its own reason, and the others go on.
 - Nobody gets a cancellation of a meeting or a read receipt.
 - **Stop** and closing the window finish the batch at hand. **Continue** asks for the remaining number and checks everything again.
 - After a lost answer or a killed program the messages of that batch are "unknown". **Check unknown** looks for them in the mailbox and in Recoverable Items and deletes nothing. One that is still at its place counts as not deleted only at a second look five minutes later: the server may be late.
 - A mailbox on hold loses the message too, but the hold keeps a copy. The page says for how many.
-- **Then all mailboxes of the search are searched again**, also those without a message in the plan. Green, "Removed: ... 0 left", needs all of this: every mailbox read whole, nothing left, no unknown outcome, no similar message, no mailbox left out. **Check again** repeats it at any time.
+- **Then all mailboxes of the search are searched again**, also those without a message in the plan, and those that have come since. A message of the plan that was not deleted is also looked for by its id, so a changed subject does not hide it. The page says from when to when it was read. Green, "Removed: ... 0 left", needs all of this: every mailbox read whole, nothing left, no unknown outcome, no similar message, no mailbox left out. **Check again** repeats it at any time.
 - A message that came after the plan is named as new. It is not deleted: search again for a new plan.
-- **Where the messages are**: in Recoverable Items of their mailboxes for as long as Exchange keeps deleted items (14 days unless somebody has changed that), where users can recover them, and as copies in the quarantine. Restore from this program is not there yet.
+- **Where the messages are**: in Recoverable Items of their mailboxes for as long as Exchange keeps deleted items, unless their owner purges them earlier, and as copies in the quarantine. The page says how many of them the last check has found there. Restore from this program is not there yet.
 
 **Windows Event Log**: plans, confirmations, deletions and checks are also written to the log Application, where an operator cannot change them. An administrator creates the source once on each computer; without it the page says "not written" and the work goes on:
 

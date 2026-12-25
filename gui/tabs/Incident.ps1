@@ -398,7 +398,7 @@ function Show-Incident {
         if ($r.Delete) { Show-PlanDeletion } elseif ($r.Copy) { Show-PlanCopy } else { Show-IncidentPlan }
     }
     else {
-        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
         $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
     }
     Show-IncidentArea
