@@ -321,6 +321,66 @@ Describe 'A restore' {
         & $script:Moves | Should -Be 0
     }
 
+    It 'one that was compared too long ago is not moved' {
+        $was = $script:DeleteStaleSec
+        try { $script:DeleteStaleSec = -1; & $script:Restore -No 1 } finally { $script:DeleteStaleSec = $was }
+        & $script:Came | Should -Be 'NOT STARTED:TooSlow - -'
+        & $script:Moves | Should -Be 0
+        (Get-RestoreCount -Control $script:Case.Back).notStarted | Should -Be 1
+    }
+
+    It 'Stop while the client takes its last look: nothing is moved' {
+        $script:Hook.GetItem = { param($Who, $Ask) if (-not @(Get-EwsNode $Ask '//t:IncludeMimeContent').Count) { $script:Case.Back.Stop = $true; $script:Case.Back.Reason = 'stopped by the operator' } }
+        & $script:Restore
+        & $script:Came | Should -Be '- - -'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'the last look of the client gets <Name>: nothing is moved, <Then>' -TestCases @(
+        @{ Name = 'no answer'; What = 'silent'; Came = 'NOT STARTED:TimedOut'; Then = 'and it can go on later' }
+        @{ Name = 'a refusal'; What = 'fault:ErrorAccessDenied'; Came = 'FAILED:ErrorAccessDenied'; Then = 'and it is said why' }
+    ) {
+        $script:Case.Say = $What; $script:Case.Seen = $false
+        # The first time the folders are read for the target, the content follows, then the client looks
+        $script:Hook.GetItem = { param($Who, $Ask) if (@(Get-EwsNode $Ask '//t:IncludeMimeContent').Count) { $script:Case.Seen = $true } }
+        $script:Hook.FindFolder = { if ($script:Case.Seen) { $script:Case.Say } }
+        & $script:Restore -No 1
+        & $script:Came | Should -Be "$Came - -"
+        & $script:WhyBack | Should -BeLike '*could not be looked at again, so it was not moved*'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'it is not known whether the mailbox has an archive now: nothing is moved' {
+        $script:Boxes['a@x.test'] = @{ ArchiveGuid = $null }
+        & $script:Restore -No 1
+        & $script:Came | Should -BeLike 'FAILED:* - -'
+        & $script:WhyBack | Should -BeLike '*whether the mailbox has an archive*'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'a message of the mailbox that lies in Recoverable Items of the archive is left there' {
+        (& $script:Of 'i2').Folder = 'AR'
+        & $script:Restore -No 2
+        & $script:Came | Should -Be '- FAILED:OtherPlace -'
+        & $script:Moves | Should -Be 0
+    }
+
+    It 'the folder in the archive is gone: the Inbox of the mailbox, and that is what is said' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewRestoreCase -Of @(, @('b@x.test', 'i1', @{ Folder = 'A1' }))
+        $script:Places.Remove('A1')
+        & $script:Restore
+        & $script:Lies | Should -Be 'b:i1-r-m@F1'
+        $script:Case.Back.Outcome[1].folder | Should -Be '\Inbox'
+        $script:Case.Back.Outcome[1].inbox | Should -BeTrue
+    }
+
+    It 'somebody has put it back into the archive: the archive is named' {
+        $m = & $script:Of 'i2'; $m.Id = 'own'; $m.Folder = 'A1'
+        & $script:Restore -No 2
+        & $script:WhyBack 2 | Should -BeLike '*already there, in Archive \Old*'
+    }
+
     It 'messages for two folders are two requests, each into its own' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewRestoreCase -Of @(@('a@x.test', 'i1', @{ Folder = 'F2'; Key = 'S0E='; Mid = '<1@x>' }), @('a@x.test', 'i2', @{ Key = 'S0I='; Mid = '<2@x>' }), @('a@x.test', 'i3', @{ Folder = 'F2'; Key = 'S0M='; Mid = '<3@x>' }))
@@ -420,6 +480,20 @@ Describe 'An answer that is lost or says no' {
         & $script:Restore
         & $script:Came | Should -Be 'FAILED:ErrorAccessDenied OK:FoundThere'
         & $script:Lies | Should -Be 'a:i1-r@R1 a:i2-r-m@F1'
+    }
+
+    It 'an answer without a code says nothing: UNKNOWN' {
+        $script:Hook.MoveItem = { 'odd:' }
+        & $script:Restore -No 1
+        & $script:Came | Should -Be 'UNKNOWN:ErrorInternalServerError - -'
+    }
+
+    It 'an error, and then the mailbox cannot be read: UNKNOWN, and nothing more is moved' {
+        $script:Hook.MoveItem = { 'odd:ErrorAccessDenied' }
+        $script:Hook.FindFolder = { if ($script:Moved.Count) { 'fault:ErrorMailboxStoreUnavailable' } }
+        & $script:Restore
+        & $script:Came | Should -Be 'UNKNOWN:NotFound - -'
+        & $script:Moves | Should -Be 1
     }
 
     It 'an error after which the server may go on: UNKNOWN' {
