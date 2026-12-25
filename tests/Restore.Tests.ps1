@@ -474,6 +474,26 @@ Describe 'A restore' {
         "$(@($a.Rows | Where-Object Name -eq 'Other incidents').Text)" | Should -Be "$(Split-Path (Split-Path $p) -Leaf): a plan is missing, was changed or cannot be read. This incident may have deleted some of the messages later"
     }
 
+    It 'a whole later incident is not called damaged: <Name>' -TestCases @(
+        @{ Name = 'it has deleted other messages'; With = @{ MessageId = '<other@x>' }; Stays = 0 }
+        @{ Name = 'it has deleted one of these'; With = @{}; Stays = 1 }
+    ) {
+        $o = & $script:OtherDeletion @With
+        if (-not $Stays) {
+            # Not even the SearchKey in common
+            $p = Join-Path $o 'plan-001.jsonl'; $j = Join-Path $o 'journal.jsonl'
+            $f = Read-IncidentFile -Path $p -Kind 'plan'
+            [System.IO.File]::Delete($p)
+            $sha = Write-IncidentFile -Path $p -Kind 'plan' -Fact @{ plan = 1; quarantine = 'quar@x.test'; forDeletion = 1 } -Line @($f.Text | ForEach-Object { $_.Replace('"searchKey":"', '"searchKey":"b3RoZXI') })
+            $t = [System.IO.File]::ReadAllText($j)
+            [System.IO.File]::WriteAllText($j, ($t -replace '"sha256":"[0-9a-f]{64}"', "`"sha256`":`"$sha`""))
+            (Read-IncidentJournal -Path $o).Damage | Should -BeNullOrEmpty
+        }
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        @($a.Rows | Where-Object Name -eq 'Other incidents').Count | Should -Be 0
+        @($a.Rows | Where-Object Name -eq 'Not moved').Count | Should -Be $Stays
+    }
+
     It 'a later plan that has lost one of two messages: the one it still names stays, and the question names the incident' {
         $p = Join-Path (& $script:OtherDeletion) 'plan-001.jsonl'
         [System.IO.File]::AppendAllText($p, ' ')

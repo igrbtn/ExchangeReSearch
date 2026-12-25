@@ -108,7 +108,8 @@ function Get-LaterDeletion {
             $leaf = Split-Path $p -Leaf
             try { $bytes = [System.IO.File]::ReadAllBytes($p) } catch { continue }
             $texts[$leaf] = $script:IncidentUtf8.GetString($bytes)
-            $whole[$leaf] = $all.Contains((Get-Sha256Text -Bytes $bytes))
+            # As Write-IncidentFile: the hash in the journal is that of all after the first line
+            $whole[$leaf] = $all.Contains((Get-Sha256Text -Bytes $bytes -From ([Array]::IndexOf($bytes, [byte]10) + 1)))
             foreach ($m in [regex]::Matches($texts[$leaf], '"searchKey":"([^"\\]+)"')) { if ($keys.ContainsKey($m.Groups[1].Value)) { $plans[$leaf] = $p; break } }
         }
         $gone = @([regex]::Matches($all, '"(plan-\d{3,9}\.jsonl)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $whole[$_] })
