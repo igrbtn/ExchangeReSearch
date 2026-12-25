@@ -364,3 +364,71 @@ function New-CopyExportRequest {
         Parameters    = @{ PlanPath = $PlanPath; Sha256 = $Sha256; Outcome = $Outcome; State = $State; Path = $Path }
     }
 }
+
+function New-DeleteCheckRequest {
+    # Before a deletion is confirmed. With: parameters of Test-Deletion
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = 'Look at the plan and its copies'
+        Slot        = 'DeleteCheck'
+        ScriptBlock = {
+            param($With)
+            Test-Deletion @With
+        }
+        Parameters  = @{ With = $With }
+    }
+}
+
+function New-DeleteRequest {
+    # Delete the messages of a plan, or with Check look for those without a known outcome. No slot:
+    # what came of it always reaches the window. The control has the outcomes
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$With, [switch]$Check)
+
+    @{
+        Name        = $Name
+        # Deletes through EWS only. Exchange is asked whether a mailbox has an archive by now
+        ScriptBlock = {
+            param($Connection, $With, $Control, $Check)
+            Invoke-PlanDeletion -Connection $Connection -With $With -Control $Control -Check:$Check
+        }
+        Parameters  = @{ Connection = $Connection; With = $With; Control = $Control; Check = [bool]$Check }
+    }
+}
+
+function New-VerifyRequest {
+    # Search all mailboxes again after a deletion. With: parameters of Invoke-PlanVerify
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = $Name
+        ScriptBlock = {
+            param($With, $Init)
+            Invoke-PlanVerify @With -Init $Init -Link $ExchangeReSearchLink
+        }
+        Parameters  = @{ With = $With; Init = (New-WorkerInit) }
+    }
+}
+
+function New-DeleteExportRequest {
+    # Write what became of every message, or with Verify the last check of every mailbox, into a file
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With, [switch]$Verify, [Parameter(Mandatory)][string]$Path)
+
+    @{
+        Name          = 'Export the list of the deletion'
+        Slot          = 'DeleteExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($With, $Verify, $Path)
+            $rows = @(if ($Verify) { ConvertTo-VerifyExport @With } else { ConvertTo-DeleteExport @With })
+            Export-CsvFile -Data $rows -Path $Path
+            $rows.Count
+        }
+        Parameters    = @{ With = $With; Verify = [bool]$Verify; Path = $Path }
+    }
+}

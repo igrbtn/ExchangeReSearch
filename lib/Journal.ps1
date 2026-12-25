@@ -14,9 +14,9 @@
 
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
-$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES'
+$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
-$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check'
+$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify'
 # More entries than any journal has: such a number is damage
 $script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
@@ -406,4 +406,42 @@ function Get-IncidentFilePath {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][int]$Number)
     Join-Path $Path ('{0}-{1:000}.jsonl' -f $Kind, $Number)
+}
+
+# --- Quarantines of all incidents --------------------------------------------
+
+function Get-FormerQuarantine {
+    <#
+    .SYNOPSIS
+        Every mailbox that was the quarantine of an incident of this Windows account, by address. It has the
+        copies, so nothing is ever deleted from it, whatever the settings say now. Throws when a
+        journal cannot be read: then not all of them are known.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
+    $all = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $folders = if ([System.IO.Directory]::Exists($Root)) { [System.IO.Directory]::GetDirectories($Root, 'INC-*') }
+    foreach ($path in $folders) {
+        $file = Join-Path $path 'journal.jsonl'
+        # Never begun
+        if (-not [System.IO.File]::Exists($file) -and [System.IO.Directory]::GetFiles($path, 'plan-*').Count -eq 0) { continue }
+        try {
+            $stream = [System.IO.File]::Open($file, 'Open', 'Read', 'ReadWrite')
+            $reader = New-Object System.IO.StreamReader $stream, $script:IncidentUtf8
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } catch { throw "Which mailboxes were a quarantine before is not known, because the journal of $(Split-Path $path -Leaf) cannot be read: $(Get-PlainError $_)" }
+        # Not entry by entry: ten thousand of them take half a minute. A damaged journal gives its lines too
+        foreach ($m in [regex]::Matches($text, '(?<!\\)"quarantine":("(?:[^"\\\r\n]|\\.)*")')) {
+            $one = "$(ConvertFrom-Json -InputObject "[$($m.Groups[1].Value)]")".Trim()
+            if ($one) { $null = $all.Add($one) }
+        }
+    }
+    Write-Output -InputObject $all -NoEnumerate
+}
+
+function Test-CopyPlace {
+    # Whether a folder is one of the copies of a plan (Get-CopyFolderName), in whatever mailbox it lies
+    [CmdletBinding()]
+    param([string]$Folder)
+    $Folder -cmatch '(\A|\\)INC-\d{4}-\d{4,9} plan \d{3,9}( |\\|\z)'
 }

@@ -5,13 +5,13 @@
     rows of its tables.
 .DESCRIPTION
     No controls and no server here. A level is a name: Working (blue), Warning (yellow) or
-    nothing (grey). Nothing of this version is green: only a proven deletion will be.
+    nothing (grey). No search is green: only a proven deletion is (Get-DeleteState).
 #>
 
 function Format-Count {
     # '1 mailbox', '3 mailboxes'
     [CmdletBinding()]
-    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'calendar entry', 'hour', 'copy')][string]$Of)
+    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'deleted message', 'calendar entry', 'hour', 'copy')][string]$Of)
     "$Count $(if ($Count -eq 1) { $Of } else { switch ($Of) { 'mailbox' { 'mailboxes' } 'calendar entry' { 'calendar entries' } 'copy' { 'copies' } default { "${Of}s" } } })"
 }
 

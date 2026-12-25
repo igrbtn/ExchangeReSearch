@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Copies of the messages of a plan in the quarantine mailbox, each of them proven. Nothing in
-    the mailboxes they come from is changed, and nothing is deleted anywhere.
+    Copies of the messages of a plan in the quarantine mailbox, each of them proven. Nothing here
+    changes the mailboxes they come from or deletes anything: that is lib/Deletion.ps1.
 .DESCRIPTION
     docs/design.md, sections 6 to 8. A copy is made with ExportItems and UploadItems and read
     again. It counts only when MessageId, SearchKey, length and SHA-256 of the content are those
@@ -34,6 +34,8 @@ $script:InvitationClass = 'IPM.Schedule.Meeting.*'
 $script:InvitationHeader = 'X-MS-Exchange-MessageSentRepresentingType: 1'
 # To be looked at: first in the table
 $script:CopyOdd = 'FAILED', 'UNKNOWN', 'MOVED OR GONE'
+# Code of a deletion that is OK although the server never confirmed it: the message lies in Recoverable Items
+$script:OnlyFound = 'OnlyFound'
 $script:CopyOutcomes = 'OK', 'FAILED', 'UNKNOWN', 'MOVED OR GONE', 'NOT STARTED'
 
 # --- Before the start --------------------------------------------------------
@@ -537,13 +539,13 @@ function New-CopyOutcome {
         length and sha256 are those of the source when it was read, copyLength and copySha256
         those of the copy. named: how often the source has the header of D18, -1 for not known.
         proof: exact, or one header more, and then copyRestLength and copyRestSha256 are those of
-        the copy without it. bad: ItemIds of copies that are not the same. extra: what else lies in the
+        the copy without it. changeKey: of the source when it was copied, empty from an earlier version. bad: ItemIds of copies that are not the same. extra: what else lies in the
         folder of the message. at: when a lost copy was looked for the first time.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$No, [string]$Outcome = 'NOT STARTED', [string]$Code, [string]$Reason, $Source, $Former)
-    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); extra = @(); at = '' }
-    if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)"; $r.named = [int]$Source.Named }
+    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changeKey = ''; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); extra = @(); at = '' }
+    if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)"; $r.named = [int]$Source.Named; $r.changeKey = "$($Source.ChangeKey)" }
     $r
 }
 
@@ -551,7 +553,7 @@ function New-CopyControl {
     # What the job shares with the window: the messages, their outcomes and the numbers of both
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$Total, [hashtable]$Outcome = @{})
-    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; Odd = @{}; Ready = $null })
+    $c = [hashtable]::Synchronized(@{ Total = $Total; Rows = @(); Outcome = @{}; Stop = $false; Reason = ''; Lost = ''; Now = ''; Changes = 0; Bytes = 0L; InFolder = $null; InList = 0; File = ''; Sha256 = ''; Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = $Total; Bad = 0; Marked = 0; OnlyFound = 0; Odd = @{}; Ready = $null })
     # Not one by one with Set-CopyOutcome: with thousands of them the window would wait
     $of = @{ Ok = 0; Failed = 0; Unknown = 0; Gone = 0; NotStarted = 0 }
     foreach ($o in $Outcome.Values) {
@@ -560,6 +562,7 @@ function New-CopyControl {
         if ($script:CopyOdd -ccontains $o.outcome -or $o.extra) { $c.Odd[[int]$o.no] = $true }
         if ($o.bad) { $c.Bad += @($o.bad).Count }
         if ($o.outcome -ceq 'OK' -and $o.proof -ceq 'one header more') { $c.Marked++ }
+        if ($o.outcome -ceq 'OK' -and $o.code -ceq $script:OnlyFound) { $c.OnlyFound++ }
     }
     $of.NotStarted += $Total - $Outcome.Count
     foreach ($name in $of.Keys) { $c[$name] = $of[$name] }
@@ -573,7 +576,7 @@ function Copy-CopyControl {
     param([Parameter(Mandatory)][hashtable]$Control)
     $c = New-CopyControl -Total $Control.Total
     Invoke-SearchLocked $Control {
-        foreach ($name in 'Ok', 'Failed', 'Unknown', 'Gone', 'NotStarted', 'Bad', 'Marked') { $c[$name] = $Control[$name] }
+        foreach ($name in 'Ok', 'Failed', 'Unknown', 'Gone', 'NotStarted', 'Bad', 'Marked', 'OnlyFound') { $c[$name] = $Control[$name] }
         $c.Outcome = $Control.Outcome.Clone(); $c.Odd = $Control.Odd.Clone()
     }
     $c
@@ -593,7 +596,10 @@ function Set-CopyOutcome {
         $Control[(Get-OutcomeCount "$($old.outcome)")]--
         $Control[(Get-OutcomeCount "$($Outcome.outcome)")]++
         $Control.Bad += @($Outcome.bad).Count - $(if ($old) { @($old.bad).Count } else { 0 })
-        foreach ($x in @($old, -1), @($Outcome, 1)) { if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] } }
+        foreach ($x in @($old, -1), @($Outcome, 1)) {
+            if ($x[0].outcome -ceq 'OK' -and $x[0].proof -ceq 'one header more') { $Control.Marked += $x[1] }
+            if ($x[0].outcome -ceq 'OK' -and $x[0].code -ceq $script:OnlyFound) { $Control.OnlyFound += $x[1] }
+        }
         $Control.Outcome[[int]$Outcome.no] = $Outcome
         if ($script:CopyOdd -ccontains $Outcome.outcome -or $Outcome.extra) { $Control.Odd[[int]$Outcome.no] = $true } else { $Control.Odd.Remove([int]$Outcome.no) }
         $Control.Changes++
@@ -705,12 +711,19 @@ function Test-QuarantineSilent {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run)
-    $quick = $Run.Connection.Clone()
+    Test-MailboxSilent -Connection $Run.Connection -Mailbox $Run.Quarantine -FolderId $Run.FolderId
+}
+
+function Test-MailboxSilent {
+    # The same for any mailbox and a folder of it
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string]$FolderId)
+    $quick = $Connection.Clone()
     $quick.TimeoutSec = [math]::Min($quick.TimeoutSec, 30)
-    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Run.Quarantine
+    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Mailbox
     $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderShape') 't:BaseShape' -Text 'IdOnly'
-    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:FolderId' @{ Id = $Run.FolderId }
-    try { $null = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $quick -Request $request -Mailbox $Run.Quarantine) }
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:FolderId' @{ Id = $FolderId }
+    try { $null = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $quick -Request $request -Mailbox $Mailbox) }
     catch { $f = Get-EwsFailure $_; if ($f.Kind -in $script:SilentKinds) { $f.Text } }
 }
 
@@ -1001,7 +1014,7 @@ function ConvertTo-CopyText {
     if (-not $Outcome) { $Outcome = New-CopyOutcome -No $Item.no }
     ConvertTo-Json -Compress -InputObject ([ordered]@{
         t = 'copy'; no = [int]$Item.no; mailbox = "$($Item.mailbox)"; folder = "$($Item.folder)"; archive = [bool]$Item.archive; messageId = $(if ($Outcome.messageId) { $Outcome.messageId } else { "$($Item.messageId)" }); searchKey = $(if ($Outcome.searchKey) { $Outcome.searchKey } else { "$($Item.searchKey)" })
-        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; copyRestLength = $Outcome.copyRestLength; copyRestSha256 = $Outcome.copyRestSha256; proof = $Outcome.proof; bad = @($Outcome.bad); extra = @($Outcome.extra)
+        outcome = $Outcome.outcome; code = $Outcome.code; reason = $Outcome.reason; length = $Outcome.length; sha256 = $Outcome.sha256; changeKey = "$($Outcome.changeKey)"; changed = [bool]$Outcome.changed; copyId = $Outcome.copyId; copyLength = $Outcome.copyLength; copySha256 = $Outcome.copySha256; copyRestLength = $Outcome.copyRestLength; copyRestSha256 = $Outcome.copyRestSha256; proof = $Outcome.proof; bad = @($Outcome.bad); extra = @($Outcome.extra)
     })
 }
 
@@ -1017,9 +1030,10 @@ function Add-CopyStory {
     param([Parameter(Mandatory)]$Story, [Parameter(Mandatory)]$Entry)
     $e = $Entry
     if (-not $Story.Plan -or $e.plan -ne $Story.Plan.plan) { return "entry $($e.n) of the journal copies messages of another plan than the one before it" }
+    if ($Story.Delete) { return "entry $($e.n) of the journal copies messages after a deletion of their plan was begun" }
     if ($e.type -ceq 'CONFIRMED') {
         if ($e.run -ne $(if ($Story.Copy) { $Story.Copy.Run + 1 } else { 1 })) { return "entry $($e.n) of the journal confirms the run $($e.run), and that is not the next one" }
-        if (-not $Story.Copy) { $Story.Copy = @{ Plan = [int]$e.plan; Run = 0; Outcome = @{}; End = $null; Quarantine = "$($e.quarantine)" } }
+        if (-not $Story.Copy) { $Story.Copy = @{ Plan = [int]$e.plan; Run = 0; Outcome = @{}; End = $null; Quarantine = "$($e.quarantine)"; At = $e.Time } }
         $Story.Copy.Run = [int]$e.run
         $Story.Copy.End = $null
         return
@@ -1032,7 +1046,7 @@ function Add-CopyStory {
             foreach ($no in $e.items) {
                 # Until its outcome is there
                 $o = New-CopyOutcome -No $no -Outcome UNKNOWN -Code 'NoOutcome' -Reason 'the program ended before the outcome of the copy was written'
-                foreach ($name in 'messageId', 'searchKey', 'class', 'length', 'sha256', 'named', 'changed', 'bad') { if ($null -ne $e.source.$name) { $o.$name = $e.source.$name } }
+                foreach ($name in 'messageId', 'searchKey', 'class', 'length', 'sha256', 'named', 'changeKey', 'changed', 'bad') { if ($null -ne $e.source.$name) { $o.$name = $e.source.$name } }
                 $copy.Outcome[[int]$no] = $o
             }
         }
@@ -1057,7 +1071,8 @@ function Get-CopyState {
     <#
     .SYNOPSIS
         State of the copies of a plan with the texts of docs/design.md, section 3: State, Text,
-        Level, CanStop, CanCheck with CheckText, CanContinue with ContinueText. None of them is green: the messages are
+        Level, CanStop, CanCheck with CheckText, CanContinue with ContinueText, CanDelete with
+        DeleteText. None of them is green: the messages are
         still in the mailboxes.
     .PARAMETER Count
         Get-CopyCount.
@@ -1070,7 +1085,7 @@ function Get-CopyState {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Count, [switch]$Running, [switch]$Stopping, [switch]$Checking, [switch]$Ended, $InFolder, [int]$InList, [string]$Damage)
-    $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue'; CheckText = 'Check unknown' }
+    $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue'; CheckText = 'Check unknown'; CanDelete = $false; DeleteText = '' }
     $c = $Count
     if ($Running) {
         $r.State = 'Copying'; $r.Level = 'Working'; $r.CanStop = -not $Stopping
@@ -1087,6 +1102,8 @@ function Get-CopyState {
         $r.Text = "Interrupted: $($c.ok) copied, $($c.notStarted) not started, $($c.unknown) unknown$(if ($c.failed) { ", $($c.failed) without a proven copy" })$(if ($c.gone) { ", $($c.gone) not at their place" })"
         return $r
     }
+    $r.CanDelete = $c.ok -gt 0
+    $r.DeleteText = "Delete $(if ($c.failed) { "the other $($c.ok)" } else { Format-Count $c.ok message })..."
     if ($c.failed) {
         $r.State = 'Copy incomplete'; $r.Level = 'Error'; $r.CanContinue = $true; $r.ContinueText = 'Retry copy'
         $r.Text = "$(Format-Count $c.failed message) $(if ($c.failed -eq 1) { 'has' } else { 'have' }) no proven copy and will not be deleted"

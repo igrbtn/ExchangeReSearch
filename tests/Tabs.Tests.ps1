@@ -7,7 +7,7 @@ BeforeDiscovery {
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
@@ -58,6 +58,8 @@ Describe 'What this version must not do' {
         foreach ($f in $script:Program) {
             $code = @([System.IO.File]::ReadAllLines($f.FullName) | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
             $code = $code -replace '(?s)<#.*?#>'
+            # The one operation that deletes: its name is in the list of the client, and in the call
+            if ($f.Name -in 'Ews.ps1', 'Deletion.ps1') { ([regex]::Matches($code, 'DeleteItem')).Count | Should -Be 1 -Because $f.Name; $code = $code -replace "'DeleteItem'" }
             if ($f.Name -ne 'Ews.ps1') { $code | Should -Not -Match 'WebRequest|HttpClient|WebClient|TcpClient|Send-EwsBytes' -Because $f.Name }
             $code | Should -Not -Match 'ExchangeService|WebServices|Invoke-RestMethod|Invoke-WebRequest' -Because $f.Name
             $code | Should -Not -Match '(?-i:(?<![\w-])(Delete|Move|Copy|Create|Update|Send|Archive|Mark)(Item|Items|AllItemsAsRead|AsJunk)|(?<![\w-])(Delete|Move|Copy|Update|Empty)Folder)\b' -Because $f.Name

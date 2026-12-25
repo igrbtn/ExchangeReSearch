@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     $script:Connection = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx' -BusyRetries 1
@@ -232,6 +232,7 @@ Describe 'A mailbox that was not read to its end is never clean' {
     ) {
         $script:Box.Fail = $Fail
         $r = & $script:Look -HasArchive ([bool]$Archive)
+        $r.WithArchive | Should -Be ([bool]$Archive)
         & $script:Short $r | Should -Be $Want
         $r.Reason | Should -Not -BeNullOrEmpty
         (Get-SearchSummary -Progress @{ a = $r }).Clean | Should -BeFalse
@@ -601,13 +602,15 @@ Describe 'Many mailboxes' {
         @{ Name = 'only the calendar was read again'; Old = 1; State = 'Checked'; Again = $true; Part = 1 }
     ) {
         $p = New-SearchProgress -Mailbox @([PSCustomObject]@{ Address = 'm1@x.test' })
-        $p['m1@x.test'].Part = 1
+        $p['m1@x.test'].Part = 1; $p['m1@x.test'].At = [datetime]'2026-01-01T05:00:00'
         if ($Old) { $p['m1@x.test'].Found = @([PSCustomObject]@{ ItemId = 'i1' }) }
         $c = New-SearchControl -Mailbox @() -Progress $p
         $c.Part = 2; $c.Again = $Again
-        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = $State; $r.Kind = $(if ($State -eq 'Checked') { '' } else { 'Refused' })
+        $r = New-MailboxResult -Address 'm1@x.test'; $r.State = $State; $r.Kind = $(if ($State -eq 'Checked') { '' } else { 'Refused' }); $r.At = [datetime]'2026-01-01T09:00:00'
         Save-MailboxResult -Control $c -Progress $p -Key 'm1@x.test' -Result $r
         $p['m1@x.test'].Part | Should -Be $Part
+        # And the time of that reading: green names it
+        $p['m1@x.test'].At.Hour | Should -Be $(if ($Again) { 5 } else { 9 })
     }
 
     It 'a job that ends after Continue has begun changes nothing any more' {

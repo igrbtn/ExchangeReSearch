@@ -117,9 +117,9 @@ $script:MeetingKeyField = @{ DistinguishedPropertySetId = 'Meeting'; PropertyId 
 $script:OrganizerField = @{ PropertyTag = '0x5D02'; PropertyType = 'String' }
 
 function Add-EwsCondition {
-    # Element m:Restriction for a condition of New-SearchCondition, or for keys of meetings
+    # Element m:Restriction for a condition of New-SearchCondition, for keys of meetings, or for any of these MessageIds or SearchKeys
     [CmdletBinding()]
-    param([Parameter(Mandatory)][System.Xml.XmlNode]$Parent, [hashtable]$Condition, [string[]]$Key)
+    param([Parameter(Mandatory)][System.Xml.XmlNode]$Parent, [hashtable]$Condition, [string[]]$Key, [string[]]$AnyId, [string[]]$AnySearchKey)
 
     $group = {
         param($In, $Name, [int]$Count)
@@ -142,6 +142,16 @@ function Add-EwsCondition {
     if ($Key) {
         $any = & $group $restriction 't:Or' $Key.Count
         foreach ($k in $Key) { & $compare $any 't:IsEqualTo' $k '' $script:MeetingKeyField }
+        return
+    }
+    if ($AnyId) {
+        $any = & $group $restriction 't:Or' $AnyId.Count
+        foreach ($id in $AnyId) { & $contains $any $id 'message:InternetMessageId' }
+        return
+    }
+    if ($AnySearchKey) {
+        $any = & $group $restriction 't:Or' $AnySearchKey.Count
+        foreach ($k in $AnySearchKey) { & $compare $any 't:IsEqualTo' $k '' @{ PropertyTag = '0x300B'; PropertyType = 'Binary' } }
         return
     }
     $utc = { param($Time) $Time.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [cultureinfo]::InvariantCulture) }
@@ -170,7 +180,7 @@ function New-EwsFindRequest {
     # FindFolder below a folder, or FindItem in these folders. A name such as msgfolderroot is one of Exchange, the rest are ids.
     # Count: how many messages are in each folder too
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('FindFolder', 'FindItem')][string]$Name, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string[]]$Parent, [int]$Offset, [hashtable]$Condition, [string[]]$Key, [switch]$Count)
+    param([Parameter(Mandatory)][ValidateSet('FindFolder', 'FindItem')][string]$Name, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string[]]$Parent, [int]$Offset, [hashtable]$Condition, [string[]]$Key, [string[]]$AnyId, [string[]]$AnySearchKey, [switch]$Count)
 
     $request = New-EwsRequest -Name $Name -With @{ Traversal = $(if ($Name -eq 'FindFolder') { 'Deep' } else { 'Shallow' }) } -Mailbox $Mailbox
     $op = $request.Operation
@@ -191,7 +201,7 @@ function New-EwsFindRequest {
         $null = Add-EwsNode $more 't:ExtendedFieldURI' $script:MeetingKeyField
         $null = Add-EwsNode $more 't:ExtendedFieldURI' $script:OrganizerField
         $null = Add-EwsNode $op 'm:IndexedPageItemView' $page
-        Add-EwsCondition -Parent $op -Condition $Condition -Key $Key
+        Add-EwsCondition -Parent $op -Condition $Condition -Key $Key -AnyId $AnyId -AnySearchKey $AnySearchKey
     }
     $parents = Add-EwsNode $op 'm:ParentFolderIds'
     foreach ($p in $Parent) { $null = Add-EwsNode $parents $(if ($p -cmatch '^[a-z]+$') { 't:DistinguishedFolderId' } else { 't:FolderId' }) @{ Id = $p } }
@@ -262,7 +272,7 @@ function Read-EwsList {
         Everything below or in these folders. Returns one table per folder: Parent, Nodes (by
         id), and Error and Kind when it was not read to its end.
     .PARAMETER Ask
-        Name, Mailbox, Condition or Key of New-EwsFindRequest.
+        Name, Mailbox, Condition, Key, AnyId or AnySearchKey of New-EwsFindRequest.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Ask, [Parameter(Mandatory)][string[]]$Parent)
@@ -334,7 +344,7 @@ function New-MailboxResult {
     # gave for the MessageId although it has another one: to be shown, never to be acted on
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Address, [string]$Kind = 'Waiting', [string]$Reason = 'not read yet')
-    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0; Part = 0 }
+    [PSCustomObject]@{ Address = $Address; State = 'NotChecked'; Kind = $Kind; Reason = $Reason; Found = @(); NotExact = @(); Rows = @(); SimilarRows = @(); NextKind = ''; NextReason = ''; Late = 0; Part = 0; At = $null; WithArchive = $false }
 }
 
 function ConvertFrom-EwsItem {
@@ -453,6 +463,11 @@ function Read-EwsMailbox {
         # FindFolder does not return the folder it starts from
         $place.Parents = @($place.Root) + @($list.Nodes.Keys)
         if ($plain) { & $take $place @{ Condition = $Condition } }
+        # Messages that are known already, wherever they lie now (Find-PlannedItem)
+        $any = @($Condition.AnyId | Where-Object { $_ })
+        for ($i = 0; $i -lt $any.Count; $i += 20) { & $take $place @{ AnyId = @($any[$i..([math]::Min($i + 20, $any.Count) - 1)]) } }
+        $any = @($Condition.AnySearchKey | Where-Object { $_ })
+        for ($i = 0; $i -lt $any.Count; $i += 20) { & $take $place @{ AnySearchKey = @($any[$i..([math]::Min($i + 20, $any.Count) - 1)]) } }
     }
     # An invitation leaves an entry in the calendar that has no MessageId
     $keys = @(@($Condition.MeetingKey) + @($found.Values | Where-Object { $_.ItemClass -like 'IPM.Schedule.Meeting*' } | ForEach-Object { $_.MeetingKey }) | Where-Object { $_ } | Select-Object -Unique)
@@ -489,6 +504,9 @@ function Search-EwsMailbox {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][bool]$HasArchive, [Parameter(Mandatory)][hashtable]$Condition)
 
     $result = New-MailboxResult -Address $Address
+    # When this reading began, and whether it covers an archive
+    $result.At = [datetime]::UtcNow
+    $result.WithArchive = $HasArchive
     $seen = $null
     for ($n = 1; ; $n++) {
         $pass = @{ Found = (New-Object System.Collections.Specialized.OrderedDictionary); NotExact = (New-Object System.Collections.Specialized.OrderedDictionary); Missing = (New-Object System.Collections.ArrayList); Seen = '' }
@@ -655,7 +673,8 @@ function Get-NextMailbox {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Control)
     Invoke-SearchLocked $Control {
-        if ($Control.Stop -or $Control.Lost) { return }
+        # Of: the search this one belongs to, whose Stop is the one the window knows
+        if ($Control.Stop -or $Control.Lost -or $Control.Of.Stop) { return }
         foreach ($queue in $Control.First, $Control.Queue) {
             while ($queue.Count -gt 0) {
                 $address = "$($queue.Dequeue())"
@@ -697,6 +716,8 @@ function Save-MailboxResult {
             if ($Result.State -eq 'Checked' -and -not $Result.Kind) { $Result.Kind = "$($old.NextKind)"; $Result.Reason = "$($old.NextReason)" }
         }
         $Result.Late = $old.Late
+        # Only the calendar entries were read now
+        if ($Control.Again -and $old.At) { $Result.At = $old.At }
         # What stays from an earlier part of the search keeps the age of that part
         $Result.Part = if ($old.Part -and ($Control.Again -or ($Result.State -ne 'Checked' -and @($old.Found).Count + @($old.NotExact).Count -gt 0))) { $old.Part } else { $Control.Part }
         Set-ResultRow -Result $Result -Condition $(if ($Control.Asked) { $Control.Asked } else { @{} })
@@ -716,7 +737,9 @@ function Step-MailboxSearch {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$Progress)
     while ($m = Get-NextMailbox -Control $Control) {
-        $r = Search-EwsMailbox -Connection $Connection -Address $m.Address -HasArchive $m.HasArchive -Condition $Control.Condition
+        # Smtp: the address it has now, when that is another one than the one it was found under
+        $r = Search-EwsMailbox -Connection $Connection -Address $(if ($m.Smtp) { $m.Smtp } else { $m.Address }) -HasArchive $m.HasArchive -Condition $Control.Condition
+        $r.Address = $m.Address
         # Before the lock: the window waits for that one
         Add-ItemText -Result $r
         Save-MailboxResult -Control $Control -Progress $Progress -Key $m.Address -Result $r
