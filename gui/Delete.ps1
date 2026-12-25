@@ -467,12 +467,19 @@ function Show-PlanDeletion {
 }
 
 function Get-FormerText {
-    # Below the search itself: what stands in its tables is from before the deletion
+    # Below the search itself: what stands in its tables is from before the deletion, and what came after it.
+    # Restore: that of the record. Closed: the entry CONCLUDED
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan)
+    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan, $Restore, $Closed)
     $found = [int]$Delete.Control.OnlyFound
     $sure = [int]$Delete.Control.Ok - $found
     "These are the findings from before the deletion. Of them $(Format-Count $sure message) $(if ($sure -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($found) { ", $found found in Recoverable Items" })$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
+    if ($Restore) {
+        $c = Get-RestoreCount -Control $Restore.Control
+        $back = $c.ok + $c.there
+        "$(Format-Count $back message) $(if ($back -eq 1) { 'is' } else { 'are' }) in the mailboxes again$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
+    }
+    if ($Closed) { "The incident was closed by $($Closed.operator). Reason: $($Closed.reason)" }
 }
 
 function Switch-DeleteTable {

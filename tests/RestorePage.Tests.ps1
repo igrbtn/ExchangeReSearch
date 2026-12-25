@@ -494,6 +494,46 @@ Describe 'Close incident' {
         $script:Tab.StateBar.Tag | Should -Be 'Ok'
     }
 
+    It 'a restored message whose fate nobody has looked for keeps it from being closed' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.MoveItem = { param($Who) if ($Who -like 'b*') { 'lost' } }
+        & $script:DoRestore
+        & $script:Close
+        $script:Tab.LblHint.Text | Should -BeLike 'The incident was not closed: what became of 1 message is not known. Press Check unknown first*'
+        & $script:Kinds | Should -Not -Match 'CONCLUDED'
+    }
+
+    It 'the incident on the page changed while the question was open: neither of them is closed' {
+        & $script:Gone3
+        $script:Yes = { $script:App.Answered = 'gone for good'; $script:App.Incident.Record = $script:App.Incident.Record.Clone(); $true }
+        & $script:Click 'BtnCloseIncident'
+        & $script:Kinds | Should -Not -Match 'CONCLUDED'
+        $script:App.Incident.Record.Closed | Should -BeNullOrEmpty
+    }
+
+    It 'back at the search the page says that messages are back, and that it is closed; a closed one has no Check again' {
+        & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoVerify
+        $script:Tab.BtnVerify.Visibility | Should -Be 'Visible'
+        & $script:Choose -Not 2; & $script:Agree; & $script:DoRestore
+        & $script:Click 'BtnBack'
+        $script:Tab.LblDetail.Text | Should -BeLike '*were deleted by plan 1*1 message is in the mailboxes again*'
+        $script:Tab.LblDetail.Text | Should -Not -BeLike '*was closed*'
+        & $script:Click 'BtnShowPlan'
+        & $script:Close
+        $script:Tab.BtnVerify.Visibility | Should -Be 'Collapsed'
+        & $script:Click 'BtnBack'
+        $script:Tab.LblDetail.Text | Should -BeLike '*1 message is in the mailboxes again*The incident was closed by *Reason: the mailbox is gone for good*'
+    }
+
+    It 'closed after a check that has left something: Check again is gone' {
+        & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoVerify
+        & $script:Close
+        $script:Tab.LblState.Text | Should -BeLike 'Closed by *'
+        "$($script:Tab.BtnVerify.Visibility) $($script:Tab.BtnContinueDelete.Visibility)" | Should -Be 'Collapsed Collapsed'
+    }
+
     It 'without a reason, and without its logs, it is not closed: <Name>' -TestCases @(
         @{ Name = 'nothing typed'; Reason = '  '; Do = {}; Say = '*Type the reason*' }
         @{ Name = 'a line break'; Reason = "gone`nfor good"; Do = {}; Say = '*control character*' }

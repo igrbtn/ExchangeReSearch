@@ -27,7 +27,7 @@ function Get-CloseOpen {
     <#
     .SYNOPSIS
         What is open in an incident now, as numbers: of the deletion, of the last check and of the
-        restore. checked: the mailboxes were checked again after the last deletion.
+        restore. checked: the mailboxes were checked again after the last deletion and no restore came after it.
     .PARAMETER Copy
         Get-CopyCount, when nothing was deleted yet. Delete: Get-DeleteCount. Verify: numbers of the last
         check. Restore: Get-RestoreCount.
@@ -36,16 +36,16 @@ function Get-CloseOpen {
     param($Copy, $Delete, $Verify, $Restore)
     $d = $Delete; $v = $Verify; $r = $Restore
     [ordered]@{
-        deletion = [bool]$d; checked = [bool]$v; restored = [bool]$r
+        deletion = [bool]$d; checked = [bool]$v -and -not $r; restored = [bool]$r
         copyUnknown = [int]$(if (-not $d) { $Copy.unknown }); copied = [int]$(if (-not $d) { $Copy.ok })
         deleted = [int]$d.ok - [int]$d.onlyFound; onlyFound = [int]$d.onlyFound; unknown = [int]$d.unknown; failed = [int]$d.failed; notStarted = [int]$d.notStarted; gone = [int]$d.gone; noCopy = [int]$d.noCopy
-        left = [int]$v.left; leftIn = [int]$v.leftIn; notRead = [int]$v.notRead; leftOut = [int]$v.leftOut
-        restoredOk = [int]$r.ok; restoreUnknown = [int]$r.unknown; restoreNotRead = [int]$r.notRead; restoreFailed = [int]$r.failed + [int]$r.gone; restoreNotStarted = [int]$r.notStarted
+        left = [int]$v.left; leftIn = [int]$v.leftIn; notRead = [int]$v.notRead; leftOut = [int]$v.leftOut; notSought = [int]$v.notSought; similar = [int]$v.similar; copies = [int]$v.copies; doubt = [bool]$v.doubt
+        restoredOk = [int]$r.ok; restoreUnknown = [int]$r.unknown; restoreNotRead = [int]$r.notRead; restoreFailed = [int]$r.failed + [int]$r.gone; restoreNotStarted = [int]$r.notStarted; restoreThere = [int]$r.there; restoreOdd = [int]$r.odd
     }
 }
 
 function Get-CloseText {
-    # What was open, in words: a list, or that nothing was
+    # What was open, in words: a list. That nothing was only when every number is 0 and a check came last
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Open)
     $o = $Open
@@ -56,12 +56,23 @@ function Get-CloseText {
         if ($o.unknown) { "what became of $(Format-Count $o.unknown message) is not known" }
         if ($o.failed) { "$(Format-Count $o.failed message) not deleted" }
         if ($o.notStarted) { "$(Format-Count $o.notStarted message) not started" }
+        if ($o.noCopy) { "$(Format-Count $o.noCopy message) not deleted without a proven copy" }
+        if ($o.gone) { "$(Format-Count $o.gone message) moved or deleted by others" }
+        if ($o.onlyFound) { "$(Format-Count $o.onlyFound message) only found in Recoverable Items" }
         if ($o.notRead) { "$(Format-Count $o.notRead mailbox) could not be checked" }
-        if ($o.deletion -and -not $o.checked -and -not $o.restored) { 'the mailboxes were not checked again' }
+        if ($o.leftOut) { "$(Format-Count $o.leftOut mailbox) left out by the operator" }
+        if ($o.doubt) { 'the list of the mailboxes may not be complete' }
+        if ($o.notSought) { "$(Format-Count $o.notSought 'deleted message') could not be looked for in other mailboxes" }
+        if ($o.similar) { "$(Format-Count $o.similar 'similar message') not touched" }
+        if ($o.copies) { "$(Format-Count $o.copies message) in folders of quarantine copies" }
+        if ($o.restoredOk) { "$(Format-Count $o.restoredOk message) put back into the mailboxes" }
+        if ($o.restoreThere) { "$(Format-Count $o.restoreThere message) back before the restore" }
+        if ($o.restoreOdd) { "$(Format-Count $o.restoreOdd 'restored message') not where or not as often as expected" }
         if ($o.restoreUnknown) { "whether $(Format-Count $o.restoreUnknown message) $(& $is $o.restoreUnknown 'was' 'were') restored is not known" }
         if ($o.restoreNotRead) { "$(Format-Count $o.restoreNotRead 'restored message') not read again" }
         if ($o.restoreFailed) { "$(Format-Count $o.restoreFailed message) not restored" }
         if ($o.restoreNotStarted) { "$(Format-Count $o.restoreNotStarted message) not started to be restored" }
+        if ($o.deletion -and -not $o.checked) { if ($o.restored) { 'the mailboxes were not checked after the restore' } else { 'the mailboxes were not checked again' } }
     )
     if ($all) { $all -join ', ' } else { 'nothing was open' }
 }
@@ -83,7 +94,7 @@ function Test-CloseText {
     $t = "$Text".Trim()
     if ($t.Length -lt $script:CloseLeast) { return "Type the reason, at least $script:CloseLeast characters" }
     if ($t.Length -gt $script:CloseMost) { return "The reason has $($t.Length) characters, at most $script:CloseMost are kept" }
-    foreach ($c in $t.ToCharArray()) { if ([char]::IsControl($c)) { return 'The reason has a control character in it, such as a line break or a tab' } }
+    foreach ($c in $t.ToCharArray()) { if ([char]::IsControl($c)) { return 'The reason has a control character in it, such as a line break or a tab' }; if ([char]::GetUnicodeCategory($c) -eq 'Format') { return 'The reason has a character in it that nobody sees. Type it again' } }
 }
 
 function Get-ClosedState {

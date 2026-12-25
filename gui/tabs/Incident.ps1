@@ -411,7 +411,7 @@ function Show-Incident {
         if ($r.Closed -and -not $r.Choice) { Show-ClosedIncident }
     }
     else {
-        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan -Restore $r.Restore -Closed $r.Closed }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
         $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
     }
     Show-IncidentEnd

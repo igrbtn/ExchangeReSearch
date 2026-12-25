@@ -510,30 +510,83 @@ Describe 'The job of the check' {
         $a.Count.notAsked | Should -Be 1
     }
 
-    It 'deleted with an answer of the server and purged since: answered, also with too many MessageIds' {
+    It 'deleted with an answer of the server and nowhere in its mailbox: these are looked for first, and those above the limit make it grey' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
         & $script:Delete
         $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
         $was = $script:VerifyMostIds; $script:VerifyMostIds = 1
         try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay') } finally { $script:VerifyMostIds = $was }
-        "$($a.Count.left) $($a.Count.notRead) $($a.Count.purged) $($a.Count.notAsked)" | Should -Be '0 0 2 3'
+        "$($a.Count.left) $($a.Count.notRead) $($a.Count.purged) $($a.Count.notAsked) $($a.Count.notSought)" | Should -Be '0 0 1 1 1'
         @(& $script:RowsOf $a)[0].reason | Should -Be '1 deleted by this program, purged since'
-        (Get-StoryView -Story (& $script:Reopen)).State | Should -Be 'Done'
-        @(Get-DeleteDetail -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $a.Count -Quarantine 'q' -Folder 'f') -join "`n" | Should -BeLike '*2 of 3 deleted messages are not in Recoverable Items any more: deleted by this program, purged since*'
+        @(& $script:RowsOf $a)[1].reason | Should -Be '1 deleted by this program, not in the mailbox any more and could not be looked for in the others'
+        $v = Get-StoryView -Story (& $script:Reopen)
+        "$($v.State)|$($v.Level)|$($v.Open)|$($v.Text)" | Should -Be 'Done, not all looked for||False|0 left where they were. 1 deleted message could not be looked for in other mailboxes'
+        $rep = Get-IncidentReport -Path $script:Case.Incident.Path
+        "$($rep.Text)" | Should -Be '0 left where they were. 1 deleted message could not be looked for in other mailboxes'
+        ($rep.Numbers | Where-Object Name -Like '*could not be looked for in others').Value | Should -Be 1
+        "$(@($rep.Mailboxes).Count) $($rep.Mailboxes[0].Mailbox) $($rep.Mailboxes[0].State)" | Should -Be '1 b@x.test not looked for in others'
+        @(Get-DeleteDetail -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $a.Count -Quarantine 'q' -Folder 'f') -join "`n" | Should -BeLike '*1 deleted message is in no part of its mailbox any more: purged, or put back and moved to somebody else. It could not be looked for*1 of 3 deleted messages is not in Recoverable Items any more: deleted by this program, purged since*'
     }
 
-    It 'without a MessageId, deleted with an answer and purged since: answered' {
+    It 'confirmed, brought back by its owner and moved to another mailbox: <Name>' -TestCases @(
+        @{ Name = 'found, although there are more MessageIds than the limit'; Mid = '<1@x.test>'; Most = 2; Is = '1 0 Not finished' }
+        @{ Name = 'a MessageId that is cut off'; Mid = "<$('x' * 300)@x.test>"; Most = 200; Is = '0 1 Done, not all looked for' }
+        @{ Name = 'no MessageId'; Mid = ''; Most = 200; Is = '0 1 Done, not all looked for' }
+        @{ Name = 'a MessageId of a few characters'; Mid = '<1>'; Most = 200; Is = '0 1 Done, not all looked for' }
+    ) {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', (@{ Mid = $Mid; Key = 'S0VZMQ==' } + $(if ($Mid) { @{} } else { @{ Class = 'IPM.Appointment'; Meet = 'TUs=' } }))), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
+        & $script:Delete
+        $script:Mail.RemoveAt(0)
+        & $script:AddMail 'c@x.test' 'z1' @{ Mid = $Mid; Key = 'S0VZMQ=='; Subject = 'note'; Folder = 'F2' }
+        $was = $script:VerifyMostIds; $script:VerifyMostIds = $Most
+        try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay') } finally { $script:VerifyMostIds = $was }
+        $v = Get-StoryView -Story (& $script:Reopen)
+        "$($a.Count.left) $($a.Count.notSought) $($v.State)" | Should -Be $Is
+        $v.Level | Should -Not -Be 'Ok'
+    }
+
+    It 'the search itself has looked for its MessageId everywhere, however short it is: green' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Mid = '<ab>' }))
+        & $script:Delete
+        $script:Mail.RemoveAt(0)
+        $a = & $script:Verify -Condition (New-SearchCondition -MessageId 'ab')
+        "$($a.Count.tooShort) $($a.Count.notSought) $((Get-StoryView -Story (& $script:Reopen)).State)" | Should -Be '0 0 Done'
+    }
+
+    It 'Stop while the messages are looked for in their own mailboxes: no other one is asked, and those messages count as not known' {
+        & $script:Delete
+        $script:Calls.Clear()
+        $script:Hook.GetItem = { $script:Control.Stop = $true; $script:Control.Halted = 'stopped by the operator' }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'other')
+        (@($script:Calls | Where-Object { $_ -like 'GetItem*' } | ForEach-Object { ($_ -split ' ')[1] } | Select-Object -Unique) -join ',') | Should -Be 'a'
+        $a.Count.notRead | Should -Be 3
+        @(& $script:RowsOf $a | Where-Object address -EQ 'c@x.test')[0].reason | Should -BeLike '*they were not looked for, the check was ended before*'
+        (Get-StoryView -Story (& $script:Reopen)).State | Should -Be 'Not proven'
+    }
+
+    It 'an answer that comes after three silent mailboxes does not let the look go on' {
+        $work = @{ Queue = (New-Object System.Collections.Queue (, @('a', 'b'))); Open = @{ a = @(1); b = @(1) }; Found = @{}; Done = 0; Silent = 2 }
+        # Another thread has counted the third one meanwhile
+        Mock Find-PlannedItem { $work.Silent = 3; @{ 1 = [PSCustomObject]@{ Kind = '' } } }
+        Step-PlannedLook -Run @{} -Work $work -Control @{ Stop = $false; Lost = '' }
+        "$($work.Silent) $($work.Queue.Count)" | Should -Be '3 1'
+    }
+
+    It 'without a MessageId, deleted with an answer and nowhere any more: grey, it cannot be looked for' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }))
         & $script:Delete
         & $script:Fate | Should -Be 'OK'
         $script:Mail.RemoveAt(0)
         $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
-        "$($a.Count.notRead) $($a.Count.purged)" | Should -Be '0 1'
+        "$($a.Count.notRead) $($a.Count.purged) $($a.Count.notSought)" | Should -Be '0 0 1'
+        (Get-StoryView -Story (& $script:Reopen)).State | Should -Be 'Done, not all looked for'
     }
 
-    It 'a MessageId of a few characters is searched for nowhere, and named in yellow' {
+    It 'a MessageId of a few characters is searched for nowhere, and named: found in Recoverable Items or not' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }))
         & $script:Delete
@@ -543,9 +596,13 @@ Describe 'The job of the check' {
         $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
         $script:Ids | Should -Contain '<2@x.test>'
         $script:Ids | Should -Not -Contain '<1>'
-        "$($a.Count.left) $($a.Count.notRead) $($a.Count.tooShort)" | Should -Be '0 0 1'
+        "$($a.Count.left) $($a.Count.notRead) $($a.Count.tooShort) $($a.Count.notSought)" | Should -Be '0 0 0 1'
         $v = Get-StoryView -Story (& $script:Reopen)
-        "$($v.State)|$($v.Level)|$($v.Text)" | Should -Be 'Not proven|Warning|0 left in 3 mailboxes. 1 message could not be looked for in other mailboxes: the MessageId is too short'
+        "$($v.State)|$($v.Level)|$($v.Text)" | Should -Be 'Done, not all looked for||0 left where they were. 1 deleted message could not be looked for in other mailboxes'
+        & $script:AddMail 'a@x.test' 'bin' @{ Mid = '<1>'; Folder = 'R1' }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.tooShort) $($a.Count.notSought) $((Get-StoryView -Story (& $script:Reopen)).State)" | Should -Be '1 0 Done'
+        @(Get-DeleteDetail -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $a.Count -Quarantine 'q' -Folder 'f') -join "`n" | Should -BeLike '*1 message has a MessageId that is too short to be looked for in other mailboxes*'
     }
 
     It 'a message with a MessageId of a few characters that nobody has confirmed: its mailbox is not checked' {

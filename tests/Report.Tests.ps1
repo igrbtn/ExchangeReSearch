@@ -159,6 +159,118 @@ Describe 'The numbers of the report are those of the journal' {
     }
 }
 
+Describe 'What is not proven is said' {
+    BeforeAll {
+        $script:Boxes3 = { param($R) @($R.Mailboxes | ForEach-Object { "$($_.Mailbox -replace '@.*')=$($_.State)" }) -join ',' }
+        $script:PageOf = { param($R) $h = ConvertTo-ReportPage -Report $R -Made 'x'; ($h -split 'Mailboxes that are not proven clean ')[1].Substring(0, 160) }
+        $script:Rep = { Get-IncidentReport -Path $script:Case.Incident.Path }
+        $script:FactOf = { param($R, $Name) ($R.Facts | Where-Object Name -EQ $Name).Value }
+        $script:Deny = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        $script:Lose = { param($Who) if ($Who -like 'b*') { 'lost' } }
+    }
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; Mock Write-WindowsEvent {} }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+
+    It 'every mailbox with messages is named until a check has read it: <Name>' -TestCases @(
+        @{ Name = 'copied, nothing deleted'; Do = { & $script:NewDeleteCase } }
+        @{ Name = 'a deletion that was refused'; Do = { & $script:NewDeleteCase; $script:Hook.DeleteItem = $script:Deny; & $script:Delete } }
+        @{ Name = 'deleted, not checked again'; Do = { & $script:NewDeleteCase; & $script:Delete } }
+    ) {
+        & $Do
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -Be 'a=not checked again,b=not checked again,c=not checked again'
+        $r.Mailboxes[0].Reason | Should -Be '1 message found in it before the plan was made'
+        $r.Clean | Should -BeFalse
+        & $script:PageOf $r | Should -BeLike '(3)*'
+        @(ConvertTo-ReportRow -Report $r -Made 'x' | Where-Object Row -EQ 'mailbox').Count | Should -Be 3
+        @($r.Notes | Where-Object { $_ -ceq 'The mailboxes were not checked again after the last deletion' }).Count | Should -Be ([int]($Name -notlike '*nothing deleted'))
+    }
+
+    It 'green, and then the messages are put back: the mailboxes are named again, and the check is from before that' {
+        & $script:NewRestoreCase; & $script:Check
+        $r = & $script:Rep
+        "$($r.Clean) $($r.Mailboxes.Count)" | Should -Be 'True 0'
+        & $script:PageOf $r | Should -BeLike '(0)*None: the last check has read all of them*'
+        "$($r.Notes -join '|')" | Should -Not -Match 'not checked again'
+        & $script:FactOf $r 'Mailboxes checked again' | Should -Not -BeLike '*restore*'
+        & $script:Restore
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -Be 'a=messages were put back,b=messages were put back,c=messages were put back'
+        $r.Mailboxes[0].Reason | Should -Be 'of 1 chosen to be restored 1 in the mailbox again'
+        & $script:PageOf $r | Should -BeLike '(3)*'
+        "$($r.Notes -join '|')" | Should -BeLike '*Messages were put back into mailboxes: users see them again. What the check after the deletion has found is from before that*'
+        & $script:FactOf $r 'Mailboxes checked again' | Should -BeLike '*, before the restore'
+    }
+
+    It 'a restore that <Name>: neither the note nor the list says more than that' -TestCases @(
+        @{ Name = 'was refused in b'; Hook = 'Deny'; No = 1, 2, 3; Is = 'a=messages were put back,b=not checked again,c=messages were put back'; Say = 'Messages were put back into*' }
+        @{ Name = 'got no answer from b'; Hook = 'Lose'; No = 1, 2, 3; Is = 'a=messages were put back,b=not known,c=not checked again'; Say = 'Messages were put back into*' }
+        @{ Name = 'moved nothing'; Hook = 'Deny'; No = @(2); Is = 'b=not checked again'; Say = 'A restore was confirmed, and it has moved no message*' }
+        @{ Name = 'got no answer at all'; Hook = 'Lose'; No = @(2); Is = 'b=not known'; Say = 'Whether messages were put back into mailboxes is not known*' }
+    ) {
+        & $script:NewRestoreCase; & $script:Check
+        & $script:Shut @{ Delete = (Get-DeleteCount -Control $script:Case.Control) }
+        $script:Hook.MoveItem = Get-Variable -Name $Hook -Scope Script -ValueOnly
+        & $script:Restore -No $No
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -Be $Is
+        @($r.Notes | Where-Object { $_ -like $Say }).Count | Should -Be 1
+        & $script:FactOf $r 'Closed' | Should -BeLike $(if ($No.Count -eq 3) { '*, and messages were restored after that' } elseif ($Hook -eq 'Deny') { '*, and a restore after that has moved no message' } else { '*, and whether messages were restored after that is not known' })
+    }
+
+    It 'a file that cannot be used takes the green away: <Name>' -TestCases @(@{ Name = 'plan' }, @{ Name = 'copies' }, @{ Name = 'verify' }) {
+        & $script:NewRestoreCase; & $script:Check
+        (& $script:Rep).Level | Should -Be 'Ok'
+        [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($script:Case.Incident.Path, "$Name*.jsonl"))[0], ' ')
+        $r = & $script:Rep
+        $r.Level | Should -Be 'Warning'
+        $r.Clean | Should -Be ($Name -eq 'copies')
+        if ($Name -eq 'plan') { & $script:PageOf $r | Should -BeLike '(0)*Not known: the files of the incident do not say*' }
+        if ($Name -eq 'verify') {
+            @($r.Numbers | Where-Object { $_.Part -eq 'Check after the deletion' -and $null -ne $_.Value }).Count | Should -Be 0
+            $r.Mailboxes.Count | Should -Be 3
+        }
+    }
+
+    It 'messages that were never deleted, or perhaps, are named beside a restore: <Name>' -TestCases @(
+        @{ Name = 'refused'; Hook = 'Deny'; Say = '1 message of the plan was never deleted by this program' }
+        @{ Name = 'no answer'; Hook = 'Lose'; Say = 'It is not known whether 1 message of the plan was deleted' }
+    ) {
+        & $script:NewDeleteCase
+        $script:Hook.DeleteItem = Get-Variable -Name $Hook -Scope Script -ValueOnly
+        & $script:Delete
+        $script:Hook.Clear()
+        $script:Case.Back = $null; $script:Case.Chosen = @{}
+        & $script:Restore -No 1
+        $r = & $script:Rep
+        "$($r.State)|$($r.Level)" | Should -Be 'Restored, not all deleted|Warning'
+        $r.Notes | Should -Contain $Say
+    }
+
+    It 'mailboxes that were left out, those not read and the last line that was cut are named' {
+        & $script:NewDeleteCase -Skip @((ConvertTo-Json -Compress @{ t = 'mailbox'; address = 'd@x.test'; guid = 'g-d'; state = 'left out'; reason = 'by the operator'; hold = 'no' }), (ConvertTo-Json -Compress @{ t = 'mailbox'; address = 'e@x.test'; guid = 'g-e'; state = 'not read'; reason = 'no answer'; hold = 'no' }))
+        $path = Join-Path $script:Case.Incident.Path 'journal.jsonl'
+        $text = [System.IO.File]::ReadAllText($path)
+        $text | Should -Match '"counts":\{\}'
+        [System.IO.File]::WriteAllText($path, ($text -replace '"counts":\{\}', '"counts":{"checked":1,"messages":3}') + '{"v":1,"n":')
+        $r = & $script:Rep
+        & $script:Boxes3 $r | Should -BeLike '*d=left out,e=not checked'
+        ($r.Numbers | Where-Object { $_.Part -eq 'Search' -and $_.Name -eq 'Mailboxes not checked' }).Value | Should -Be 2
+        "$($r.Notes -join '|')" | Should -BeLike '*The last line of the journal was written only in part*'
+    }
+
+    It 'the words for one message: <Is>' -TestCases @(
+        @{ Of = @{ Copied = $true; Copy = @{ outcome = 'MOVED OR GONE' }; Deletion = $true }; Name = 'Deleted'; Is = 'not deleted, it was not at its place' }
+        @{ Of = @{ Copied = $true; Copy = @{ outcome = 'FAILED' }; Deletion = $true }; Name = 'Deleted'; Is = 'not deleted, no proven copy' }
+        @{ Of = @{ Restoring = $true; Chosen = $true; Restore = @{ outcome = 'OK'; code = 'NotRead' } }; Name = 'Restored'; Is = 'moved, not read again' }
+        @{ Of = @{ Restoring = $true; Chosen = $true; Restore = @{ outcome = 'OK'; code = '' } }; Name = 'Restored'; Is = 'restored' }
+    ) {
+        $script:RestoreNotRead | Should -Be 'NotRead'
+        (Get-ReportOutcome @Of)[$Name] | Should -Be $Is
+        & $script:NewDeleteCase
+    }
+}
+
 Describe 'What a sender has written is text' {
     BeforeEach {
         Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; Mock Write-WindowsEvent {}
@@ -258,6 +370,50 @@ Describe 'Closing an incident' {
         Get-NeverLooked -Control $c | Should -Be 1
         $c.Outcome[2].looked = $true
         Get-NeverLooked -Control $c | Should -Be 0
+        # alpha6 has written the time of its look, and no word that it has looked
+        $c.Outcome[2].looked = $false; $c.Outcome[2].at = '2026-12-25T10:00:00Z'
+        Get-NeverLooked -Control $c | Should -Be 0
+    }
+
+    It 'what was open is named: <Is>' -TestCases @(
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 } }; Is = 'nothing was open' }
+        @{ Of = @{ Delete = @{ ok = 3 } }; Is = 'the mailboxes were not checked again' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ doubt = $true } }; Is = 'the list of the mailboxes may not be complete' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ notRead = 2 } }; Is = '2 mailboxes could not be checked' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ notSought = 2 } }; Is = '2 deleted messages could not be looked for in other mailboxes' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ similar = 2 } }; Is = '2 similar messages not touched' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ leftOut = 4 } }; Is = '4 mailboxes left out by the operator' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ copies = 2 } }; Is = '2 messages in folders of quarantine copies' }
+        @{ Of = @{ Delete = @{ ok = 1; noCopy = 2 } }; Is = '2 messages not deleted without a proven copy, the mailboxes were not checked again' }
+        @{ Of = @{ Delete = @{ ok = 3; onlyFound = 1; gone = 2 }; Verify = @{ read = 3 } }; Is = '2 messages moved or deleted by others, 1 message only found in Recoverable Items' }
+        @{ Of = @{ Delete = @{ ok = 11 }; Verify = @{ read = 3 }; Restore = @{ ok = 10; failed = 1 } }; Is = '10 messages put back into the mailboxes, 1 message not restored, the mailboxes were not checked after the restore' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Restore = @{ ok = 3; odd = 1; notRead = 1 } }; Is = '3 messages put back into the mailboxes, 1 restored message not where or not as often as expected, 1 restored message not read again, the mailboxes were not checked after the restore' }
+        @{ Of = @{ Delete = @{ ok = 3 }; Verify = @{ read = 3 }; Restore = @{ gone = 2; there = 1 } }; Is = '1 message back before the restore, 2 messages not restored, the mailboxes were not checked after the restore' }
+    ) { Get-CloseText -Open (Get-CloseOpen @Of) | Should -Be $Is }
+
+    It 'the reason: <Name>' -TestCases @(
+        @{ Name = 'the longest one'; Text = 'x' * 1000; Say = '' }
+        @{ Name = 'one more'; Text = 'x' * 1001; Say = '*1001 characters, at most 1000*' }
+        @{ Name = 'characters nobody sees'; Text = "$([char]0x200B)" * 6; Say = '*nobody sees*' }
+        @{ Name = 'one that turns the line'; Text = "gone for good$([char]0x202E)"; Say = '*nobody sees*' }
+        @{ Name = 'Cyrillic'; Text = "$([char]0x044F)$([char]0x0449)$([char]0x0438)$([char]0x043A) 5"; Say = '' }
+    ) { "$(Test-CloseText -Text $Text)" | Should -BeLike $Say }
+
+    It 'nothing is checked in a closed incident: such an entry of the journal is damage' {
+        Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; Mock Write-WindowsEvent {}
+        & $script:NewDeleteCase; & $script:Delete; & $script:Check
+        $was = @(& $script:Lines)[-1]
+        & $script:Shut @{ Delete = @{ ok = 3 } }
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeNullOrEmpty
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type VERIFY -With @{ of = $was.of; plan = 1; run = $was.run; result = 'OK'; reason = ''; counts = $was.counts; file = $was.file; sha256 = $was.sha256 }
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike '*goes on with an incident that was closed'
+        Close-Incident -Incident $script:Case.Incident
+    }
+
+    It 'the lines below a restore say what was never deleted and what is not known' {
+        $of = @{ Count = @{ ok = 1; total = 1 }; Stay = 0; Quarantine = 'q'; Folder = 'f' }
+        @(Get-RestoreDetail @of -Deleted @{ failed = 1; noCopy = 2 }) | Should -Contain '3 messages of the plan were never deleted by this program'
+        @(Get-RestoreDetail @of -Deleted @{ unknown = 2 }) | Should -Contain 'Whether 2 messages of the plan were deleted is not known'
     }
 
     It 'a closed incident is never green, whatever its last check has found' {

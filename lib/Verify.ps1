@@ -185,7 +185,9 @@ function Step-PlannedLook {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][hashtable]$Work, [Parameter(Mandatory)][hashtable]$Control)
     while ($true) {
-        $address = Invoke-SearchLocked $Work { if ($Work.Queue.Count -and $Work.Silent -lt 3 -and -not $Control.Stop -and -not $Control.Lost) { $Work.Queue.Dequeue() } }
+        # Not inside the lock: $Control is another one there
+        if ($Control.Stop -or $Control.Lost) { return }
+        $address = Invoke-SearchLocked $Work { if ($Work.Queue.Count -and $Work.Silent -lt 3) { $Work.Queue.Dequeue() } }
         if (-not $address) { return }
         $found = Find-PlannedItem -Run $Run -Mailbox $address -Item @($Work.Open[$address])
         $quiet = @($found.Values | Where-Object { $_.Kind -in $script:SilentKinds }).Count -gt 0
@@ -210,7 +212,9 @@ function Find-OpenMessage {
         reasons by address of mailboxes in which they could not be looked for.
     .DESCRIPTION
         A message whose deletion the server has confirmed is answered for when it lies in Recoverable
-        Items or nowhere: then it was purged since. Any other one is looked for by its id, its MessageId and its SearchKey in its own mailbox.
+        Items. Any other one is looked for by its id, its MessageId and its SearchKey in its own mailbox.
+        A confirmed one that is nowhere there was purged, or put back and moved to somebody else: it is
+        looked for in all mailboxes too, and NotSought has those for which that cannot be done, by number.
         When it is not there, or lies in Recoverable Items and nobody knows who has put it there, its
         owner may have moved it: then its MessageId is looked for in all mailboxes. Without a whole
         MessageId that cannot be done, and what became of it is not known.
@@ -232,15 +236,20 @@ function Find-OpenMessage {
     # Bin: it lies in Recoverable Items all the same
     $unread = { param($Item, $Why) foreach ($i in $Item) { $was = $place[[int]$i.no]; $place[[int]$i.no] = [PSCustomObject]@{ Place = 'Unread'; Text = "$Why"; Kind = ''; Ids = @(); Purged = [bool]$was.Purged; Bin = $was.Place -eq 'Recoverable' } } }
     $far = New-Object System.Collections.ArrayList
+    $lost = New-Object System.Collections.ArrayList
+    $only = $Condition.MessageId -and -not ($Condition.Sender -or $Condition.Subject -or $Condition.From -or $Condition.Before -or $null -ne $Condition.HasAttachment)
+    # The search before this has looked for it in all mailboxes, however short it is
+    $sought = { param($Item) $id = "$($Item.messageId)".Trim(); $only -and $id -and $Item.cut -ne $true -and -not (Test-MessageIdCut $id) -and (Test-MessageId -Text $id -Id $Condition.MessageId) }
     $whole = { param($Item) $id = "$($Item.messageId)".Trim(); if ($id -and $Item.cut -ne $true -and -not (Test-MessageIdCut $id) -and -not (Test-MessageIdShort $id)) { $id } }
     # Whether its own mailbox is enough of an answer
     $settle = {
         param($Item)
         $p = $place[[int]$Item.no]
         $o = $Outcome[[int]$Item.no]
-        # What the server has confirmed stays deleted, also when somebody has purged it since
-        if ($p.Place -notin 'Nowhere', 'Recoverable' -or ($o.outcome -ceq 'OK' -and $o.code -cne $script:OnlyFound)) { return }
+        if ($p.Place -notin 'Nowhere', 'Recoverable') { return }
+        if ($o.outcome -ceq 'OK' -and $o.code -cne $script:OnlyFound) { if ($p.Place -eq 'Nowhere') { $null = $lost.Add($Item) }; return }
         if (& $whole $Item) { $null = $far.Add($Item) }
+        elseif (& $sought $Item) { return }
         else { & $unread $Item "$(if ($p.Place -eq 'Nowhere') { 'it is not in its mailbox any more' } else { 'it lies in Recoverable Items, but who has put it there is not known' }), and $(if ("$($Item.messageId)".Trim() -and (Test-MessageIdShort "$($Item.messageId)")) { "with a MessageId as short as $("$($Item.messageId)".Trim())" } else { 'without a whole MessageId' }) it cannot be looked for in the others" }
     }
     foreach ($r in $File.Rows) { if ($r.t -ceq 'item' -and $place[[int]$r.no]) { & $settle $r } }
@@ -265,16 +274,21 @@ function Find-OpenMessage {
         if (-not $found) { & $unread $todo[$address] 'they were not looked for, the check was ended before'; continue }
         foreach ($i in $todo[$address]) { $place[[int]$i.no] = $found[[int]$i.no]; & $settle $i }
     }
-    $r = [PSCustomObject]@{ Place = $place; Other = @{}; Unlooked = @{}; NotAsked = 0; TooShort = 0 }
+    $r = [PSCustomObject]@{ Place = $place; Other = @{}; Unlooked = @{}; NotAsked = 0; TooShort = 0; NotSought = @{} }
     $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($i in $far) { $null = $ids.Add((& $whole $i)) }
+    foreach ($i in $lost) {
+        if (& $sought $i) { continue }
+        $id = & $whole $i
+        if ($id -and ($ids.Contains($id) -or $ids.Count -lt $script:VerifyMostIds)) { $null = $ids.Add($id) } else { $r.NotSought[[int]$i.no] = $true }
+    }
     $all = New-Object 'System.Collections.Generic.HashSet[string]' $ids, ([System.StringComparer]::OrdinalIgnoreCase)
-    $only = $Condition.MessageId -and -not ($Condition.Sender -or $Condition.Subject -or $Condition.From -or $Condition.Before -or $null -ne $Condition.HasAttachment)
     $more = 0
     foreach ($i in @($File.Rows | Where-Object { $_.t -ceq 'item' }) + @(foreach ($h in $held.Values) { $h })) {
+        if ($r.NotSought[[int]$i.no] -or (& $sought $i)) { continue }
         $id = & $whole $i
         if (-not $id -and "$($i.messageId)".Trim() -and (Test-MessageIdShort "$($i.messageId)")) { $r.TooShort++ }
-        if (-not $id -or $ids.Contains($id) -or ($only -and (Test-MessageId -Text $id -Id $Condition.MessageId))) { continue }
+        if (-not $id -or $ids.Contains($id)) { continue }
         $null = $all.Add($id); $more++
     }
     if ($all.Count -le $script:VerifyMostIds) { $ids = $all } else { $r.NotAsked = $more }
@@ -313,7 +327,7 @@ function Get-VerifyResult {
         were found before and kept out of the plan, and all others are fresh: they have come since.
         What lies in Recoverable Items is not left, and neither is a copy of an incident: those are in copies.
         removed: those the server has confirmed. inBin: deleted messages of the plan that their users can recover, inPurges: those only an
-        administrator can, purged: those that are in no part of it any more. noCopyGone: messages without a copy that are not in their mailbox any more.
+        administrator can, purged: those that are nowhere any more, notSought: those that are not in their mailbox and could not be looked for in the others. noCopyGone: messages without a copy that are not in their mailbox any more.
         from and to: when the first and the last of the checked mailboxes were read.
     .PARAMETER Look
         Find-OpenMessage. What is there counts as left too, and what could not be looked for makes its
@@ -323,7 +337,7 @@ function Get-VerifyResult {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Copy, [Parameter(Mandatory)]$Look, $Scope)
-    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = $false; added = 0; addedRead = 0; notAsked = [int]$Look.NotAsked; tooShort = [int]$Look.TooShort; inBin = 0; inPurges = 0; purged = 0; noCopyGone = 0; from = ''; to = '' }
+    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = $false; added = 0; addedRead = 0; notAsked = [int]$Look.NotAsked; tooShort = [int]$Look.TooShort; notSought = [int]$Look.NotSought.Count; inBin = 0; inPurges = 0; purged = 0; noCopyGone = 0; from = ''; to = '' }
     $Place = $Look.Place
     $ids = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     $marks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -335,7 +349,7 @@ function Get-VerifyResult {
         if ($r.t -ceq 'mailbox') { continue }
         $ids["$($r.itemId)"] = "$($r.t)"
         $null = $marks.Add((& $key $r.mailbox $r.searchKey $r.messageId))
-        if (-not $of[$r.mailbox]) { $of[$r.mailbox] = @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; Open = (New-Object System.Collections.ArrayList) } }
+        if (-not $of[$r.mailbox]) { $of[$r.mailbox] = @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; NotSought = 0; Open = (New-Object System.Collections.ArrayList) } }
         $b = $of[$r.mailbox]
         $p = if ($r.no) { $Place[[int]$r.no] }
         if ($p) { $null = $b.Open.Add($r) }
@@ -344,14 +358,14 @@ function Get-VerifyResult {
         if ($Copy[[int]$r.no].outcome -ceq 'OK') { $b.Copied++ } elseif ($p.Place -in 'Nowhere', 'Recoverable') { $n.noCopyGone++ }
         $o = $Outcome[[int]$r.no]
         if ($o.outcome -cne 'OK') { continue }
-        if ($o.code -ceq $script:OnlyFound) { $b.OnlyFound++ } else { $b.Deleted++; $n.removed++; if ($p.Place -eq 'Nowhere') { $b.Purged++; $n.purged++ } }
+        if ($o.code -ceq $script:OnlyFound) { $b.OnlyFound++ } else { $b.Deleted++; $n.removed++; if ($p.Place -eq 'Nowhere') { if ($Look.NotSought.Count -and $Look.NotSought[[int]$r.no]) { $b.NotSought++ } else { $b.Purged++; $n.purged++ } } }
         if ($p.Place -eq 'Recoverable' -or $p.Bin) { if ($p.Purged) { $n.inPurges++ } else { $n.inBin++ } }
     }
     $rows = foreach ($m in @($File.Rows) + @(foreach ($a in $Scope.Added) { [PSCustomObject]@{ t = 'mailbox'; address = $a.Address; guid = $a.Guid; state = 'added'; hold = '' } })) {
         if ($m.t -cne 'mailbox') { continue }
         $address = "$($m.address)"
         $n.scope++
-        $b = if ($of[$address]) { $of[$address] } else { @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; Open = @() } }
+        $b = if ($of[$address]) { $of[$address] } else { @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; NotSought = 0; Open = @() } }
         $row = [ordered]@{ t = 'mailbox'; address = $address; state = ''; planned = $b.Planned; copied = $b.Copied; deleted = $b.Deleted; left = 0; similar = 0; recoverable = 0; reason = '' }
         if ($b.Deleted) { $n.removedIn++ }
         if ($b.Deleted -or $b.OnlyFound) { if ($m.hold -ceq 'yes') { $n.onHold++ } elseif ($m.hold -cne 'no') { $n.holdNotKnown++ } }
@@ -405,6 +419,7 @@ function Get-VerifyResult {
         } else { $n.notRead++; $why += "not checked: $(if (-not $r) { 'there is no result' } elseif ($r.State -ne 'Checked') { $r.Reason } elseif ($dark) { "what became of $(Format-Count $dark.Count message) of the plan is not known: $($dark[0])" } else { "messages of the plan could not be looked for in it: $far" })" }
         if ($b.OnlyFound) { $why += "$($b.OnlyFound) found in Recoverable Items, not confirmed by the server" }
         if ($b.Purged) { $why += "$($b.Purged) deleted by this program, purged since" }
+        if ($b.NotSought) { $row.notSought = $b.NotSought; $why += "$($b.NotSought) deleted by this program, not in the mailbox any more and could not be looked for in the others" }
         if ($copies) { $why += "$copies in a folder of quarantine copies, not touched" }
         if ($row.similar) { $why += "$($row.similar) similar, not touched" }
         $row.state = if ($row.left) { 'left' } elseif (-not $whole) { 'not checked' } elseif ($row.similar) { 'similar' } else { 'clean' }

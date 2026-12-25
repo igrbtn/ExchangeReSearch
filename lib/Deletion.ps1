@@ -798,7 +798,8 @@ function Get-DeleteState {
         State of a deletion and of the check after it with the texts of docs/design.md, section 3: State,
         Text, Level, CanStop, CanCheck, CanContinue with ContinueText, CanVerify with VerifyText, and
         CanShowSimilar. Ok, the green one, is there only once: nothing is left, everything was read,
-        nothing is unknown, nothing similar and no other copy is there, nothing was left out.
+        nothing is unknown, nothing similar and no other copy is there, nothing was left out, and every
+        deleted message was found in Recoverable Items or looked for in all mailboxes.
     .PARAMETER Count
         Get-DeleteCount.
     .PARAMETER Phase
@@ -845,17 +846,19 @@ function Get-DeleteState {
         $r.Text = "Not finished: $(Format-Count $v.left message) $(if ($v.left -eq 1) { 'is' } else { 'are' }) left in $(Format-Count $v.leftIn mailbox)$(if ($v.notRead) { ", $($v.notRead) could not be checked" })"
         return $r
     }
-    if ($v.notRead -or $c.unknown -or $v.doubt -or $v.tooShort) {
+    if ($v.notRead -or $c.unknown -or $v.doubt) {
         $r.State = 'Not proven'
         if ($v.notRead) { $r.VerifyText = 'Retry unchecked' }
-        $r.Text = "0 left in $(Format-Count $v.read mailbox)$(if ($v.notRead) { ", $($v.notRead) could not be checked" })$(if ($c.unknown) { ", what became of $(Format-Count $c.unknown message) is not known" })$(if ($v.doubt) { '. The list of the mailboxes may not be complete' })$(if ($v.tooShort) { ". $(Format-Count $v.tooShort message) could not be looked for in other mailboxes: the MessageId is too short" })"
+        $r.Text = "0 left in $(Format-Count $v.read mailbox)$(if ($v.notRead) { ", $($v.notRead) could not be checked" })$(if ($c.unknown) { ", what became of $(Format-Count $c.unknown message) is not known" })$(if ($v.doubt) { '. The list of the mailboxes may not be complete' })"
         return $r
     }
     # Nothing of the plan lies there any more: there is nothing to try again
     $r.CanContinue = $false
-    if ($v.similar) { $r.State = 'Done, similar left'; $r.Text = "0 left. $(Format-Count $v.similar message) with a similar MessageId $(if ($v.similar -eq 1) { 'was' } else { 'were' }) not touched"; return $r }
-    if ($v.copies) { $r.State = 'Done, copies left'; $r.Level = ''; $r.Text = "0 left. $(Format-Count $v.copies message) in folders of quarantine copies $(if ($v.copies -eq 1) { 'was' } else { 'were' }) not touched$(if ($v.leftOut) { ". $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator" })"; return $r }
-    if ($v.leftOut) { $r.State = 'Done, partial scope'; $r.Level = ''; $r.Text = "0 left in the checked mailboxes. $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator"; return $r }
+    $far = if ($v.notSought) { ". $(Format-Count $v.notSought 'deleted message') could not be looked for in other mailboxes" }
+    if ($v.similar) { $r.State = 'Done, similar left'; $r.Text = "0 left. $(Format-Count $v.similar message) with a similar MessageId $(if ($v.similar -eq 1) { 'was' } else { 'were' }) not touched$far"; return $r }
+    if ($v.copies) { $r.State = 'Done, copies left'; $r.Level = ''; $r.Text = "0 left. $(Format-Count $v.copies message) in folders of quarantine copies $(if ($v.copies -eq 1) { 'was' } else { 'were' }) not touched$(if ($v.leftOut) { ". $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator" })$far"; return $r }
+    if ($v.leftOut) { $r.State = 'Done, partial scope'; $r.Level = ''; $r.Text = "0 left in the checked mailboxes. $(Format-Count $v.leftOut mailbox) $(if ($v.leftOut -eq 1) { 'was' } else { 'were' }) left out by the operator$far"; return $r }
+    if ($far) { $r.State = 'Done, not all looked for'; $r.Level = ''; $r.Text = "0 left where they were$far"; return $r }
     $r.State = 'Done'; $r.Level = 'Ok'; $r.Text = "$(@(if ($sure -or -not $c.onlyFound) { "Removed: $(Format-Count $sure message) from $(Format-Count $v.removedIn mailbox)" }; if ($c.onlyFound) { "$(Format-Count $c.onlyFound message) found in Recoverable Items" }) -join ', '), 0 left"
     $r
 }
@@ -874,6 +877,8 @@ function Get-DeleteDetail {
         if ($from -and "$to".Substring(0, 10) -ceq $from.Substring(0, 10)) { $to = & $time $v.to 'HH:mm' }
         "Checked$(if ($from) { " from $from to $to" }): $($v.read) of $(Format-Count $v.scope mailbox) $(if ($Unit) { "in $Unit" } else { 'of the organization' }), with their archives. Not in it: the quarantine and public folders"
         if ($v.notAsked) { "The other mailboxes were not searched for $(Format-Count $v.notAsked message) by the MessageId: that is done for at most $script:VerifyMostIds different ones" }
+        if ($v.notSought) { "$(Format-Count $v.notSought 'deleted message') $(& $many $v.notSought 'is' 'are') in no part of $(& $many $v.notSought 'its' 'their') mailbox any more: purged, or put back and moved to somebody else. $(& $many $v.notSought 'It' 'They') could not be looked for in the other mailboxes: the MessageId is missing, cut off or too short, or there were more than $script:VerifyMostIds" }
+        if ($v.tooShort) { "$(Format-Count $v.tooShort message) $(& $many $v.tooShort 'has' 'have') a MessageId that is too short to be looked for in other mailboxes" }
         if ($v.added) { "$(Format-Count $v.added mailbox) $(& $many $v.added 'has' 'have') come since the search, $([int]$v.addedRead) of them $(& $many ([int]$v.addedRead) 'was' 'were') checked too" }
     }
     if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not deleted, the reason is in the list of the messages" }
@@ -900,7 +905,7 @@ function Get-DeleteDetail {
             if ($v.inBin) { "Users can still recover $($v.inBin) of ${all}: the check has found $(& $many $v.inBin 'it' 'them') in Recoverable Items" }
             if ($v.inPurges) { "$($v.inPurges) of $all $(& $many $v.inPurges 'lies' 'lie') in the part of Recoverable Items that users do not see: only an administrator can recover $(& $many $v.inPurges 'it' 'them')" }
             if ($v.purged) { "$($v.purged) of $all $(& $many $v.purged 'is' 'are') not in Recoverable Items any more: deleted by this program, purged since" }
-            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged
+            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged - [int]$v.notSought
             if ($none -gt 0) { "$none of $all $(& $many $none 'was' 'were') not found in Recoverable Items$(if ($v.notRead) { ', and not every mailbox was read' })" }
         }
         "To bring messages back press Restore. The copies are in $Quarantine, folder $Folder"
