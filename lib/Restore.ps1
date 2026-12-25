@@ -55,8 +55,8 @@ function Get-PlannedPlace {
         # What a plan has left out was not deleted by it
         if ($line -match '"t":"skipped"') { continue }
         $key = if ($line -match '"searchKey":"([^"\\]+)"') { $Matches[1] }
-        # An apostrophe in an address is written as \u0027
-        if ($key) { if ($Mine.ContainsKey($key)) { $null = $named.Add(@($key, $(if ($line -match '"mailbox":"([^"]+)"') { [regex]::Unescape($Matches[1]) }))) }; continue }
+        # An apostrophe in an address is written as \u0027. Always text: 5.1 fails at Add with $null in an array
+        if ($key) { if ($Mine.ContainsKey($key)) { $null = $named.Add(@($key, "$(if ($line -match '"mailbox":"([^"]+)"') { [regex]::Unescape($Matches[1]) })")) }; continue }
         if ($line -match '"address":"([^"]+)"') { $box = [regex]::Unescape($Matches[1]); if ($line -match '"guid":"([^"]+)"') { $guids[$box] = $Matches[1] } }
     }
     foreach ($n in $named) { foreach ($m in $Mine[$n[0]]) { if (-not $n[1] -or $n[1] -eq $m.Mailbox -or ($m.Guid -and "$($guids[$n[1]])" -eq $m.Guid)) { $m.No } } }
