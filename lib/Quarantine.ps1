@@ -981,7 +981,8 @@ function Complete-PlanCopy {
     $number = Get-NextFileNumber -Path $Run.Incident.Path -Kind 'copies'
     $path = Get-IncidentFilePath -Path $Run.Incident.Path -Kind 'copies' -Number $number
     $counts = Get-CopyCount -Control $c
-    $c.Sha256 = Write-IncidentFile -Path $path -Kind 'copies' -Fact ([ordered]@{ incident = $File.Fact.incident; plan = $Run.Plan; run = $Run.Number; planSha256 = $File.Sha256; quarantine = $Run.Quarantine; folder = $Run.Name; counts = $counts; inFolder = $c.InFolder; inList = $c.InList }) -Line ([string[]]@(foreach ($i in $c.Rows) { ConvertTo-CopyText -Item $i -Outcome $c.Outcome[[int]$i.no] }))
+    # From the plan itself: the rows of the window are without MessageId and SearchKey
+    $c.Sha256 = Write-IncidentFile -Path $path -Kind 'copies' -Fact ([ordered]@{ incident = $File.Fact.incident; plan = $Run.Plan; run = $Run.Number; planSha256 = $File.Sha256; quarantine = $Run.Quarantine; folder = $Run.Name; counts = $counts; inFolder = $c.InFolder; inList = $c.InList }) -Line ([string[]]@(foreach ($i in $File.Rows) { if ($i.t -ceq 'item') { ConvertTo-CopyText -Item $i -Outcome $c.Outcome[[int]$i.no] } }))
     $c.File = Split-Path $path -Leaf
     $result = if (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($c.Ok -eq $c.Total -and $c.InFolder -eq $c.InList) { 'OK' } else { 'INCOMPLETE' }
     $null = Add-IncidentEntry -Incident $Run.Incident -Type COPIES -With @{ plan = $Run.Plan; run = $Run.Number; check = [bool]$Check; result = $result; reason = $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason } else { '' }); file = $c.File; sha256 = $c.Sha256; counts = $counts; inFolder = $c.InFolder; inList = $c.InList }

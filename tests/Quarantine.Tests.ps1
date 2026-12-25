@@ -803,6 +803,24 @@ Describe 'An answer that is lost, and a program that dies' {
         & $script:Uploads | Should -Be 4
     }
 
+    It 'a quarantine that refuses the question for its folder has answered: the others go on' {
+        & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
+        & $script:Poison '00002*'
+        $script:Hook.GetFolder = { 'ErrorAccessDenied' }
+        & $script:Run
+        & $script:Outcomes | Should -Be 'OK UNKNOWN:TimedOut OK OK'
+        $script:Case.Control.Lost | Should -Be ''
+        @($script:Calls | Where-Object { $_ -eq 'GetFolder quar' }).Count | Should -Be 1
+    }
+
+    It 'the question whether the quarantine is silent waits 30 s at most: <Has>' -TestCases @(@{ Has = 100; Is = 30 }, @{ Has = 202; Is = 30 }, @{ Has = 10; Is = 10 }) {
+        $script:Waits = @()
+        Mock Invoke-EwsRequest { $script:Waits += $Connection.TimeoutSec; throw (New-EwsFailure -Kind TimedOut -Text 'no answer') }
+        $run = @{ Connection = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx' -TimeoutSec $Has; Quarantine = 'quar@x.test'; FolderId = 'Q1' }
+        Test-QuarantineSilent -Run $run | Should -Be 'no answer'
+        "$($script:Waits -join ',') $($run.Connection.TimeoutSec)" | Should -Be "$Is $Has"
+    }
+
     It 'Continue takes the messages that were not started before those that are not known' {
         & $script:NewCase @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
         & $script:Poison '00002*'

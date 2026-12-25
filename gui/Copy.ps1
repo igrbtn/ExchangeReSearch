@@ -317,7 +317,17 @@ function Show-PlanCopy {
     if ($c.Drawn -eq $c.Control.Changes -or [datetime]::UtcNow -lt $c.NextDraw) { return }
     # Not together with what has just been pressed or has just ended. A tick that was posted
     # meanwhile would follow at once, before the window has answered anybody
-    if (-not $c.Later -and $c.Control.Total -gt $script:CopyAtOnce) { $c.Later = $true; $c.NextDraw = [datetime]::UtcNow.AddMilliseconds(400); return }
+    if (-not $c.Later -and $c.Control.Total -gt $script:CopyAtOnce) {
+        $c.Later = $true; $c.NextDraw = [datetime]::UtcNow.AddMilliseconds(400)
+        # Until then the rows of another plan must not stand under the name of this one
+        if ($script:App.Incident.CopiesOf -and $script:App.Incident.CopiesOf -cne $r.Plan.Sha256) {
+            Set-GridTable -Grid $ui.GridCopies
+            Set-GridTable -Grid $ui.GridNumbers
+            $ui.LblPlanInfo.Text = ''
+            $script:App.Incident.CopiesOf = ''
+        }
+        return
+    }
     $c.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $changes = $c.Control.Changes
@@ -338,6 +348,7 @@ function Show-PlanCopy {
     $ui.LblPlanInfo.Text = if ($ready.Total -gt $ready.Count) { "Only $($ready.Count) of $($ready.Total) are shown, the exported list has all" } else { '' }
     Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-CopyNumber -Control $c.Control -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))
     $c.Drawn = $changes
+    $script:App.Incident.CopiesOf = $r.Plan.Sha256
     if ($runs) { $c.NextDraw = [datetime]::UtcNow.AddMilliseconds([math]::Max(2000, 20 * $watch.ElapsedMilliseconds)) }
 }
 

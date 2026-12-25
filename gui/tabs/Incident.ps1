@@ -31,6 +31,8 @@ function Initialize-IncidentTab {
         Filling = $false
         # gui/Plan.ps1: the folder and the plan, the incidents left unfinished, the one that is being opened
         Record = New-IncidentRecord; Unfinished = $null; Opening = $null; Quarantine = $null
+        # SHA-256 of the plan whose copies the table shows
+        CopiesOf = ''
     }
     foreach ($text in $script:IncidentChoice.Keys) { [void]$ui.CmbShow.Items.Add($text) }
     $ui.CmbShow.SelectedItem = 'With the message'

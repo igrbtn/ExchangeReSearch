@@ -237,7 +237,55 @@ Describe 'While it copies and after it' {
             & $again | Should -Be 0
             Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 1 -Outcome FAILED -Reason 'x')
             & $again | Should -Be 1
+            # Only the reason is another one
+            $script:Tab.GridCopies.Items = @()
+            & $again | Should -Be 0
+            Set-CopyOutcome -Control $c.Control -Outcome (New-CopyOutcome -No 1 -Outcome FAILED -Reason 'y')
+            & $again | Should -Be 1
+            $script:Tab.GridCopies.Items[0]['Reason'] | Should -Be 'y'
         } finally { $script:CopyMostRows = $most; $script:CopyAtOnce = $once; $script:CopyMostRunning = $running; $c.Phase = 'Ended' }
+    }
+
+    It 'the list of the copies names also the messages that were never read: <Name>' -TestCases @(
+        @{ Name = 'gone'; Do = { $script:Mail.RemoveAt(2) }; Is = 'OK,OK,MOVED OR GONE' }
+        @{ Name = 'not started after Stop'; Do = { $script:Hook.ExportItems = { & $script:Click 'BtnStopCopy' } }; Is = 'OK,NOT STARTED,NOT STARTED' }
+        @{ Name = 'refused before it was read'; Do = { $script:Hook.GetItem = { param($Who) if ($Who -like 'b@*') { 'ErrorAccessDenied' } } }; Is = 'OK,OK,FAILED' }
+    ) {
+        & $script:Ready
+        & $script:Ask
+        & $Do
+        & $script:DoRun
+        $r = $script:App.Incident.Record
+        $c = $r.Copy.Control
+        $list = @((Read-IncidentFile -Path (Join-Path $r.Folder.Path $c.File) -Kind 'copies' -Sha256 $c.Sha256).Rows)
+        ($list | ForEach-Object outcome) -join ',' | Should -Be $Is
+        $of = { param($Rows) @($Rows | ForEach-Object { "$($_.no) $($_.mailbox) $($_.folder) $($_.messageId) $($_.searchKey)" }) -join ', ' }
+        & $of $list | Should -BeExactly (& $of @((Read-IncidentFile -Path $r.Plan.Path -Kind 'plan' -Sha256 $r.Plan.Sha256).Rows | Where-Object t -CEQ 'item'))
+        foreach ($l in $list) { $l.messageId | Should -Be '<a@x.test>'; $l.searchKey | Should -Not -BeNullOrEmpty }
+    }
+
+    It 'while the table is put off, the rows of another plan do not stand under the name of this one' {
+        & $script:Ready
+        & $script:Ask
+        & $script:DoRun
+        $r = $script:App.Incident.Record
+        $r.Copy.Control.Rows.Count | Should -Be 3
+        $once = $script:CopyAtOnce
+        try {
+            $script:CopyAtOnce = 2
+            $script:Tab.LblPlanInfo.Text = 'Only 3 of 9 are shown'
+            # Continue of the same plan keeps them
+            $r.Copy = New-CopyRecord -Control $r.Copy.Control -Run 2
+            Show-Incident
+            "$($r.Copy.Later) $($script:Tab.GridCopies.Items.Count) $($script:Tab.LblPlanInfo.Text)" | Should -Be 'True 3 Only 3 of 9 are shown'
+            $r.Copy = New-CopyRecord -Control $r.Copy.Control -Run 1
+            $r.Plan.Sha256 = 'f' * 64
+            Show-Incident
+            "$($r.Copy.Later) $($script:Tab.GridCopies.Items.Count) $($script:Tab.GridNumbers.Items.Count) '$($script:Tab.LblPlanInfo.Text)'" | Should -Be "True 0 0 ''"
+            $r.Copy.NextDraw = [datetime]::MinValue
+            & $script:App.Tabs[0].Tick
+            $script:Tab.GridCopies.Items.Count | Should -Be 3
+        } finally { $script:CopyAtOnce = $once }
     }
 
     It 'Copy incomplete: named, red, and Retry copy asks for the rest only' {
