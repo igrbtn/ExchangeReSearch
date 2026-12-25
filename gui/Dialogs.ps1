@@ -61,12 +61,21 @@ function Export-ShownData {
     } catch { Set-ShellStatus "Export error: $_" }
 }
 
+function Test-AskedNumber {
+    # Whether the question on the screen asks for no number, or has it typed: these digits and nothing else
+    [CmdletBinding()]
+    param()
+    $want = $script:App.Asked.Number
+    -not $want -or "$($script:App.Ui.Question.TxtNumber.Text)".Trim() -ceq $want
+}
+
 function Show-Question {
     <#
     .SYNOPSIS
         Ask the operator and wait for the answer: whether the button Yes was pressed. Not from the
         callback of a job, see Show-Message. Question: Title, Heading, Rows (Name, Text, Level),
-        Note, Yes and No; without Yes there is nothing to agree to.
+        Note, Yes and No; without Yes there is nothing to agree to. With Number the operator has to
+        type exactly that before Yes can be pressed, and Enter still means No.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Question)
@@ -80,7 +89,13 @@ function Show-Question {
     # Enter and Escape are No, wherever the focus is
     [void]$ui.BtnNo.Focus()
     $ui.BtnYes.Visibility = if ($Question.Yes) { 'Visible' } else { 'Collapsed' }
-    $script:App.Asked = @{ Window = $window; Yes = $false }
-    $ui.BtnYes.Add_Click({ $script:App.Asked.Yes = $true; $script:App.Asked.Window.Close() })
+    $script:App.Asked = @{ Window = $window; Yes = $false; Number = "$($Question.Number)" }
+    $ui.AreaNumber.Visibility = if ($Question.Yes -and $Question.Number) { 'Visible' } else { 'Collapsed' }
+    if ($Question.Number) {
+        $ui.BtnYes.IsEnabled = $false
+        $ui.TxtNumber.Add_TextChanged({ $script:App.Ui.Question.BtnYes.IsEnabled = Test-AskedNumber })
+        [void]$ui.TxtNumber.Focus()
+    }
+    $ui.BtnYes.Add_Click({ if (Test-AskedNumber) { $script:App.Asked.Yes = $true; $script:App.Asked.Window.Close() } })
     try { [void]$window.ShowDialog(); [bool]$script:App.Asked.Yes } finally { $script:App.Asked = $null }
 }

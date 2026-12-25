@@ -4,9 +4,9 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
     . (Join-Path $PSScriptRoot 'PlanStandIns.ps1')
 }
@@ -435,12 +435,12 @@ Describe 'The page of a plan' {
         & $script:State | Should -BeLike 'The plan is out of date*'
     }
 
-    It 'delete is off and says why' {
+    It 'restore is off and says why' {
         $xml = [xml][System.IO.File]::ReadAllText((Join-Path $script:GuiRoot 'xaml/Incident.xaml'))
-        $b = @($xml.SelectNodes("//*[local-name()='Button'][@Content='Delete from the mailboxes...']"))
+        $b = @($xml.SelectNodes("//*[local-name()='Button'][@Content='Restore...']"))
         $b.Count | Should -Be 1
         $b[0].IsEnabled | Should -Be 'False'
-        $xml.OuterXml | Should -Match 'Not available in this version: it copies to the quarantine and deletes nothing'
+        $xml.OuterXml | Should -Match 'Not available in this version. Deleted messages are in Recoverable Items of their mailboxes, their copies in the quarantine'
     }
 }
 

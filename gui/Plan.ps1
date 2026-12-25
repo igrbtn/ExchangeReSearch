@@ -5,7 +5,7 @@
 .DESCRIPTION
     The entry in the journal of the incident comes before the action, docs/design.md, section 7.
     Opening an incident reads its folder and nothing else: it asks no server.
-    Nothing here copies or deletes a message: the copy is in gui/Copy.ps1.
+    Nothing here copies or deletes a message: that is in gui/Copy.ps1 and gui/Delete.ps1.
 #>
 
 # Mailboxes left out of a plan that the logs name. The plan itself has them all
@@ -24,6 +24,8 @@ function New-IncidentRecord {
         Plan = $null; Making = $null
         # gui/Copy.ps1: the copies of the plan, and the checks and the question before them
         Copy = $null; Asking = $null
+        # gui/Delete.ps1: the deletion of the plan and the check after it
+        Delete = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
         # The page says how old the results are: once a minute anew
@@ -146,6 +148,7 @@ function Close-IncidentRecord {
     param([string]$Reason = 'New search')
     $r = $script:App.Incident.Record
     Stop-IncidentPlan -Reason $Reason
+    Stop-VerifyNow -Reason $Reason
     if ($r.Folder) {
         if ($r.Folder.Lock -and -not $r.Folder.Damage) { try { $null = Add-IncidentEntry -Incident $r.Folder -Type CLOSED -With @{ reason = $Reason } } catch { Write-AsyncLog ERROR "$_" } }
         Close-Incident -Incident $r.Folder
@@ -245,6 +248,8 @@ function Complete-IncidentPlan {
             }
             $c = $f.counts
             Write-ShellLog -Action 'Plan' -Target $Making.Target -Result OK -Details "$((Get-PlanState -Fact $f).Text); on hold $($c.onHold); hold not known $($c.holdNotKnown); not read $($c.notRead); left out $($c.leftOut); calendar entries $($c.calendar), of other meetings $($c.calendarHeld); not mail $($c.notMail); similar $($c.similar); held back $($c.heldBack); in Recoverable Items $($c.recoverable); SHA-256 $($Plan.Sha256)"
+            # Where the operator cannot change it. Without its source nothing is written: the page Delete says so
+            $null = Write-WindowsEvent -Kind PLAN -Text "$($Making.Target). $((Get-PlanState -Fact $f).Text). Searched for: $($f.text). Operator $($f.operator). SHA-256 of the plan $($Plan.Sha256)."
         } catch { $Failure = "$_" }
     }
     if ($Failure) {
@@ -402,6 +407,7 @@ function Show-IncidentPlan {
         if ($c.notRead) { "$(Format-Count $c.notRead mailbox) could not be checked: the message may be there too" }
         if ($c.heldBack) { "$(Format-Count $c.heldBack message) held back: only the beginning of the MessageId is known" }
         if ($c.calendarHeld) { "$(Format-Count $c.calendarHeld 'calendar entry') held back: somebody else than the sender of the invitation has called the meeting. Export list names them" }
+        if ($c.copies) { "$(Format-Count $c.copies message) not in the plan: in a mailbox that was a quarantine before, or in a folder of quarantine copies. Nothing is deleted there" }
         if ($c.notMail) { "$(Format-Count $c.notMail message) not in the plan: a contact, a task or the like, not mail" }
         if ($c.leftOut) { "$(Format-Count $c.leftOut mailbox) left out by you with $(Format-Count $c.leftOutMessages message)$(if ($c.leftOutNotRead) { ", $($c.leftOutNotRead) of them could not be checked" })" }
         if ($c.recoverable) { "$(Format-Count $c.recoverable message) in Recoverable Items not in the plan: this version leaves them there" }
@@ -433,6 +439,7 @@ function Export-IncidentPlan {
     param()
     $p = Get-OpenPlan
     if (-not $p) { return }
+    if ($script:App.Incident.Record.Delete) { Export-PlanDeletion; return }
     if ($script:App.Incident.Record.Copy) { Export-PlanCopy; return }
     try {
         $path = Get-SavePath -DefaultName "$($p.Fact.incident)-plan-$($p.Number)"
@@ -561,8 +568,15 @@ function Complete-IncidentOpen {
         $r.Copy = New-CopyRecord -Control $Answer.Copy -Run $story.Copy.Run
         $r.Copy.Ended = [bool]$story.Copy.End
         $r.Copy.Reason = $Answer.Copy.Reason
+        $r.Copy.At = $story.Copy.At
         # It has been begun, so its time says nothing any more
         $story.Expired = ''
+    }
+    if ($Answer.Delete) {
+        $r.Delete = New-DeleteRecord -Control $Answer.Delete -Run $story.Delete.Run
+        $r.Delete.Reason = $Answer.Delete.Reason
+        $r.Delete.Verify = $Answer.Verify
+        if ($Answer.Verify) { $r.Delete.Show = 'Mailboxes' }
     }
     if ($story.Plan) {
         $path = Join-Path $folder.Path (Split-Path "$($story.Plan.file)" -Leaf)
@@ -616,7 +630,8 @@ function Show-IncidentArea {
     $plan = $r.View -eq 'Plan' -and $r.Plan
     $old = -not $plan -and $script:App.Search.Incident.Phase -eq 'Draft' -and $list -and (@($list.Rows).Count + @($list.Errors).Count) -gt 0
     $ui.GridPlan.Visibility = if ($r.Copy) { 'Collapsed' } else { 'Visible' }
-    $ui.GridCopies.Visibility = if ($r.Copy) { 'Visible' } else { 'Collapsed' }
+    $ui.GridCopies.Visibility = if ($r.Copy -and -not $r.Delete) { 'Visible' } else { 'Collapsed' }
+    if (-not $r.Delete) { foreach ($name in 'GridDeletions', 'GridVerify', 'BtnSwitch') { $ui[$name].Visibility = 'Collapsed' } }
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }

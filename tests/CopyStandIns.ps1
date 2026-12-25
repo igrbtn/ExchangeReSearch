@@ -5,13 +5,22 @@
 # Mail: Id, Mailbox, Folder, Mid, Key, Class, Mime, Change. Quar: Folders (id -> Name, Above) and
 # Items of the quarantine. Hook: operation -> scriptblock, run with the request; what it returns
 # is done: 'lost' (carried out, no answer), 'silent' (nothing done, no answer), 'dead' (carried
-# out, and the program is gone at that moment), a response code, or a changed Mime with 'mime:'
+# out, and the program is gone at that moment), a response code, or a changed Mime with 'mime:'.
+# For DeleteItem also 'few' (carried out, one answer less), 'odd:Error...' (every second message is
+# refused) and 'fault:Error...'. A deleted message has a new id and lies in Recoverable Items
 $script:NewCopyBox = {
     $script:Mail = New-Object System.Collections.ArrayList
     $script:Quar = @{ Address = 'quar@x.test'; Folders = [ordered]@{}; Items = New-Object System.Collections.ArrayList; Next = 0; Hierarchy = 'true'; Contents = 'true' }
     $script:Hook = @{}
     $script:Calls = New-Object System.Collections.ArrayList
     $script:Dead = $null
+    $script:Deleted = New-Object System.Collections.ArrayList
+    # Folders of every other mailbox: id -> Root, Name
+    $script:Places = [ordered]@{
+        F1 = @{ Root = 'msgfolderroot'; Name = 'Inbox' }; F2 = @{ Root = 'msgfolderroot'; Name = '2026' }; FC = @{ Root = 'msgfolderroot'; Name = 'INC-2026-0007 plan 001 0123456789AB' }
+        R1 = @{ Root = 'recoverableitemsroot'; Name = 'Deletions' }; RV = @{ Root = 'recoverableitemsroot'; Name = 'Versions' }
+        A1 = @{ Root = 'archivemsgfolderroot'; Name = 'Old' }; AR = @{ Root = 'archiverecoverableitemsroot'; Name = 'Deletions' }
+    }
 }
 $script:AddMail = {
     param([string]$Mailbox, [string]$Id, [hashtable]$With = @{})
@@ -26,6 +35,7 @@ $script:AnswerCopy = {
     $name = $op.LocalName
     $who = Get-EwsText $ask '//t:SmtpAddress'
     $quar = $who -eq $script:Quar.Address
+    if ($name -ceq 'DeleteItem' -and $quar) { throw 'the quarantine was asked to delete' }
     $null = $script:Calls.Add("$name $($who -replace '@.*')")
     $what = if ($script:Hook[$name]) { & $script:Hook[$name] $who $ask }
     if ($what -ceq 'silent') { throw (New-EwsFailure -Kind TimedOut -Text 'the server did not answer in time') }
@@ -36,7 +46,48 @@ $script:AnswerCopy = {
         $id = @(Get-EwsNode $op './/t:ItemId')[0].GetAttribute('Id')
         foreach ($m in $(if ($quar) { $script:Quar.Items } else { $script:Mail })) { if ($m.Id -ceq $id -and ($quar -or $m.Mailbox -eq $who)) { return $m } }
     }
-    $answers = if ("$what" -clike 'Error*') { & $one '' $what }
+    if ("$what" -clike 'fault:*') { return [PSCustomObject]@{ Status = 500; Type = 'text/xml'; Body = [System.Text.Encoding]::UTF8.GetBytes((& $script:Fault "$what".Substring(6))); Certificate = $null } }
+    $page = { param($List, $All) & $one "<m:RootFolder IndexedPagingOffset=`"$(@($All).Count)`" TotalItemsInView=`"$(@($All).Count)`" IncludesLastItemInRange=`"true`"><t:$List>$(@($All) -join '')</t:$List></m:RootFolder>" }
+    $answers = if ($name -ceq 'DeleteItem') {
+        $k = 0
+        foreach ($n in Get-EwsNode $op './/t:ItemId') {
+            $k++
+            $m = @($script:Mail | Where-Object { $_.Id -ceq $n.GetAttribute('Id') -and $_.Mailbox -eq $who })[0]
+            $null = $script:Deleted.Add("$($who -replace '@.*') $($n.GetAttribute('Id'))")
+            if (-not $m) { & $one '' 'ErrorItemNotFound'; continue }
+            if ("$what" -clike 'Error*') { & $one '' $what; continue }
+            if ("$what" -clike 'odd:*' -and $k % 2) { & $one '' "$what".Substring(4); continue }
+            $m.Id = "$($m.Id)-r"; $m.Folder = $(if ($m.Folder -like 'A*') { 'AR' } else { 'R1' }); $m.Change = "$($m.Change)-r"
+            if ($what -cne 'few' -or $k -gt 1) { & $one '' }
+        }
+    }
+    elseif ("$what" -clike 'Error*') { & $one '' $what }
+    elseif (-not $quar -and $name -ceq 'FindFolder') {
+        $root = @(Get-EwsNode $op 'm:ParentFolderIds/*')[0].GetAttribute('Id')
+        & $page 'Folders' @(foreach ($id in $script:Places.Keys) { $f = $script:Places[$id]; if ($f.Root -ceq $root) { "<t:Folder><t:FolderId Id=`"$id`"/><t:ParentFolderId Id=`"TOP`"/><t:DisplayName>$(& $x $f.Name)</t:DisplayName></t:Folder>" } })
+    }
+    elseif (-not $quar -and $name -ceq 'FindItem') {
+        $mids = @(Get-EwsNode $op ".//t:Contains[t:FieldURI/@FieldURI='message:InternetMessageId']/t:Constant" | ForEach-Object { $_.Value })
+        $keys = @(Get-EwsNode $op ".//t:IsEqualTo[t:ExtendedFieldURI/@PropertyId='35']//t:Constant" | ForEach-Object { $_.Value })
+        foreach ($root in Get-EwsNode $op 'm:ParentFolderIds/*') {
+            & $page 'Items' @(foreach ($m in $script:Mail) {
+                if ($m.Mailbox -ne $who -or $m.Folder -cne $root.GetAttribute('Id')) { continue }
+                if ($mids -and -not @($mids | Where-Object { "$($m.Mid)".IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { continue }
+                if ($keys -and "$($m.Meet)" -cnotin $keys) { continue }
+                $kind = if ($m.Class -like 'IPM.Appointment*') { 'CalendarItem' } else { 'Message' }
+                $meet = if ($m.Meet) { "<t:ExtendedProperty><t:ExtendedFieldURI PropertySetId=`"x`" PropertyId=`"35`"/><t:Value>$($m.Meet)</t:Value></t:ExtendedProperty>" }
+                "<t:$kind><t:ItemId Id=`"$($m.Id)`" ChangeKey=`"$($m.Change)`"/><t:ParentFolderId Id=`"$($m.Folder)`"/><t:ItemClass>$($m.Class)</t:ItemClass>$meet<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>$($m.Key)</t:Value></t:ExtendedProperty><t:InternetMessageId>$(& $x $m.Mid)</t:InternetMessageId></t:$kind>"
+            })
+        }
+    }
+    elseif (-not $quar -and $name -ceq 'GetItem' -and @(Get-EwsNode $op './/t:IncludeMimeContent').Count -eq 0) {
+        foreach ($n in Get-EwsNode $op './/t:ItemId') {
+            $m = @($script:Mail | Where-Object { $_.Id -ceq $n.GetAttribute('Id') -and $_.Mailbox -eq $who })[0]
+            if (-not $m) { & $one '<m:Items/>' 'ErrorItemNotFound'; continue }
+            $mid = if ($m.Mid) { "<t:InternetMessageId>$(& $x $m.Mid)</t:InternetMessageId>" }
+            & $one "<m:Items><t:Message><t:ItemId Id=`"$($m.Id)`" ChangeKey=`"$($m.Change)`"/><t:ParentFolderId Id=`"$($m.Folder)`"/><t:ItemClass>$($m.Class)</t:ItemClass><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=`"0x300b`"/><t:Value>$($m.Key)</t:Value></t:ExtendedProperty>$mid</t:Message></m:Items>"
+        }
+    }
     else {
         switch -CaseSensitive ($name) {
             'GetFolder' { & $one "<m:Folders><t:Folder><t:FolderId Id=`"TOP`"/><t:EffectiveRights><t:CreateContents>$($script:Quar.Contents)</t:CreateContents><t:CreateHierarchy>$($script:Quar.Hierarchy)</t:CreateHierarchy></t:EffectiveRights></t:Folder></m:Folders>" }

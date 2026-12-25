@@ -5,7 +5,7 @@
     rows of its tables.
 .DESCRIPTION
     No controls and no server here. A level is a name: Working (blue), Warning (yellow) or
-    nothing (grey). Nothing of this version is green: only a proven deletion will be.
+    nothing (grey). No search is green: only a proven deletion is (Get-DeleteState).
 #>
 
 function Format-Count {

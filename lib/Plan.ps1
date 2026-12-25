@@ -10,7 +10,7 @@
     whoever can write the folder can write a new sum too.
 #>
 
-$script:ProgramVersion = '2.0.0-alpha5'
+$script:ProgramVersion = '2.0.0-alpha6'
 # Properties of this many mailboxes are read one by one, of more with the whole list
 $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid
@@ -115,7 +115,7 @@ function Get-PlanState {
     $until = (ConvertTo-UtcTime $Fact.until).ToLocalTime().ToString('HH:mm', [cultureinfo]::InvariantCulture)
     # Something may be left when all of this is deleted: not all is well
     $c = $Fact.counts
-    $open = $c.notRead -or $c.heldBack -or $c.leftOut -or $c.notMail -or $c.calendarHeld -or "$($Fact.doubt)"
+    $open = $c.notRead -or $c.heldBack -or $c.leftOut -or $c.notMail -or $c.calendarHeld -or $c.copies -or "$($Fact.doubt)"
     [PSCustomObject]@{ State = 'Plan ready'; Text = "$(Format-Count $Fact.counts.messages message) in $(Format-Count $Fact.counts.mailboxes mailbox). Valid until $until"; Level = $(if ($open) { 'Warning' } else { 'Working' }) }
 }
 
@@ -391,15 +391,18 @@ function New-PlanContent {
         Reasons by ItemId of the messages whose whole MessageId is not known.
     .PARAMETER With
         Facts that are known before: incident, plan, made, until and the like.
+    .PARAMETER Former
+        Get-FormerQuarantine. Nothing of such a mailbox comes into a plan, and nothing that lies in a
+        folder of copies in any other one.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][array]$Mailbox, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Condition, [Parameter(Mandatory)][hashtable]$Fact,
-        [AllowEmptyCollection()][string[]]$Exclude = @(), [hashtable]$HeldWhy = @{}, [Parameter(Mandatory)][System.Collections.IDictionary]$With, [string]$Quarantine
+        [AllowEmptyCollection()][string[]]$Exclude = @(), [hashtable]$HeldWhy = @{}, [Parameter(Mandatory)][System.Collections.IDictionary]$With, [string]$Quarantine, $Former = @()
     )
     $out = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]@($Exclude), [System.StringComparer]::OrdinalIgnoreCase)
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    $n = [ordered]@{ messages = 0; mailboxes = 0; onHold = 0; holdNotKnown = 0; scope = 0; read = 0; notRead = 0; leftOut = 0; leftOutMessages = 0; leftOutNotRead = 0; similar = 0; heldBack = 0; recoverable = 0; notMail = 0; calendar = 0; calendarHeld = 0 }
+    $n = [ordered]@{ messages = 0; mailboxes = 0; onHold = 0; holdNotKnown = 0; scope = 0; read = 0; notRead = 0; leftOut = 0; leftOutMessages = 0; leftOutNotRead = 0; similar = 0; heldBack = 0; recoverable = 0; notMail = 0; calendar = 0; calendarHeld = 0; copies = 0 }
     $senders = Get-InvitationSender -Progress $Progress
     $boxes = New-Object System.Collections.ArrayList
     $items = New-Object System.Collections.ArrayList
@@ -410,6 +413,7 @@ function New-PlanContent {
         if (-not $r) { throw "There is no result for $address. Search again" }
         # It was set after the search: the copies are in it
         if ($Quarantine -and $address -eq $Quarantine) { throw "$address is the quarantine mailbox now, and it was searched as a usual one. Nothing is deleted from it. Search again" }
+        $was = @(@($address) + @($m.Fact.Alias) + @($Fact[$address].Alias) | Where-Object { $_ -and @($Former) -contains $_ }).Count -gt 0
         $n.scope++
         $n.similar += @($r.NotExact).Count
         $left = $out.Contains($address)
@@ -424,7 +428,11 @@ function New-PlanContent {
             # The header against the condition, whoever has said that it fits
             if ($Condition.MessageId -and $i.Type -ne 'Meeting' -and -not $i.Cut -and -not (Test-FullMessageId -Text $i.MessageId -Id $Condition.MessageId)) { throw "A message in $address is not the one that was searched for: its MessageId is $($i.MessageId). No plan was made, search again" }
             $skip = $why = ''
-            if ($i.Type -notin 'Message', 'Meeting') { $skip = 'not mail'; $n.notMail++ }
+            if (-not $i.InRecoverable -and ($was -or (Test-CopyPlace $i.FolderPath))) {
+                $skip = 'copy in a quarantine'; $n.copies++
+                $why = if ($was) { 'the mailbox was the quarantine of an incident before' } else { 'it lies in a folder of quarantine copies' }
+            }
+            elseif ($i.Type -notin 'Message', 'Meeting') { $skip = 'not mail'; $n.notMail++ }
             elseif ($i.InRecoverable) { $skip = 'in Recoverable Items'; $n.recoverable++ }
             elseif ($i.Cut -and $i.Type -ne 'Meeting') {
                 $skip = 'held back'; $n.heldBack++
@@ -470,6 +478,7 @@ function New-PlanContent {
             if ($n.recoverable) { "$($n.recoverable) in Recoverable Items, which this version does not delete" }
             if ($n.heldBack) { "$($n.heldBack) held back, only the beginning of the MessageId is known" }
             if ($n.notMail) { "$($n.notMail) that is not mail" }
+            if ($n.copies) { "$($n.copies) in a former quarantine or in a folder of quarantine copies" }
             if ($n.calendarHeld) { "$(Format-Count $n.calendarHeld 'calendar entry') of a meeting that somebody else has called" }
         )
         throw "There is no message for a plan$(if ($rest) { ": $($rest -join '; ')" })"
@@ -510,7 +519,7 @@ function New-DeletionPlan {
     $all.computer = [Environment]::MachineName
     $all.operator = Get-OperatorName
     $all.program = $script:ProgramVersion
-    $content = New-PlanContent -Mailbox $Mailbox -Progress $Progress -Condition $Condition -Fact $facts -Exclude $Exclude -HeldWhy $why -With $all -Quarantine $Quarantine
+    $content = New-PlanContent -Mailbox $Mailbox -Progress $Progress -Condition $Condition -Fact $facts -Exclude $Exclude -HeldWhy $why -With $all -Quarantine $Quarantine -Former (Get-FormerQuarantine -Root (Split-Path (Split-Path $Path)))
     $sha = Write-IncidentFile -Path $Path -Kind 'plan' -Fact $content.Fact -Line $content.Line
     Read-DeletionPlan -Path $Path -Sha256 $sha
 }
@@ -566,6 +575,7 @@ function Get-PlanNumber {
     & $row 'Held back, MessageId cut' $c.heldBack ($c.heldBack -gt 0)
     & $row 'Held back, meeting of others' $(if ($c.calendarHeld) { "$($c.calendarHeld), not in the plan" } else { 0 }) ($c.calendarHeld -gt 0)
     & $row 'In Recoverable Items' $(if ($c.recoverable) { "$($c.recoverable), not in the plan" } else { 0 }) ($c.recoverable -gt 0)
+    if ($c.copies) { & $row 'Copies of incidents' "$($c.copies), not in the plan" $true }
     if ($c.notMail) { & $row 'Not mail' "$($c.notMail), not in the plan" $true }
     if ("$($Fact.doubt)") { & $row 'List of mailboxes' 'may not be complete' $true }
     & $row 'Quarantine mailbox' $(if ("$($Fact.quarantine)") { $Fact.quarantine } else { 'not set' }) (-not "$($Fact.quarantine)")
@@ -655,7 +665,7 @@ function Get-IncidentStory {
     <#
     .SYNOPSIS
         What the journal of an incident tells: Search (the last one with its outcome), Plan (the
-        last one, when no search came after it), Copy (Add-CopyStory), Ended, Damage and Torn.
+        last one, when no search came after it), Copy (Add-CopyStory), Delete and Verify (Add-DeleteStory), Ended, Damage and Torn.
         Reads the journal only.
     .PARAMETER Journal
         Read-IncidentJournal of the same folder, when the caller has it.
@@ -663,7 +673,7 @@ function Get-IncidentStory {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, $Journal)
     $journal = if ($Journal) { $Journal } else { Read-IncidentJournal -Path $Path }
-    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
+    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Delete = $null; Verify = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
     $results = @{}
     foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
     # Searches with an outcome, by the number of that entry
@@ -689,16 +699,17 @@ function Get-IncidentStory {
                 }
                 $story.Search = [PSCustomObject]@{ Intent = $e; Outcome = $outcome; Before = $before }
                 if ($outcome) { $ended["$($outcome.n)"] = $story.Search }
-                $story.Plan = $null; $story.Copy = $null; $story.Expired = ''; $story.Ended = $false
+                $story.Plan = $null; $story.Copy = $story.Delete = $story.Verify = $null; $story.Expired = ''; $story.Ended = $false
             }
             'PLAN' {
-                $story.Plan = $e; $story.Copy = $null; $story.Expired = '' ; $story.Ended = $false
+                $story.Plan = $e; $story.Copy = $story.Delete = $story.Verify = $null; $story.Expired = '' ; $story.Ended = $false
                 # A Continue that was killed leaves the result it went on from, and a plan may be made of that
                 $of = if ($story.Search) { if ($story.Search.Outcome) { $story.Search.Outcome } else { $story.Search.Before } }
                 if (-not $of -or $e.searchResult -ne $of.n) { $wrong = "the plan in entry $($e.n) of the journal is not of the search before it" }
             }
             'EXPIRED' { if ($story.Plan -and $e.plan -eq $story.Plan.plan) { $story.Expired = "$($e.reason)" } }
             'ENDED' { $story.Ended = $true }
+            { $_ -cin 'CONFIRMED Delete', 'RESUMED', 'STOPPED', 'VERIFY', 'INTENT Delete', 'RESULT Delete', 'INTENT Verify', 'RESULT Verify' -or ($story.Delete -and $_ -cin 'INTENT Check', 'RESULT Check') } { $wrong = "$(Add-DeleteStory -Story $story -Entry $e)"; if ($e.type -ceq 'CONFIRMED') { $story.Ended = $false }; break }
             { $_ -cin 'CONFIRMED', 'COPIES', 'INTENT Copy', 'RESULT Copy', 'INTENT Check', 'RESULT Check', 'INTENT Folder', 'RESULT Folder' } { $wrong = "$(Add-CopyStory -Story $story -Entry $e)"; if ($e.type -ceq 'CONFIRMED') { $story.Ended = $false } }
             'CUT' { if ($story.Plan -and -not $story.Expired -and $e.entry -cin $script:MayExpire) { $story.Expired = $script:PlanCut } }
         }
@@ -736,7 +747,13 @@ function Get-StoryView {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
-    if ($Story.Copy) {
+    if ($Story.Delete) {
+        $control = New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome
+        $state = Get-DeleteState -Count (Get-DeleteCount -Control $control) -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $Story.Verify.counts -Damage $Story.Damage
+        foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
+        if (-not $view.Why) { $view.Why = $Story.Delete.Reason }
+        if ($state.State -like 'Done*') { $view.Open = [bool]$Story.Damage }
+    } elseif ($Story.Copy) {
         # Copies are there: whether the plan may still begin something says nothing about them
         $count = Get-CopyCount -Control (New-CopyControl -Total ([int]$Story.Plan.counts.messages) -Outcome $Story.Copy.Outcome)
         $end = $Story.Copy.End
@@ -808,7 +825,8 @@ function Read-Incident {
     .SYNOPSIS
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
         Progress, Control, Condition, Plan (Read-DeletionPlan) or PlanError, and Copy, the control
-        of the copies when some were begun. Asks no server.
+        of the copies when some were begun, Delete, that of the deletion, and Verify (Read-VerifyFile).
+        Asks no server.
         Control.Ready is the table of the messages that were found, filled here and not in the window,
         Copy.Ready that of the copies.
         Throws when the search cannot be shown.
@@ -819,7 +837,7 @@ function Read-Incident {
     param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [int]$MostCopies = 300, [hashtable]$Incident)
     $story = if ($Incident) { Repair-Incident -Incident $Incident -PassThru } else { Get-IncidentStory -Path $Path }
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
-    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Parts = @{}; Age = $null }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Delete = $null; Verify = $null; Parts = @{}; Age = $null }
     $intent = $story.Search.Intent
     $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
     $r.Condition = ConvertFrom-ConditionFact $intent.condition
@@ -881,6 +899,14 @@ function Read-Incident {
         # Drawn here and not in the window, as the table of the messages that were found
         $rows = Get-CopyRow -Control $r.Copy -Most $MostCopies
         $r.Copy.Ready = @{ Changes = $r.Copy.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
+    }
+    if ($story.Delete) {
+        $r.Delete = New-DeleteControl -Messages ([int]$story.Plan.counts.messages) -Copy $story.Copy.Outcome -Outcome $story.Delete.Outcome
+        if ($r.Plan) { $r.Delete.Rows = $r.Plan.Items }
+        $r.Delete.Reason = $story.Delete.Reason
+        $rows = Get-DeleteRow -Control $r.Delete -Most $MostCopies
+        $r.Delete.Ready = @{ Changes = $r.Delete.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
+        if ($story.Verify) { $r.Verify = Read-VerifyFile -Path (& $file $story.Verify.file) -Sha256 $story.Verify.sha256 -Most $MostCopies }
     }
     $r
 }

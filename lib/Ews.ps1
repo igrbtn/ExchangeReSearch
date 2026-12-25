@@ -1,13 +1,16 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    The EWS client: one way to send a request. It reads mailboxes, and it adds copies to the
-    quarantine mailbox and to no other.
+    The EWS client: one way to send a request. It reads mailboxes, adds copies to the quarantine
+    mailbox and to no other, and moves messages of a checked plan to Recoverable Items.
 .DESCRIPTION
     Every request goes through Invoke-EwsRequest, which refuses each operation that is not
-    in $script:EwsOperations or $script:EwsWrites. Those of the second list go to the quarantine
-    mailbox only: Assert-EwsWrite looks into the settings itself and believes no caller. Requests are built and answers are read with the XML classes;
-    a document type or an external entity in an answer is an error.
+    in $script:EwsOperations, $script:EwsWrites or $script:EwsDeletes. Those of the second list go
+    to the quarantine mailbox only: Assert-EwsWrite looks into the settings itself and believes no
+    caller. The third one is the only one that deletes: Assert-EwsDelete lets through what
+    Register-EwsDeletion has read from the file of a plan, each message once, and nothing else.
+    Requests are built and answers are read with the XML classes; a document type or an external
+    entity in an answer is an error.
     A certificate that Windows does not trust is refused. The operator can trust one exact
     certificate for one server; the check belongs to the single request, nothing is switched
     off for the process.
@@ -20,6 +23,13 @@
 $script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
 # What adds something. The quarantine mailbox only, and never sent twice by itself
 $script:EwsWrites = @('CreateFolder', 'UploadItems')
+# What takes something away. Only into Recoverable Items, only what a plan names, and never sent twice
+$script:EwsDeletes = @('DeleteItem')
+# Messages in one of them, and its only form. A receipt would tell the sender that his mail was deleted unread
+$script:EwsMostDeletes = 100
+$script:EwsDeleteForm = [ordered]@{ DeleteType = 'SoftDelete'; SendMeetingCancellations = 'SendToNone'; SuppressReadReceipts = 'true' }
+# Mailbox of each message that may be deleted, by its ItemId (Register-EwsDeletion)
+$script:EwsMayDelete = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
 # The header Message-ID. FindItem cuts it after 255 characters
 $script:EwsHeaderField = 'message:InternetMessageId'
 # All that GetItem may ask for beside the content (MIME)
@@ -340,10 +350,11 @@ function Assert-EwsRequest {
     param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [string]$Mailbox)
     $found = @(Get-EwsNode $Document '/s:Envelope/s:Body/*')
     $names = @($found | ForEach-Object { $_.LocalName })
-    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or ($script:EwsOperations + $script:EwsWrites) -cnotcontains $names[0]) {
+    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or ($script:EwsOperations + $script:EwsWrites + $script:EwsDeletes) -cnotcontains $names[0]) {
         throw (New-EwsFailure -Kind Failed -Text "This program does not do that, the request was not sent: $($names -join ', ')")
     }
     if ($script:EwsWrites -ccontains $names[0]) { Assert-EwsWrite -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
+    if ($script:EwsDeletes -ccontains $names[0]) { Assert-EwsDelete -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($names[0] -cne 'GetItem') { return }
     $content = $false
     foreach ($n in Get-EwsNode $found[0] './/*') {
@@ -395,6 +406,78 @@ function Assert-EwsWrite {
     }
     if ($other) { & $no "$other is not one of a folder in the quarantine mailbox $set" }
     if ($folders -eq 0) { & $no 'it does not say into which folder' }
+}
+
+function Register-EwsDeletion {
+    <#
+    .SYNOPSIS
+        Allow the client to delete the messages of this plan, each of them once and only from its
+        own mailbox. What was allowed before is not any more. Returns how many there are.
+    .DESCRIPTION
+        The client reads the file itself and compares its SHA-256: it takes no list from a caller.
+        A plan that names the quarantine as one of its mailboxes, or another quarantine than the
+        settings, or a message in a mailbox that was a quarantine before, allows nothing.
+    .PARAMETER No
+        Numbers of the messages in the plan that this run is about. The others stay forbidden.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No)
+    $script:EwsMayDelete.Clear()
+    $deny = { param($Why) $script:EwsMayDelete.Clear(); throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $Why") }
+    try { $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256 } catch { & $deny "$_" }
+    $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+    if ($script:SettingsUnread) { & $deny "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
+    if (-not $set -or $set -ne "$($file.Fact.quarantine)") { & $deny "it names the quarantine '$($file.Fact.quarantine)', and the settings have '$set'" }
+    # The copies of earlier incidents lie there, whatever the settings say now
+    try { $former = Get-FormerQuarantine -Root (Split-Path (Split-Path $PlanPath)) } catch { & $deny "$_" }
+    $wanted = New-Object 'System.Collections.Generic.HashSet[int]' (, $No)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($r in $file.Rows) {
+        if ($r.t -ceq 'mailbox' -and "$($r.address)" -eq $set) { & $deny 'the quarantine is one of its mailboxes' }
+        if ($r.t -cne 'item') { continue }
+        $id = "$($r.itemId)"; $box = "$($r.mailbox)"
+        if (-not $id -or -not $box -or $box -eq $set) { & $deny "message $($r.no) has no id, no mailbox, or lies in the quarantine" }
+        if ($former.Contains($box)) { & $deny "message $($r.no) lies in $box, and that was the quarantine of an incident before" }
+        if (Test-CopyPlace "$($r.folder)") { & $deny "message $($r.no) lies in a folder of quarantine copies" }
+        if (-not $seen.Add($id)) { & $deny "message $($r.no) is in it twice" }
+        if ($wanted.Contains([int]$r.no)) { $script:EwsMayDelete[$id] = $box.ToLowerInvariant() }
+    }
+    $script:EwsMayDelete.Count
+}
+
+function Assert-EwsDelete {
+    <#
+    .SYNOPSIS
+        Refuse every deletion but the one form this program has: messages of a registered plan, into
+        Recoverable Items, from the mailbox the plan has them in. Whoever calls, and whatever he says.
+    .DESCRIPTION
+        A message that passes is struck off: whatever comes of the request, the same one is not sent
+        again before the operator has confirmed anew and the plan was registered again.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [Parameter(Mandatory)][System.Xml.XmlNode]$Operation, [string]$Mailbox)
+    $no = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing was deleted, the request was not sent: $Why") }
+    $form = @($Operation.Attributes | Where-Object { $_.Prefix -cne 'xmlns' })
+    foreach ($a in $form) { if (@($script:EwsDeleteForm.Keys) -cnotcontains $a.Name -or $script:EwsDeleteForm[$a.Name] -cne $a.Value) { & $no "$($a.Name) $($a.Value) is not what this program does" } }
+    if ($form.Count -ne $script:EwsDeleteForm.Count) { & $no "it has to say $($script:EwsDeleteForm.Keys -join ', ')" }
+    $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+    if ($script:SettingsUnread) { & $no "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
+    $who = @(Get-EwsNode $Document '/s:Envelope/s:Header//t:ConnectingSID/*')
+    if ($who.Count -ne 1 -or $who[0].LocalName -cne 'SmtpAddress' -or -not $Mailbox -or $who[0].InnerText -ne $Mailbox) { & $no 'it does not name one mailbox' }
+    if (-not $set -or $Mailbox -eq $set) { & $no 'nothing is ever deleted from the quarantine mailbox, and one has to be set' }
+    $box = $Mailbox.ToLowerInvariant()
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $lists = 0
+    foreach ($n in Get-EwsNode $Operation './/*') {
+        if ($n.LocalName -ceq 'ItemIds' -and [object]::ReferenceEquals($n.ParentNode, $Operation)) { $lists++; continue }
+        $id = $n.GetAttribute('Id')
+        if ($n.LocalName -cne 'ItemId' -or $n.Attributes.Count -ne 1 -or -not $id -or $n.HasChildNodes) { & $no "$($n.LocalName) is not one message by its ItemId" }
+        if (-not $ids.Add($id)) { & $no 'it names a message twice' }
+        if (-not $script:EwsMayDelete.ContainsKey($id)) { & $no 'it names a message that is not in the checked plan, or was sent already' }
+        if ($script:EwsMayDelete[$id] -cne $box) { & $no "it names a message of another mailbox than $Mailbox" }
+    }
+    if ($lists -ne 1 -or $ids.Count -lt 1 -or $ids.Count -gt $script:EwsMostDeletes) { & $no "it names $($ids.Count) messages, and one request has 1 to $script:EwsMostDeletes" }
+    foreach ($id in $ids) { $script:EwsMayDelete.Remove($id) }
 }
 
 function Add-EwsOwnFolder {
@@ -453,6 +536,8 @@ function Read-EwsAnswer {
         throw (New-EwsFailure -Kind (Get-EwsCodeKind $code) -Code $code -Text $(if ($code -or $text) { @($code, $text | Where-Object { $_ }) -join ': ' } else { "$Server reported an error without a reason" }) -WaitMs (Get-EwsBackOff $fault[0]))
     }
     if (@(Get-EwsNode $doc "/s:Envelope/s:Body/m:${Operation}Response/m:ResponseMessages").Count -ne 1) { throw (New-EwsFailure -Kind NotEws -Text "$Server answered, but not to what was asked (HTTP $($Answer.Status))") }
+    # Part of a deletion may be done although another part was too much for the server: the caller reads each answer
+    if ($script:EwsDeletes -ccontains $Operation) { Write-Output -InputObject $doc -NoEnumerate; return }
     foreach ($node in Get-EwsNode $doc '//m:ResponseMessages/*') {
         $code = Get-EwsText $node './m:ResponseCode'
         if ((Get-EwsCodeKind $code) -eq 'Busy') { throw (New-EwsFailure -Kind Busy -Code $code -Text "${code}: $(Get-EwsText $node './m:MessageText')" -WaitMs (Get-EwsBackOff $node)) }
@@ -473,8 +558,8 @@ function Invoke-EwsRequest {
     .SYNOPSIS
         Send a request of New-EwsRequest and return the answer as an XmlDocument. The only
         way to a server. While that is busy the request waits as long as it asks for, and is
-        sent again, a limited number of times: reading may be repeated. What adds something is
-        sent once, whatever comes back.
+        sent again, a limited number of times: reading may be repeated. What adds or deletes
+        something is sent once, whatever comes back.
     .PARAMETER About
         Filled with what else is known of the answer: Certificate, Ms.
     #>
@@ -483,7 +568,7 @@ function Invoke-EwsRequest {
 
     Assert-EwsRequest -Document $Request.Document -Mailbox $Mailbox
     $operation = $Request.Operation.LocalName
-    $once = $script:EwsWrites -ccontains $operation
+    $once = ($script:EwsWrites + $script:EwsDeletes) -ccontains $operation
     $memory = New-Object System.IO.MemoryStream
     $writer = [System.Xml.XmlWriter]::Create($memory, (New-Object System.Xml.XmlWriterSettings -Property @{ Encoding = (New-Object System.Text.UTF8Encoding $false) }))
     try { $Request.Document.Save($writer) } finally { $writer.Dispose() }

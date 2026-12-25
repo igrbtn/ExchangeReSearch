@@ -337,7 +337,7 @@
     <Setter Property="TextWrapping" Value="Wrap"/>
     <Setter Property="Margin" Value="0,3"/>
   </Style>
-  <!-- State of a search, docs/design.md, section 3: grey, blue or yellow. No green before a deletion is proven -->
+  <!-- State of a search, docs/design.md, section 3. Green is there once: when nothing is left and all of it is proven -->
   <Style x:Key="StateBar" TargetType="Border">
     <Setter Property="Background" Value="{DynamicResource BrushPanel}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource BrushMuted}"/>
@@ -345,6 +345,10 @@
     <Setter Property="Padding" Value="12,5"/>
     <Setter Property="Margin" Value="0,6"/>
     <Style.Triggers>
+      <Trigger Property="Tag" Value="Ok">
+        <Setter Property="Background" Value="{DynamicResource BrushBackOk}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BrushTextOk}"/>
+      </Trigger>
       <Trigger Property="Tag" Value="Working">
         <Setter Property="Background" Value="{DynamicResource BrushBackWorking}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BrushTextWorking}"/>

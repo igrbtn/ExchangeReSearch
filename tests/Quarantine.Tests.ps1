@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     . (Join-Path $PSScriptRoot 'EwsStandIns.ps1')
     . (Join-Path $PSScriptRoot 'CopyStandIns.ps1')
@@ -941,9 +941,9 @@ Describe 'What the journal tells of copies' {
         (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike $Say
     }
 
-    It 'entries of a later version, which may have deleted: nothing is said about the messages: <Name>' -TestCases @(
-        @{ Name = 'confirmed and begun'; Lines = '{"type":"CONFIRMED","plan":1,"run":2}', '{"type":"INTENT","action":"Delete","plan":1,"run":2,"items":[1,2,3]}', '{"type":"RESULT","action":"Delete","plan":1,"run":2,"items":[{"no":1,"outcome":"OK"}]}' }
-        @{ Name = 'an entry of a new kind'; Lines = '{"type":"INTENT","action":"Delete","plan":1,"run":2,"items":[1,2,3]}', '{"type":"VERIFY","left":0}' }
+    It 'entries of a later version, which may have restored: nothing is said about the messages: <Name>' -TestCases @(
+        @{ Name = 'confirmed and begun'; Lines = '{"type":"CONFIRMED","plan":1,"run":2}', '{"type":"INTENT","action":"Restore","plan":1,"run":2,"items":[1,2,3]}', '{"type":"RESULT","action":"Restore","plan":1,"run":2,"items":[{"no":1,"outcome":"OK"}]}' }
+        @{ Name = 'an entry of a new kind'; Lines = '{"type":"INTENT","action":"Restore","plan":1,"run":2,"items":[1,2,3]}', '{"type":"RESTORED","left":0}' }
     ) {
         & $script:Run
         $n = $script:Case.Incident.Next
