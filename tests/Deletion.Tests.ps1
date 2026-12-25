@@ -84,6 +84,7 @@ Describe 'What the client itself refuses' {
     It 'the quarantine by the settings of that moment: <Name>' -TestCases @(
         @{ Name = 'it is this mailbox now'; Set = 'a@x.test'; Say = '*nothing is ever deleted from the quarantine*' }
         @{ Name = 'none is set'; Set = ''; Say = '*one has to be set*' }
+        @{ Name = 'it is another one than when the plan was checked'; Set = 'other@x.test'; Say = '*checked with another quarantine than other@x.test*' }
     ) {
         $null = & $script:Allow
         Save-AppSettings @{ QuarantineMailbox = $Set }
@@ -532,12 +533,31 @@ Describe 'When the server does not simply say yes' {
         & $script:Requests | Should -Be 3
     }
 
-    It 'refused, then deleted by its owner: not counted as deleted by this program, also after a restart' {
+    It 'a lost request is carried out while the message is looked at again: unknown, not called moved by its owner' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2'))
+        $script:Hook.DeleteItem = { 'silent' }
+        & $script:Delete
+        $script:Hook.Clear()
+        & $script:Delete -Check
+        foreach ($n in 1, 2) { $script:Case.Control.Outcome[$n].at = Format-UtcTime ([datetime]::UtcNow.AddSeconds(-301)) }
+        & $script:Delete -Check
+        # The content of the second one is read, and meanwhile the first one goes
+        $script:Mail[1].Change = 'read'
+        $script:Hook.GetItem = { param($Who, $Ask) if ($Who -like 'a*' -and @(Get-EwsNode $Ask './/t:IncludeMimeContent').Count) { $script:Mail[0].Id = 'i1-r'; $script:Mail[0].Folder = 'R1' }; '' }
+        & $script:Delete
+        & $script:Fate | Should -Be 'UNKNOWN:NotFound OK'
+        $script:Hook.Clear()
+        & $script:Delete -Check
+        & $script:Fate | Should -Be 'OK OK'
+    }
+
+    It 'refused, then deleted by its owner: not counted as deleted by this program, <When>' -TestCases @(@{ When = 'in the same window' }, @{ When = 'after a restart' }) {
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }
         & $script:Delete
         $script:Hook.Clear()
         $script:Mail[0].Id = 'i1-owner'; $script:Mail[0].Folder = 'R1'
-        $null = & $script:Reopen
+        if ($When -ceq 'after a restart') { $null = & $script:Reopen }
         "$($script:Case.Control.Outcome[1].intent)" | Should -Be 'False'
         & $script:Delete
         & $script:Fate | Should -BeLike 'MOVED OR GONE:* OK OK'

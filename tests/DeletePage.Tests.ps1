@@ -390,6 +390,11 @@ Describe 'While it deletes and after it' {
         & $pending | Should -Be 1
         $script:Hook.FindItem = { param($Who) if ($Who -like 'c*') { 'ErrorAccessDenied' } }
         & $script:DoVerify
+        # What was read more than an hour ago is read again too
+        $script:App.Incident.Record.Delete.Look.Progress['a@x.test'].At = [datetime]::UtcNow.AddMinutes(-61)
+        & $script:Click 'BtnVerify'
+        & $pending | Should -Be 2
+        & $script:DoVerify
         $script:App.Incident.Record.Delete.Look.Total = 9
         & $script:Click 'BtnVerify'
         & $pending | Should -Be 3

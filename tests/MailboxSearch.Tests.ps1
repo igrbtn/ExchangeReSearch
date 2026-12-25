@@ -232,6 +232,7 @@ Describe 'A mailbox that was not read to its end is never clean' {
     ) {
         $script:Box.Fail = $Fail
         $r = & $script:Look -HasArchive ([bool]$Archive)
+        $r.WithArchive | Should -Be ([bool]$Archive)
         & $script:Short $r | Should -Be $Want
         $r.Reason | Should -Not -BeNullOrEmpty
         (Get-SearchSummary -Progress @{ a = $r }).Clean | Should -BeFalse
