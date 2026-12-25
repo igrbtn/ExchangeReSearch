@@ -73,6 +73,12 @@
           <Button x:Name="BtnCheckDeleted" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes and in Recoverable Items. Nothing is deleted" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnContinueDelete" Content="Continue..." Visibility="Collapsed" ToolTip="Delete what is left of the plan. First it is checked, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
           <Button x:Name="BtnVerify" Content="Check again" Visibility="Collapsed" ToolTip="Search the mailboxes again by the same conditions. Nothing is deleted" Style="{DynamicResource Btn}"/>
+          <Button x:Name="BtnStopRestore" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished and read again, nothing else is begun" Style="{DynamicResource Btn}"/>
+          <Button x:Name="BtnCheckRestored" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes. Nothing is moved" Style="{DynamicResource BtnPrimary}"/>
+          <Button x:Name="BtnContinueRestore" Content="Continue..." Visibility="Collapsed" ToolTip="Restore what is left. First it can be chosen, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
+          <Button x:Name="BtnRestoreChosen" Content="Restore..." Visibility="Collapsed" ToolTip="Move the chosen messages back. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
+          <Button x:Name="BtnTickAll" Content="Untick all" Visibility="Collapsed" ToolTip="Messages whose deletion is not confirmed are ticked one by one" Style="{DynamicResource Btn}"/>
+          <Button x:Name="BtnRestoreCancel" Content="Cancel" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
           <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
           <Button x:Name="BtnShowPlan" Content="Show plan" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
@@ -122,8 +128,10 @@
     </DockPanel>
     <TextBlock x:Name="LblHint" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,2" Visibility="Collapsed" Style="{DynamicResource LevelText}"/>
     <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-      <Button Content="Restore..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
-      <TextBlock Text="Not available in this version. Deleted messages are in Recoverable Items of their mailboxes, their copies in the quarantine." Style="{DynamicResource MutedText}"/>
+      <Button x:Name="BtnRestore" Content="Restore..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+      <Button x:Name="BtnReport" Content="Save report..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+      <Button x:Name="BtnCloseIncident" Content="Close incident..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+      <TextBlock x:Name="LblEnd" VerticalAlignment="Center" Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <Grid Margin="0,4,0,0">
     <Border x:Name="AreaUnfinished" Visibility="Collapsed" Style="{DynamicResource Panel}">
@@ -132,6 +140,7 @@
           <DockPanel>
             <Button x:Name="BtnTakeOff" Content="Take off the list" DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="The folder of the incident stays, only this list does not show it any more" Style="{DynamicResource Btn}"/>
             <Button x:Name="BtnOpen" Content="Open" DockPanel.Dock="Right" Margin="8,3,0,3" ToolTip="Show it as it was left. No server is asked" Style="{DynamicResource Btn}"/>
+            <CheckBox x:Name="ChkFinished" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,8,0" Visibility="Collapsed" ToolTip="To save their report or to restore their messages"/>
             <TextBlock x:Name="LblUnfinished" Text="Not finished" Style="{DynamicResource BarTitle}"/>
             <Button x:Name="MarkUnfinished" HorizontalAlignment="Left" Style="{DynamicResource ProblemMark}"/>
           </DockPanel>
@@ -194,6 +203,31 @@
               <DataGridTextColumn Header="Recoverable" Binding="{Binding Recoverable}" Width="92" MinWidth="92" ElementStyle="{StaticResource CellNumber}"/>
               <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="100" MinWidth="95" ElementStyle="{StaticResource CellState}"/>
               <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.4*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+          <DataGrid x:Name="GridChoice" Visibility="Collapsed" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages that can be restored">
+            <DataGrid.Columns>
+              <DataGridTemplateColumn Header="Restore" Width="65" MinWidth="65" SortMemberPath="Include">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate><CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding Include, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="{Binding Mailbox}"/></DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTextColumn Header="No." Binding="{Binding No}" Width="55" MinWidth="55" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2*" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Deleted from" Binding="{Binding Folder}" Width="1.4*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Deleted" Binding="{Binding Deleted}" Width="2*" MinWidth="130" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="Tried before" Binding="{Binding Before}" Width="2*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+          <DataGrid x:Name="GridRestore" Visibility="Collapsed" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Messages of the restore">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="No." Binding="{Binding No}" Width="55" MinWidth="55" ElementStyle="{StaticResource CellNumber}"/>
+              <DataGridTextColumn Header="Mailbox" Binding="{Binding Mailbox}" Width="2*" MinWidth="130" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Deleted from" Binding="{Binding From}" Width="1*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="State" Binding="{Binding Outcome}" Width="150" MinWidth="140" ElementStyle="{StaticResource CellState}"/>
+              <DataGridTextColumn Header="Restored to" Binding="{Binding Folder}" Width="1.2*" MinWidth="90" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="2.6*" MinWidth="120" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Code" Binding="{Binding Code}" Width="90" MinWidth="70" ElementStyle="{StaticResource CellText}"/>
             </DataGrid.Columns>
           </DataGrid>
           <DataGrid x:Name="GridPlan" SelectionMode="Single" BorderThickness="0,1,0,0" Style="{DynamicResource Table}" CellStyle="{DynamicResource TableCell}" AutomationProperties.Name="Mailboxes of the plan">

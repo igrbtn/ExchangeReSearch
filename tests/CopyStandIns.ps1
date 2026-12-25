@@ -8,6 +8,7 @@
 # out, and the program is gone at that moment), a response code, or a changed Mime with 'mime:'.
 # For DeleteItem also 'few' (carried out, one answer less), 'odd:Error...' (every second message is
 # refused) and 'fault:Error...'. A deleted message has a new id and lies in Recoverable Items
+# MoveItem takes the same hooks and gives a new id too; Moved has what was asked
 # Get-Mailbox of the session. Boxes: address -> what differs. A mailbox is there when it is named in
 # Boxes, has mail, or is the quarantine; GUID g-<address>. Gone: addresses no mailbox has. AskFails:
 # what Exchange answers instead
@@ -35,6 +36,7 @@ $script:NewCopyBox = {
     $script:Calls = New-Object System.Collections.ArrayList
     $script:Dead = $null
     $script:Deleted = New-Object System.Collections.ArrayList
+    $script:Moved = New-Object System.Collections.ArrayList
     # Folders of every other mailbox: id -> Root, Name
     $script:Places = [ordered]@{
         F1 = @{ Root = 'msgfolderroot'; Name = 'Inbox' }; F2 = @{ Root = 'msgfolderroot'; Name = '2026' }; FC = @{ Root = 'msgfolderroot'; Name = 'INC-2026-0007 plan 001 0123456789AB' }
@@ -55,7 +57,7 @@ $script:AnswerCopy = {
     $name = $op.LocalName
     $who = Get-EwsText $ask '//t:SmtpAddress'
     $quar = $who -eq $script:Quar.Address
-    if ($name -ceq 'DeleteItem' -and $quar) { throw 'the quarantine was asked to delete' }
+    if ($name -cin 'DeleteItem', 'MoveItem' -and $quar) { throw "the quarantine was asked for $name" }
     $null = $script:Calls.Add("$name $($who -replace '@.*')")
     $what = if ($script:Hook[$name]) { & $script:Hook[$name] $who $ask }
     if ($what -ceq 'silent') { throw (New-EwsFailure -Kind TimedOut -Text 'the server did not answer in time') }
@@ -81,7 +83,23 @@ $script:AnswerCopy = {
             if ($what -cne 'few' -or $k -gt 1) { & $one '' }
         }
     }
+    elseif ($name -ceq 'MoveItem') {
+        $to = @(Get-EwsNode $op 'm:ToFolderId/*')[0].GetAttribute('Id')
+        $k = 0
+        foreach ($n in Get-EwsNode $op 'm:ItemIds/t:ItemId') {
+            $k++
+            $m = @($script:Mail | Where-Object { $_.Id -ceq $n.GetAttribute('Id') -and $_.Mailbox -eq $who })[0]
+            $null = $script:Moved.Add("$($who -replace '@.*') $($n.GetAttribute('Id'))>$to")
+            if (-not $m) { & $one '' 'ErrorItemNotFound'; continue }
+            if ("$what" -clike 'Error*') { & $one '' $what; continue }
+            if ("$what" -clike 'odd:*' -and $k % 2) { & $one '' "$what".Substring(4); continue }
+            if (-not $script:Places.Contains($to)) { & $one '' 'ErrorToFolderNotFound'; continue }
+            $m.Id = "$($m.Id)-m"; $m.Folder = $to; $m.Change = "$($m.Change)-m"
+            if ($what -cne 'few' -or $k -gt 1) { & $one "<m:Items><t:Message><t:ItemId Id=`"$($m.Id)`"/></t:Message></m:Items>" }
+        }
+    }
     elseif ("$what" -clike 'Error*') { & $one '' $what }
+    elseif (-not $quar -and $name -ceq 'GetFolder' -and @(Get-EwsNode $op './/t:DistinguishedFolderId[@Id="inbox"]').Count) { & $one '<m:Folders><t:Folder><t:FolderId Id="F1"/></t:Folder></m:Folders>' }
     elseif (-not $quar -and $name -ceq 'FindFolder') {
         $root = @(Get-EwsNode $op 'm:ParentFolderIds/*')[0].GetAttribute('Id')
         & $page 'Folders' @(foreach ($id in $script:Places.Keys) { $f = $script:Places[$id]; if ($f.Root -ceq $root) { "<t:Folder><t:FolderId Id=`"$id`"/><t:ParentFolderId Id=`"TOP`"/><t:DisplayName>$(& $x $f.Name)</t:DisplayName></t:Folder>" } })

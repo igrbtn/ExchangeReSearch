@@ -11,7 +11,7 @@
 function Format-Count {
     # '1 mailbox', '3 mailboxes'
     [CmdletBinding()]
-    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'deleted message', 'calendar entry', 'hour', 'copy')][string]$Of)
+    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'deleted message', 'restored message', 'calendar entry', 'hour', 'copy')][string]$Of)
     "$Count $(if ($Count -eq 1) { $Of } else { switch ($Of) { 'mailbox' { 'mailboxes' } 'calendar entry' { 'calendar entries' } 'copy' { 'copies' } default { "${Of}s" } } })"
 }
 

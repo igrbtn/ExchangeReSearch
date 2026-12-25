@@ -40,6 +40,8 @@ function Get-DeleteView {
             $of.Read = $d.Look.Control.Checked; $of.Asked = if ($d.Look.Control.Scope) { $d.Look.Control.Scope } else { $d.Look.Total }
             # Its Stop is set at the end of every search, Halted only when somebody ended it
             $of.Stopping = [bool]$d.Look.Control.Halted
+            $look = Get-VerifyLook -Control $d.Look.Control
+            if ($look) { $of.Look = $look }
         }
     } else { $of.Unlooked = Get-DeleteUnlooked -Control $d.Control }
     Get-DeleteState @of

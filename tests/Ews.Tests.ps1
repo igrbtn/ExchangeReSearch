@@ -34,9 +34,10 @@ Describe 'What may be sent' {
         $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
         $script:EwsWrites | Should -Be @('CreateFolder', 'UploadItems')
         $script:EwsDeletes | Should -Be @('DeleteItem')
+        $script:EwsMoves | Should -Be @('MoveItem')
     }
 
-    It '<Name> does not leave this computer, not for the quarantine either' -TestCases @('MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'DeleteFolder', 'MoveFolder', 'UpdateFolder', 'MarkAllItemsAsRead', 'getitem', 'finditem', 'uploaditems' | ForEach-Object { @{ Name = $_ } }) {
+    It '<Name> does not leave this computer, not for the quarantine either' -TestCases @('CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'DeleteFolder', 'MoveFolder', 'UpdateFolder', 'MarkAllItemsAsRead', 'getitem', 'finditem', 'uploaditems' | ForEach-Object { @{ Name = $_ } }) {
         Mock Send-EwsBytes { throw 'sent' }
         Mock Get-AppSettings { @{ QuarantineMailbox = 'quar@x.test' } }
         $c = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'

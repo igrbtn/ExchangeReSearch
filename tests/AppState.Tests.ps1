@@ -112,7 +112,7 @@ Describe 'Late answers' {
         $text = Get-Content (Join-Path $script:RepoRoot 'lib/Requests.ps1') -Raw
         $functions = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null).FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -like 'New-*Request' }, $true)
         $slots = foreach ($f in $functions) { "$([regex]::Match($f.Extent.Text, '(?m)^\s+Slot\s+= (.+)$').Groups[1].Value)" }
-        $slots -join ' ' | Should -Be "'Connect' 'Audit' 'EwsCheck' 'Rights' 'MailboxList' 'Search' 'OneMailbox' 'Tracking' 'SearchExport' 'IncidentList' 'IncidentOpen' 'Plan' 'PlanExport' 'CopyCheck'  'CopyExport' 'DeleteCheck'   'DeleteExport'" -Because 'the copy, the deletion and the check after it have none: what came of it always reaches the window'
+        $slots -join ' ' | Should -Be "'Connect' 'Audit' 'EwsCheck' 'Rights' 'MailboxList' 'Search' 'OneMailbox' 'Tracking' 'SearchExport' 'IncidentList' 'IncidentOpen' 'Plan' 'PlanExport' 'CopyCheck'  'CopyExport' 'DeleteCheck'   'RestoreChoice' 'RestoreCheck'  'RestoreExport' 'Report' 'DeleteExport'" -Because 'the copy, the deletion, the check after it and the restore have none: what came of it always reaches the window'
     }
 }
 

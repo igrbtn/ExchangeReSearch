@@ -110,7 +110,7 @@ $script:XamlUi = {
                 $c
             }
             'DatePicker' { & $script:NewControl $name @{ SelectedDate = $null } 'SelectedDateChanged' }
-            default { & $script:NewControl $name @{ Text = $node.GetAttribute('Text'); Content = $node.GetAttribute('Content'); Tag = ''; Visibility = 'Collapsed'; IsEnabled = $true; DataContext = $null } 'Click' }
+            default { & $script:NewControl $name @{ Text = $node.GetAttribute('Text'); Content = $node.GetAttribute('Content'); Tag = ''; Visibility = 'Collapsed'; IsEnabled = $true; IsChecked = $false; ToolTip = ''; DataContext = $null } 'Click' }
         }
     }
     $ui

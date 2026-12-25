@@ -4,9 +4,9 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
     . (Join-Path $PSScriptRoot 'PlanStandIns.ps1')
 }
@@ -435,12 +435,10 @@ Describe 'The page of a plan' {
         & $script:State | Should -BeLike 'The plan is out of date*'
     }
 
-    It 'restore is off and says why' {
-        $xml = [xml][System.IO.File]::ReadAllText((Join-Path $script:GuiRoot 'xaml/Incident.xaml'))
-        $b = @($xml.SelectNodes("//*[local-name()='Button'][@Content='Restore...']"))
-        $b.Count | Should -Be 1
-        $b[0].IsEnabled | Should -Be 'False'
-        $xml.OuterXml | Should -Match 'Not available in this version. Deleted messages are in Recoverable Items of their mailboxes, their copies in the quarantine'
+    It 'with a plan alone there is nothing to restore or to close, and the report can be saved' {
+        & $script:Planned
+        "$($script:Tab.BtnRestore.IsEnabled) $($script:Tab.BtnReport.IsEnabled) $($script:Tab.BtnCloseIncident.IsEnabled)" | Should -Be 'False True False'
+        "$($script:Tab.BtnRestore.ToolTip)|$($script:Tab.BtnCloseIncident.ToolTip)" | Should -Be 'Nothing was deleted by this incident|Nothing was copied or deleted: the incident can be taken off the list'
     }
 }
 
@@ -687,9 +685,16 @@ Describe 'After a restart' {
         $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
         & $script:Click 'BtnTakeOff'
         & $script:ReadList
-        "$(@($script:Tab.GridUnfinished.Items).Count) $(& $script:Areas)" | Should -Be '0 AreaSearch'
+        "$(@($script:Tab.GridUnfinished.Items).Count) $(& $script:Areas)" | Should -Be '0 AreaUnfinished'
+        # It is among the finished ones now
+        "$($script:Tab.ChkFinished.Visibility) $($script:Tab.ChkFinished.Content)" | Should -Be 'Visible Also the finished ones (1)'
         (Get-ChildItem $path | ForEach-Object Name) -join ',' | Should -Be $files
         $script:OpLog[-1] | Should -BeLike 'Take off the list|INC-*|OK|*'
+        $script:Tab.ChkFinished.IsChecked = $true
+        & $script:Click 'ChkFinished'
+        (& $script:LastJob 'IncidentList').Request.Parameters.All | Should -BeTrue
+        & $script:Bring 'IncidentList' (Read-IncidentList -Root (Get-IncidentRoot) -All)
+        "$(@($script:Tab.GridUnfinished.Items).Count) $($script:Tab.LblUnfinished.Text)" | Should -Be '1 All incidents (1)'
     }
 
     It 'a damaged plan file: the numbers of the journal, out of date, no table' {

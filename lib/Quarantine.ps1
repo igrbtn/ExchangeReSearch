@@ -123,7 +123,7 @@ function Test-Quarantine {
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [string]$Quarantine, [int[]]$Left, [string]$Except)
     $rows = New-Object System.Collections.ArrayList
     $say = { param($Name, $State, $Text) $null = $rows.Add([PSCustomObject]@{ Name = $Name; State = $State; Text = $Text }) }
-    $result = [PSCustomObject]@{ Rows = @(); Messages = 0; Mailboxes = 0; Bytes = 0L; Ok = $false }
+    $result = [PSCustomObject]@{ Rows = @(); Messages = 0; Mailboxes = 0; Bytes = 0L; Ok = $false; Guid = '' }
     $plan = $null
     try { $plan = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256; & $say 'Plan' Ok 'its SHA-256 is that of the journal' } catch { & $say 'Plan' Stop "$_" }
     if ($plan) {
@@ -140,6 +140,8 @@ function Test-Quarantine {
             $found = @(Get-Mailbox -Identity $Quarantine -ErrorAction Stop -WarningAction SilentlyContinue)
             if ($found.Count -ne 1) { throw "Exchange answered with $($found.Count) mailboxes" }
             $box = $found[0]
+            # Its address can be taken away later, and it still has the copies
+            $result.Guid = "$($box.ExchangeGuid)"
             & $say 'Quarantine mailbox' Ok "$Quarantine was found"
         } catch { & $say 'Quarantine mailbox' Stop "$Quarantine was not found: $_" }
         if ($plan) {
@@ -540,11 +542,12 @@ function New-CopyOutcome {
         those of the copy. named: how often the source has the header of D18, -1 for not known.
         proof: exact, or one header more, and then copyRestLength and copyRestSha256 are those of
         the copy without it. changeKey: of the source when it was copied, empty from an earlier version. bad: ItemIds of copies that are not the same. extra: what else lies in the
-        folder of the message. at: when a lost copy was looked for the first time.
+        folder of the message. at: when a lost copy was looked for the first time. looked: Check unknown
+        has asked for it, whatever came of that.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][int]$No, [string]$Outcome = 'NOT STARTED', [string]$Code, [string]$Reason, $Source, $Former)
-    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changeKey = ''; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); extra = @(); at = '' }
+    $r = [PSCustomObject][ordered]@{ no = $No; outcome = $Outcome; code = $Code; reason = $Reason; messageId = ''; searchKey = ''; class = ''; length = 0L; sha256 = ''; named = -1; changeKey = ''; changed = $false; copyId = ''; copyLength = 0L; copySha256 = ''; copyRestLength = 0L; copyRestSha256 = ''; proof = ''; bad = @($Former.bad | Where-Object { $_ }); extra = @(); at = ''; looked = $false }
     if ($Source) { $r.messageId = "$($Source.MessageId)"; $r.searchKey = "$($Source.SearchKey)"; $r.class = "$($Source.Class)"; $r.length = [long]$Source.Length; $r.sha256 = "$($Source.Sha256)"; $r.named = [int]$Source.Named; $r.changeKey = "$($Source.ChangeKey)" }
     $r
 }
@@ -750,6 +753,7 @@ function Resolve-UnknownCopy {
             if ($first -and ($now - $first).TotalSeconds -ge $script:CopyAgainSec) { $new = New-CopyOutcome -No $Item.no -Code 'NotThere' -Reason 'looked for twice, no copy was made' -Former $Former }
             else {
                 if (-not $first) { $first = $now; $new.at = Format-UtcTime $now }
+                $new.looked = $true
                 $new.code = 'NotFound'
                 $new.reason = "no copy is in the quarantine yet. The server may still be working on it: check again after $($first.AddSeconds($script:CopyAgainSec).ToLocalTime().ToString('HH:mm:ss', [cultureinfo]::InvariantCulture))"
             }
@@ -759,6 +763,7 @@ function Resolve-UnknownCopy {
         $f = Get-EwsFailure $_
         $silent = if ($f.Kind -in $script:SilentKinds) { Test-QuarantineSilent -Run $Run }
         $new = $Former.PSObject.Copy()
+        $new.looked = $true
         $new.reason = "the quarantine could not be looked into: $($f.Text)"
     }
     Save-CopyOutcome -Run $Run -Entry $entry -Action Check -Outcome $new

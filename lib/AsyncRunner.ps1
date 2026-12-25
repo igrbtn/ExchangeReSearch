@@ -88,7 +88,7 @@ function Get-AsyncExchangeModule {
 $script:AsyncInitScriptText = @'
 param([string]$ExchangeReSearchLibRoot, [string]$ExchangeReSearchWorkDir, [string]$ExchangeReSearchRemoteModule, [hashtable]$ExchangeReSearchLink)
 Set-Location -LiteralPath $ExchangeReSearchWorkDir
-foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1', 'Journal.ps1', 'Plan.ps1', 'Quarantine.ps1', 'EventLog.ps1', 'Deletion.ps1', 'Verify.ps1') {
+foreach ($ExchangeReSearchLib in 'Remote.ps1', 'Csv.ps1', 'Settings.ps1', 'Ews.ps1', 'MailboxSearch.ps1', 'Views.ps1', 'Incident.ps1', 'Workers.ps1', 'Tracking.ps1', 'Rights.ps1', 'Journal.ps1', 'Plan.ps1', 'Quarantine.ps1', 'EventLog.ps1', 'Deletion.ps1', 'Verify.ps1', 'Restore.ps1', 'Closing.ps1', 'Report.ps1') {
     . (Join-Path $ExchangeReSearchLibRoot $ExchangeReSearchLib)
 }
 if ($ExchangeReSearchRemoteModule) {

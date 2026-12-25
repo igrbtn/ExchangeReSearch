@@ -14,9 +14,9 @@
 
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
-$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY'
+$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY', 'CONCLUDED'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
-$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify'
+$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify', 'Restore'
 # More entries than any journal has: such a number is damage
 $script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
@@ -413,7 +413,8 @@ function Get-IncidentFilePath {
 function Get-FormerQuarantine {
     <#
     .SYNOPSIS
-        Every mailbox that was the quarantine of an incident of this Windows account, by address. It has the
+        Every mailbox that was the quarantine of an incident of this Windows account: its address, and
+        'guid:' with its GUID when the journal has it (2.0.0-alpha6 did not write it). It has the
         copies, so nothing is ever deleted from it, whatever the settings say now. Throws when a
         journal cannot be read: then not all of them are known.
     #>
@@ -435,6 +436,7 @@ function Get-FormerQuarantine {
             $one = "$(ConvertFrom-Json -InputObject "[$($m.Groups[1].Value)]")".Trim()
             if ($one) { $null = $all.Add($one) }
         }
+        foreach ($m in [regex]::Matches($text, '(?<!\\)"quarantineGuid":"([^"\\\r\n]+)"')) { $null = $all.Add("guid:$($m.Groups[1].Value)") }
     }
     Write-Output -InputObject $all -NoEnumerate
 }

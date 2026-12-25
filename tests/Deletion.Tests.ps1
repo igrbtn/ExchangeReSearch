@@ -4,7 +4,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -116,6 +116,7 @@ Describe 'What the client itself refuses' {
         @{ Name = 'the same message twice'; Do = { & $script:OtherPlan -Twice }; Say = '*is in it twice*' }
         @{ Name = 'a message without an id'; Do = { & $script:OtherPlan @{ itemId = '' } }; Say = '*has no id*' }
         @{ Name = 'a mailbox that was a quarantine in this incident'; Do = { $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ plan = 1; run = 9; quarantine = 'A@x.test' } }; Say = '*that was the quarantine of an incident before*' }
+        @{ Name = 'a mailbox that was a quarantine under an address it does not have any more'; Do = { $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type CONFIRMED -With @{ plan = 1; quarantine = 'old@x.test'; quarantineGuid = 'g-a@x.test' }; Close-Incident -Incident $o }; Say = '*is the mailbox of a former quarantine with the GUID*' }
         @{ Name = 'a mailbox that was a quarantine in another incident'; Do = { $o = New-Incident -With @{ operator = 'op' }; $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; quarantine = 'a@x.test' }; Close-Incident -Incident $o }; Say = '*that was the quarantine of an incident before*' }
         @{ Name = 'another incident whose journal cannot be read'; Do = { $d = Join-Path (Get-IncidentRoot) 'INC-2026-0998'; $null = [System.IO.Directory]::CreateDirectory($d); [System.IO.File]::WriteAllText((Join-Path $d 'plan-001.jsonl'), 'x') }; Say = '*INC-2026-0998*' }
         @{ Name = 'a folder of copies in a usual mailbox'; Do = { & $script:OtherPlan @{ folder = '\Old\INC-2026-0004 plan 001 0123456789AB\00001 x' } }; Say = '*folder of quarantine copies*' }
@@ -954,7 +955,7 @@ Describe 'States of a deletion' {
         $t | Should -Match '2 of 11 deleted messages were not found in Recoverable Items'
         $t | Should -Match 'Checked from \d{4}-\d\d-\d\d \d\d:02 to \d\d:31: 7 of 9 mailboxes of the organization, with their archives'
         $t | Should -Match '2 mailboxes have come since the search, 1 of them was checked too'
-        $t | Should -Match 'Restore is not in this version. The copies are in quar@x.test, folder INC-1'
+        $t | Should -Match 'To bring messages back press Restore. The copies are in quar@x.test, folder INC-1'
         $v.to = '2026-12-27T10:31:00.000Z'
         @(Get-DeleteDetail -Count @{ ok = 0 } -Verify $v -Quarantine 'q' -Folder 'f')[0] | Should -Match 'from 2026-12-2\d \d\d:02 to 2026-12-2\d \d\d:31: 7'
         $v.inBin = $v.inPurges = 0
@@ -963,6 +964,27 @@ Describe 'States of a deletion' {
         $t = @(Get-DeleteDetail -Count @{ ok = 1; gone = 0; noCopy = 0 } -Quarantine 'q' -Folder 'f') -join "`n"
         $t | Should -Match 'Whether the deleted messages are still in Recoverable Items was not checked yet'
         $t | Should -Not -Match 'can still recover'
+    }
+
+    It 'one that was only found is not called deleted: in the progress, the details and the file' {
+        $c = @{ total = 5; ok = 3; onlyFound = 1; failed = 0; unknown = 0; notStarted = 2; gone = 0; noCopy = 0 }
+        (Get-DeleteState -Count $c -Phase Deleting).Text | Should -Be 'Deleted 2 of 5, 1 found in Recoverable Items'
+        $t = @(Get-DeleteDetail -Count $c -Verify @{ scope = 1; read = 1; inBin = 2; inPurges = 1; onHold = 1 } -Quarantine 'q' -Folder 'f') -join "`n"
+        $t | Should -Match 'Users can still recover 2 of 3 messages \(2 deleted, 1 not confirmed\)'
+        $t | Should -Match '1 of 3 messages \(2 deleted, 1 not confirmed\) lies in the part'
+        $t | Should -Match 'Not in the folders of the mailbox, the hold copy stays: 1 mailbox'
+        $t | Should -Not -Match '3 deleted'
+        @(Get-DeleteDetail -Count $c -Quarantine 'q' -Folder 'f') -join "`n" | Should -Match 'Whether these messages are still in Recoverable Items'
+        Mock ConvertTo-CopyExport { foreach ($n in 1..3) { [PSCustomObject]@{ No = $n; Outcome = 'OK' } } }
+        $rows = @(ConvertTo-DeleteExport -PlanPath 'p' -Sha256 's' -Copy @{} -Outcome @{ 1 = (New-DeleteOutcome -No 1 -Outcome OK); 2 = (New-DeleteOutcome -No 2 -Outcome OK -Code $script:OnlyFound -Reason 'found') })
+        ($rows | ForEach-Object Deleted) -join ',' | Should -Be 'OK,NOT CONFIRMED,NOT STARTED'
+    }
+
+    It 'what to do about messages held back by the plan is said' {
+        $t = @(Get-DeleteDetail -Count @{ ok = 1 } -Verify @{ scope = 1; read = 1; heldBack = 2 } -Quarantine 'q' -Folder 'f') -join "`n"
+        $t | Should -Match '2 messages were held back by the plan and are still there. No plan of this program deletes them'
+        $t | Should -Match 'let its owner or an administrator remove it, then press Check again'
+        $t | Should -Match 'press Close incident'
     }
 
     It 'the details name every kind of message that is still open' {

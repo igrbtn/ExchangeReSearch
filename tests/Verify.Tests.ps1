@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -186,7 +186,7 @@ Describe 'The job of the check' {
         $script:Kept = $null
         $script:RowsOf = { param($Answer) (Read-IncidentFile -Path (Join-Path $script:Case.Incident.Path $Answer.File) -Kind verify -Sha256 $Answer.Sha256).Rows }
         $script:Verify = {
-            param([hashtable]$Condition = (New-SearchCondition -MessageId 'a@x.test'), [switch]$Rest)
+            param([hashtable]$Condition = (New-SearchCondition -MessageId 'a@x.test'), [switch]$Rest, [int]$AtOnce = 1)
             $c = $script:Case
             $progress = if ($Rest) { $script:Kept } else { New-SearchProgress -Mailbox $script:Scope }
             if ($Rest) { Reset-OldReading -Progress $progress }
@@ -196,7 +196,7 @@ Describe 'The job of the check' {
             $script:Control = $control
             $answer = @{ Count = $null }
             $entry = Add-IncidentEntry -Incident $c.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $c.Run }
-            Invoke-PlanVerify -Connection (& $script:Https) -Condition $Condition -Progress $progress -Control $control -Answer $answer -With @{ Incident = $c.Incident; Plan = 1; Number = $c.Run; Entry = $entry; PlanPath = $c.Path; Sha256 = $c.Sha; Deletion = $c.Control; Copies = $c.Copies }
+            Invoke-PlanVerify -Connection (& $script:Https) -Condition $Condition -Progress $progress -Control $control -Answer $answer -AtOnce $AtOnce -Init 'x' -With @{ Incident = $c.Incident; Plan = 1; Number = $c.Run; Entry = $entry; PlanPath = $c.Path; Sha256 = $c.Sha; Deletion = $c.Control; Copies = $c.Copies }
             $answer
         }
     }
@@ -499,13 +499,99 @@ Describe 'The job of the check' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
         & $script:Delete
+        # The server has not confirmed these two
+        foreach ($n in 1, 2) { $script:Case.Control.Outcome[$n].code = $script:OnlyFound }
         $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
         $was = $script:VerifyMostIds; $script:VerifyMostIds = $Most
         try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay') } finally { $script:VerifyMostIds = $was }
         "$($a.Count.left) $($a.Count.notRead)" | Should -Be "0 $Not"
-        if ($Not) { @(& $script:RowsOf $a)[0].reason | Should -BeLike '*2 messages are not in their mailboxes any more, or nobody knows who has deleted them. More than 1 are not looked for in the others' }
+        if ($Not) { @(& $script:RowsOf $a)[0].reason | Should -BeLike '*2 messages are not in their mailboxes any more, or nobody knows who has deleted them. More than 1 are not looked for in the others*' }
         # The third one was deleted by this program: with it there are more than two of them
         $a.Count.notAsked | Should -Be 1
+    }
+
+    It 'deleted with an answer of the server and purged since: answered, also with too many MessageIds' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1@x.test>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }), @('c@x.test', 'i3'))
+        & $script:Delete
+        $script:Mail.RemoveAt(0); $script:Mail.RemoveAt(0)
+        $was = $script:VerifyMostIds; $script:VerifyMostIds = 1
+        try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay') } finally { $script:VerifyMostIds = $was }
+        "$($a.Count.left) $($a.Count.notRead) $($a.Count.purged) $($a.Count.notAsked)" | Should -Be '0 0 2 3'
+        @(& $script:RowsOf $a)[0].reason | Should -Be '1 deleted by this program, purged since'
+        (Get-StoryView -Story (& $script:Reopen)).State | Should -Be 'Done'
+        @(Get-DeleteDetail -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $a.Count -Quarantine 'q' -Folder 'f') -join "`n" | Should -BeLike '*2 of 3 deleted messages are not in Recoverable Items any more: deleted by this program, purged since*'
+    }
+
+    It 'without a MessageId, deleted with an answer and purged since: answered' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }))
+        & $script:Delete
+        & $script:Fate | Should -Be 'OK'
+        $script:Mail.RemoveAt(0)
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        "$($a.Count.notRead) $($a.Count.purged)" | Should -Be '0 1'
+    }
+
+    It 'a MessageId of a few characters is searched for nowhere, and named in yellow' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1', @{ Mid = '<1>' }), @('b@x.test', 'i2', @{ Mid = '<2@x.test>' }))
+        & $script:Delete
+        $script:Mail.RemoveAt(0)
+        $script:Ids = @()
+        $script:Hook.FindItem = { param($Who, $Ask) foreach ($n in Get-EwsNode $Ask '//t:Contains/t:Constant') { $script:Ids += $n.GetAttribute('Value') } }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        $script:Ids | Should -Contain '<2@x.test>'
+        $script:Ids | Should -Not -Contain '<1>'
+        "$($a.Count.left) $($a.Count.notRead) $($a.Count.tooShort)" | Should -Be '0 0 1'
+        $v = Get-StoryView -Story (& $script:Reopen)
+        "$($v.State)|$($v.Level)|$($v.Text)" | Should -Be 'Not proven|Warning|0 left in 3 mailboxes. 1 message could not be looked for in other mailboxes: the MessageId is too short'
+    }
+
+    It 'a message with a MessageId of a few characters that nobody has confirmed: its mailbox is not checked' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Mid = '<1>' }))
+        & $script:Delete
+        $script:Case.Control.Outcome[1].code = $script:OnlyFound
+        $script:Mail.RemoveAt(0)
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'Pay')
+        @(& $script:RowsOf $a)[0].reason | Should -BeLike '*with a MessageId as short as <1> it cannot be looked for in the others*'
+        # In its own mailbox it is found by its SearchKey
+        & $script:AddMail 'a@x.test' 'x1' @{ Mid = '<1>'; Subject = 'note'; Folder = 'F2' }
+        (& $script:Verify -Condition (New-SearchCondition -Subject 'Pay')).Count.left | Should -Be 1
+    }
+
+    It 'the copy of an earlier incident is not left, also with too many MessageIds' {
+        & $script:Delete
+        & $script:AddMail 'a@x.test' 'copy' @{ Folder = 'FC'; Subject = 'note' }
+        $script:Mail[0].Folder = 'RV'
+        $was = $script:VerifyMostIds; $script:VerifyMostIds = 0
+        try { $a = & $script:Verify -Condition (New-SearchCondition -Subject 'other') } finally { $script:VerifyMostIds = $was }
+        $a.Count.left | Should -Be 0
+    }
+
+    It 'the messages of the plan are looked for in several mailboxes at once, and the page says how far it is' {
+        & $script:Delete
+        $script:Workers = @()
+        Mock Invoke-Worker { $script:Workers += "$Command $Count"; & $Command @Parameters }
+        $script:Far = @()
+        $script:Hook.GetItem = { $script:Far += (Get-DeleteState -Count @{ total = 3 } -Phase Verifying -Look (Get-VerifyLook -Control $script:Control)).Text }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'other') -AtOnce 2
+        $script:Workers | Should -Contain 'Step-PlannedLook 2'
+        $a.Count.notRead | Should -Be 0
+        $script:Far -join '|' | Should -Be ((0..2 | ForEach-Object { "Checking again: looking for the messages of the plan in their own mailboxes, $_ of 3" }) -join '|')
+        (Get-DeleteState -Count @{ total = 3 } -Phase Verifying -Look (Get-VerifyLook -Control $script:Control)).Text | Should -Be 'Checking again: looking for 1 MessageId in all mailboxes, 3 of 3'
+    }
+
+    It 'three mailboxes without an answer end the look: the others are not checked' {
+        Close-Incident -Incident $script:Case.Incident
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3'), @('d@x.test', 'i4'))
+        & $script:Delete
+        $script:Boxes['d@x.test'] = @{}; $script:Calls.Clear()
+        $script:Hook.GetItem = { 'silent' }
+        $a = & $script:Verify -Condition (New-SearchCondition -Subject 'other')
+        (@($script:Calls | Where-Object { $_ -like 'GetItem*' } | ForEach-Object { ($_ -split ' ')[1] } | Select-Object -Unique) -join ',') | Should -Be 'a,b,c'
+        $a.Count.read | Should -Be 0
     }
 
     It 'the other mailboxes are asked for several MessageIds at once' {
