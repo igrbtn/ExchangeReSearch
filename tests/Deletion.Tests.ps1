@@ -82,6 +82,18 @@ Describe 'What the client itself refuses' {
         & $script:Requests | Should -Be 0
     }
 
+    It 'the list of the copies is not the one of the journal: nothing is allowed, <Name>' -TestCases @(
+        @{ Name = 'changed'; Do = { param($f) [System.IO.File]::AppendAllText($f, ' ') } }
+        @{ Name = 'gone'; Do = { param($f) [System.IO.File]::Delete($f) } }
+    ) {
+        & $script:Allow | Should -Be 3
+        & $Do (Join-Path $script:Case.Incident.Path 'copies-001.jsonl')
+        { & $script:Allow } | Should -Throw '*the list of the copies cannot be used: copies-001.jsonl*'
+        $script:EwsMayDelete.Count | Should -Be 0
+        { & $script:Ask } | Should -Throw '*not in the checked plan*'
+        & $script:Requests | Should -Be 0
+    }
+
     It 'more than 100 messages in one request' {
         $null = & $script:Allow
         foreach ($n in 1..101) { $script:EwsMayDelete["x$n"] = 'a@x.test' }

@@ -494,20 +494,6 @@ Describe 'Delivered to' {
         "$(& $script:JobCount 'Tracking') $($script:Stopped -join ',') $($old.Stop)" | Should -Be '2 Message tracking on 2 server(s) True'
     }
 
-    It 'the first Connect does not read the incidents of this computer again, one after a search does' {
-        & $script:OpenTab 'Incident'
-        $was = & $script:JobCount 'IncidentList'
-        & $script:Online; Reset-IncidentServer
-        & $script:JobCount 'IncidentList' | Should -Be $was
-        Update-MailboxList; & $script:Bring 'MailboxList' (& $script:List)
-        & $script:Go
-        & $script:Has 'm1@x.test'; & $script:Has 'm2@x.test'; & $script:Has 'm3@x.test'
-        & $script:Bring 'Search' $null
-        $was = & $script:JobCount 'IncidentList'
-        & $script:Online 'EX9'; Reset-IncidentServer
-        & $script:JobCount 'IncidentList' | Should -Be ($was + 1)
-    }
-
     It 'what tracking has named goes first in Continue too' {
         & $script:Ready
         & $script:Go

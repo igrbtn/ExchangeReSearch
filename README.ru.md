@@ -68,7 +68,7 @@
 - Windows с рабочим столом и Windows PowerShell 5.1. На Server Core окно не откроется
 - Exchange Server 2019 или SE, доступный с этого компьютера по HTTP (удалённый PowerShell) и HTTPS (EWS), в том же лесу Active Directory или в доверенном
 - Ящик для карантина
-- Учётная запись с тремя ролями: `ApplicationImpersonation` с ограниченной областью, `View-Only Recipients` и `ExchangeReSearch Server List`. Группу ролей создаёт скрипт. Не работайте под администратором Exchange
+- Учётная запись с тремя ролями: `ApplicationImpersonation` с ограниченной областью, `View-Only Recipients` (она читает и журналы message tracking всей организации) и `ExchangeReSearch Server List`. Группу ролей создаёт скрипт. Не работайте под администратором Exchange
 
 ## Запуск
 

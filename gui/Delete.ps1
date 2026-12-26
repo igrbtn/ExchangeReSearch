@@ -46,7 +46,7 @@ function Get-DeleteView {
         }
     } else { $of.Unlooked = Get-DeleteUnlooked -Control $d.Control }
     $view = Get-DeleteState @of
-    if ($d.Phase -ne 'Running') { Set-PageFault -View $view }
+    if ($d.Phase -ne 'Running') { Set-PageFault -View $view; if ($r.Fault.Broken) { $view.CanContinue = $false } }
     $view
 }
 
@@ -75,6 +75,9 @@ function Assert-DeleteStart {
     # The journal takes no deletion after an erasing, and Check unknown is one of its runs
     if ($r.Erase -and -not $Verify) { throw 'Messages of this plan were erased for good, and it deletes nothing any more. Press New search' }
     if ($Check -or $Verify) { return }
+    # From the disk and not from the last look of the page
+    $why = Get-CopiesFault -Path $r.Folder.Path
+    if ($why) { throw "$(ConvertTo-Sentence $why). Press Close incident, then search again" }
     if (-not $r.Delete -and -not (Get-CopyView).CanDelete) { throw 'The copies are not finished' }
     if ($r.Delete -and (Get-DeleteUnlooked -Control $r.Delete.Control)) { throw 'What became of some messages is not known. Press Check unknown first' }
     $old = @(Get-DeletionAge -Fact $r.Plan.Fact -Copied $r.Copy.At -Hours ([int](Get-AppSettings).SearchValidHours) -Begun:(Test-DeleteBegun) | Where-Object { $_.State -eq 'Stop' })

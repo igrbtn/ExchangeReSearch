@@ -10,8 +10,9 @@ ExchangeReSearch finds a phishing message in the mailboxes of an Exchange organi
 |---|---|
 | `ex01.contoso.com` | one of your Exchange servers |
 | `contoso.com/Staff` | the organizational unit (OU) whose mailboxes the operators may open |
-| `quarantine@contoso.com` | the quarantine mailbox |
+| `quarantine`, `quarantine@contoso.com` | alias and address of the quarantine mailbox, both still free |
 | `DB01` | the mailbox database for it |
+| `C:\Temp\ExchangeReSearch.zip` | where you have saved the ZIP |
 | `CONTOSO\anna` | an operator |
 
 > [!WARNING]
@@ -33,11 +34,11 @@ This is done once. You need an account that manages Exchange (Organization Manag
 What has to be there:
 
 - A computer with Windows, a desktop and Windows PowerShell 5.1, in the domain. Server Core cannot open the window.
-- Exchange Server 2019 or SE. The computer reaches it over HTTP (port 80, remote PowerShell) and HTTPS (port 443, EWS).
+- Exchange Server 2019 or SE. The computer reaches it over HTTP (port 80, remote PowerShell) and HTTPS (port 443, EWS), in the same Active Directory forest or a trusted one: the PowerShell session uses Kerberos.
 
 ### 1.1 Put the program in its place
 
-Put it into a folder that operators can read but not change, so that nobody can give them another program. Download the ZIP, then start Windows PowerShell **as administrator**:
+Put it into a folder that operators can read but not change, so that nobody can give them another program. Download the ZIP of version 2.0.0 from the page of this project on GitHub (**Releases**, or **Code**, **Download ZIP**), then start Windows PowerShell **as administrator**. The folder `C:\Program Files\ExchangeReSearch` must not exist yet; for an update see 5.4.
 
 ```powershell
 $zip = 'C:\Temp\ExchangeReSearch.zip'
@@ -53,13 +54,22 @@ Expected: the list shows `ExchangeReSearch.ps1` and the folders `docs`, `gui`, `
 
 ### 1.2 Create the quarantine mailbox
 
-Copies of the phishing messages are kept here. It has to be inside the OU that the operators may open. In the **Exchange Management Shell**:
+Copies of the phishing messages are kept here. It has to be inside the OU that the operators may open. In the **Exchange Management Shell** first see that the alias and the address are free:
+
+```powershell
+Get-Recipient quarantine
+Get-Recipient quarantine@contoso.com
+```
+
+Expected: both say that the object could not be found. **If one of them shows a recipient, stop and choose another alias and address.** Otherwise the commands below would change or, in 5.5, delete a mailbox of somebody else.
+
+Run the next commands one by one. When `New-Mailbox` reports an error, do not go on.
 
 ```powershell
 New-Mailbox -Shared -Name 'Phishing quarantine' -Alias quarantine -PrimarySmtpAddress quarantine@contoso.com -OrganizationalUnit contoso.com/Staff -Database DB01
-Set-Mailbox quarantine -MaxReceiveSize 150MB -MaxSendSize 150MB -HiddenFromAddressListsEnabled $true
-Set-Mailbox quarantine -UseDatabaseQuotaDefaults $false -IssueWarningQuota 45GB -ProhibitSendQuota 48GB -ProhibitSendReceiveQuota 50GB
-Get-Mailbox quarantine | Format-List PrimarySmtpAddress, OrganizationalUnit, MaxReceiveSize, MaxSendSize, ProhibitSendReceiveQuota
+Set-Mailbox quarantine@contoso.com -MaxReceiveSize 150MB -MaxSendSize 150MB -HiddenFromAddressListsEnabled $true
+Set-Mailbox quarantine@contoso.com -UseDatabaseQuotaDefaults $false -IssueWarningQuota 45GB -ProhibitSendQuota 48GB -ProhibitSendReceiveQuota 50GB
+Get-Mailbox quarantine@contoso.com | Format-List PrimarySmtpAddress, OrganizationalUnit, MaxReceiveSize, MaxSendSize, ProhibitSendReceiveQuota
 ```
 
 Expected: the address, the OU, twice 150 MB and 50 GB.
@@ -69,7 +79,7 @@ Expected: the address, the OU, twice 150 MB and 50 GB.
 - **Who may open it.** It holds real malicious messages. Give nobody rights to it who does not need them, and check who has some:
 
 ```powershell
-Get-MailboxPermission quarantine | Where-Object { -not $_.IsInherited } | Format-Table User, AccessRights
+Get-MailboxPermission quarantine@contoso.com | Where-Object { -not $_.IsInherited } | Format-Table User, AccessRights
 ```
 
 Expected: only `NT AUTHORITY\SELF`. The operators do not appear here, and yet they can open it: their role does that, see 1.3.
@@ -93,16 +103,16 @@ Expected: the group, its three roles, the scope with the number of mailboxes in 
 Expected: three lines that begin with `Created:`, for the role `ExchangeReSearch Server List`, the management scope `ExchangeReSearch Operators Scope` and the role group `ExchangeReSearch Operators`. Exchange can take some minutes until the roles work.
 
 - Several operators: `-Member CONTOSO\anna,CONTOSO\boris`.
-- Another scope: `-RecipientFilter "CustomAttribute1 -ne 'VIP'"`, alone or together with the OU, or `-WholeOrganization`. The quarantine mailbox must always be in it.
-- The scope limits only `ApplicationImpersonation`. The other two roles read the properties of all mailboxes and the list of Exchange servers, nothing more.
-- A second run changes nothing. A role, a group or a scope of the same name that is different is reported and left alone. One exception: a group of an earlier version may have the whole role `View-Only Configuration`; with `-Apply` the script replaces it by the small one.
-- Later members: `Add-RoleGroupMember 'ExchangeReSearch Operators' -Member CONTOSO\boris` in the Exchange Management Shell.
+- Another scope: `-RecipientFilter "CustomAttribute1 -ne 'VIP'"`, alone or together with the OU, or `-WholeOrganization`. The quarantine mailbox must always be in it. With a filter the mailboxes outside of the scope stay in the list of the search and are named as `could not be checked`.
+- The scope limits only `ApplicationImpersonation`. The other two are not limited by it. `View-Only Recipients` reads the properties of all mailboxes **and the message tracking logs of the whole organization: senders, recipients, subjects and times**. `ExchangeReSearch Server List` reads the list of Exchange servers; without it the program works and says that the list was not read.
+- A second run changes nothing, and it adds no members either. It names the members that you did not give with `-Member`: they can open every mailbox of the scope too. A role, a group or a scope of the same name that is different is reported and left alone. One exception: a group of an earlier version may have the whole role `View-Only Configuration`; with `-Apply` the script replaces it by the small one, because the whole role also contains `Retry-Queue`, `Resume-Queue` and `Set-ServerMonitor`.
+- Later, in the Exchange Management Shell: `Add-RoleGroupMember 'ExchangeReSearch Operators' -Member CONTOSO\boris` adds an operator, `Remove-RoleGroupMember 'ExchangeReSearch Operators' -Member CONTOSO\boris` takes one out.
 
 **Do not work with an administrator of Exchange as operator.** Give the operators ordinary accounts that have only this group.
 
 ### 1.4 Create the source for the Windows Event Log
 
-Plans, confirmations, deletions, checks, restores, erasings and closed incidents are then also written to the log Application, where an operator cannot change them. On each computer the program is used on, in Windows PowerShell **as administrator**:
+Plans, deletions, checks, restores, erasings, their confirmations and closed incidents are then also written to the log Application, where an operator cannot change them. On each computer the program is used on, in Windows PowerShell **as administrator**:
 
 ```powershell
 cd 'C:\Program Files\ExchangeReSearch'
@@ -113,7 +123,7 @@ Expected: `Done: create the source ExchangeReSearch in the log Application.` Wit
 
 ### 1.5 Start it as an operator and check the rights
 
-Log on as the operator, or start it with `runas /user:CONTOSO\anna`:
+Log on as the operator, or run `runas /user:CONTOSO\anna powershell.exe`, enter the password of the operator, and type this in the new window:
 
 ```powershell
 powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\ExchangeReSearch.ps1"
@@ -140,7 +150,7 @@ Each step has a button at the top of the tab **Incident**. The coloured bar alwa
 
 1. Start the program and press **Connect**.
 2. On the tab **Incident** enter the MessageId into **Message-ID**, with or without `<>`. Or enter **From** and **Subject contains**; a part of each is enough. Dates alone are not accepted.
-3. Look at the line below: it says how many mailboxes will be searched. To search one OU only, enter it into **Only this unit (OU)**, for example `contoso.com/Staff`, and press **Read list**.
+3. Look at the line below: it says how many mailboxes will be searched. To search one OU only, enter it into **Only this unit (OU)**, for example `contoso.com/Staff`, and press **Read list**. **When the role group is limited to an OU (1.3), enter that OU here.** Otherwise all mailboxes outside of it are listed as `could not be checked`, and the incident cannot become green.
 4. Press **Search**.
 
 Expected: `Checked 120 of 5000 mailboxes, found 9` while it runs, then for example `11 messages in 9 mailboxes`. The list shows each message with its mailbox and folder. **Delivered to** lists to whom the servers have delivered it.
@@ -164,13 +174,17 @@ Expected: `11 messages in 9 mailboxes. Valid until 14:20`. The table shows each 
 - A plan is valid for 15 minutes and cannot be changed. When it is out of date, press **Search again**.
 - Messages that already lie in Recoverable Items are counted and are not in the plan. Entries in calendars come in only when the sender of the phishing invitation has called that meeting; others are held back and named.
 - **What already lies in Recoverable Items stays there**, also the same message. This plan neither deletes nor erases it, and its owner can take it back.
-- There is no plan when the search began more than 4 hours ago: search again.
+- There is no plan when the search began more than 4 hours ago: search again. If the search itself takes that long, raise **Search for a plan begun at most, hours ago** in Settings.
+- Once copying has begun, the 15 minutes do not count any more.
+- Messages from a mailbox that was the quarantine of any incident on this computer never come into a plan.
 
 ### 2.3 Copy to quarantine
 
 Press **Copy to quarantine**. A window shows what is copied where, and the result of each check. Press **Copy ... messages**.
 
 Expected: `11 messages copied and checked. Nothing is deleted: they are still in the mailboxes`. Each copy was read back and compared with its message.
+
+In the quarantine each plan has a folder `INC-<year>-<number> plan <number> <beginning of its SHA-256>`, and in it one for each message. A copy that differs from its message is named and **stays in the quarantine** too. Exchange adds one header line to the copy of an invitation; such a copy counts and is marked `one header more`.
 
 ![Copied](img/3-copied.png)
 
@@ -201,7 +215,9 @@ A green incident is finished. It leaves the list **Not finished**; **Also the fi
 
 ## 3. When it stops
 
-The bar at the top says what happened. Nothing goes on by itself, and nothing is lost: every step is written to the disk before it is done. When the program was closed or the computer was switched off, start it, press **Connect**, choose the incident in the list **Not finished** and press **Open**.
+The bar at the top says what happened. Nothing goes on by itself, and nothing is lost: every step is written to the disk before it is done. When the program was closed or the computer was switched off, start it, press **Connect**, choose the incident in the list **Not finished** and press **Open**. If you do not see the list, press **New search**.
+
+Use the same Windows account and computer, connect to the same Exchange server, and leave the quarantine mailbox and the EWS address as they were. Otherwise the program refuses to go on and says why.
 
 A long text is folded: **Show details** opens it. Everything that warns or names something left over is shown without it.
 
@@ -222,9 +238,9 @@ A long text is folded: **Show details** opens it. Everything that warns or names
 | The bar says | It means | What to do |
 |---|---|---|
 | `Interrupted: 4 copied, 5 not started, 2 unknown` | Stopped, closed, or the connection was lost | **Continue**. It looks into the quarantine first, so nothing is copied twice. **Check unknown** only looks |
-| `2 messages have no proven copy and will not be deleted` | They could not be copied, or the copy is not the same. The list has the reason | **Retry copy**. Or delete the others with **Delete the other 9 messages**. When a message is too large, the administrator raises the limits of the quarantine mailbox (1.2) |
-| `11 messages copied and checked...` in yellow | Some messages were moved or are gone since the search, or the quarantine folder has another number of messages than expected | **Check copies** when it is offered. What was moved needs a new search |
-| `Nothing was copied. ...` | The step did not begin | Do what the line says, mostly enter the quarantine mailbox in Settings and search again |
+| `2 messages have no proven copy and will not be deleted` | They could not be copied, or the copy is not the same. The list has the reason | **Retry copy**. Two copies of a message at the most are tried. Or delete the others with **Delete the other 9...**. After that this plan makes no more copies: the 2 messages stay in the mailboxes and need a new search. When a message is too large, the administrator raises the limits of the quarantine mailbox (1.2) |
+| `11 messages copied and checked...` in yellow | Some messages were moved or are gone since the search, or the quarantine folder has another number of messages than expected | **Retry copy** or **Check copies**, whichever is offered. What was moved needs a new search |
+| `Nothing was copied. ...` in a line below the fields | The step did not begin | Do what the line says, mostly enter the quarantine mailbox in Settings and search again |
 
 ### Deleting and checking
 
@@ -243,13 +259,14 @@ A long text is folded: **Show details** opens it. Everything that warns or names
 | The bar says | It means | What to do |
 |---|---|---|
 | `Not known what happened to these messages: ...`, `Not known` | The journal of the incident is damaged, or a newer version has written it | It can only be looked at. Search again for a new incident. Keep the folder |
-| `Not proven, the plan cannot be used. ...` | The file of the plan or of the copies was changed or is missing | It deletes nothing any more. **Save report**, **Close incident**, search again |
+| `Not proven, the plan cannot be used. ...` | The file of the plan was changed or is missing | Nothing can be copied, deleted, checked, restored or erased with it any more. **Save report**, **Close incident**, search again |
+| `Not proven, the list of the copies cannot be used. ...` | The list of the copies was changed or is missing | Nothing is deleted or erased for good with it any more. **Restore** still works. **Save report**, **Close incident**, search again. When copying was interrupted, **Continue** makes a new list |
 
 ### When an incident cannot become green
 
 A mailbox may be gone, or a message cannot be found any more. **Close incident** ends it: type the reason. The page is grey then and says who closed it, when, why and what was open. Closing deletes nothing. Unknown messages have to be looked for with **Check unknown** first. After closing nothing is deleted or erased with this incident any more. **Restore** is still possible and opens it again.
 
-**Take off the list** is for an incident in which nothing was copied yet. It deletes no file.
+**Take off the list** is for an incident in which nothing was deleted yet. It deletes no file. While a deletion, a restore or an erasing is not finished, the program refuses it: use **Close incident** there. Copies that were made stay in the quarantine.
 
 ### The window itself
 
@@ -277,9 +294,10 @@ Expected: `Restored: 1 of 1`. The list names the folder of each message.
 
 ![Restored](img/6-restored.png)
 
-- A message returns to the folder it came from. When that folder is gone, it goes to the Inbox.
-- **The page is never green after a restore.** It is yellow while something of the deletion is open, and says what.
+- A message returns to the folder it came from. When that folder is gone, it goes to the Inbox, also from an archive: to the Inbox of the primary mailbox.
+- **The page is never green after a restore.** It is yellow while something of the deletion is open, and says what, else grey.
 - **This plan deletes and checks nothing any more.** To delete again, press **New search** and begin with 2.1.
+- **If you want to erase some messages for good and restore others, erase first** (4.2).
 - The copies stay in the quarantine.
 - **Found in Recoverable Items** is a message of which the server has not confirmed that this program deleted it. Its owner may have done that. Restore and Erase list it apart, without a tick.
 
@@ -298,7 +316,7 @@ After **Delete** users can still take the message back from Recoverable Items. T
 > [!CAUTION]
 > **It cannot be undone.** Restore is not possible for these messages afterwards. The only copy is the one in the quarantine.
 
-1. Open the incident. **Erase for good** needs a check of the mailboxes that is not older than 4 hours. When the button is off, point at it: it says why. Mostly **Check again** helps.
+1. Open the incident. **Erase for good** needs a check of the mailboxes that is not older than 4 hours. When the button is off, point at it: it says why. Mostly **Check again** helps. After a **Restore** there is no **Check again**: the other messages can be erased only until the last check is 4 hours old.
 2. Press **Erase for good**. Take away the tick of each message that shall stay recoverable, and press **Erase ... messages for good**.
 3. Read the window: where the only copy is, and in how many mailboxes a copy stays. Type the number and press the button.
 
@@ -306,7 +324,7 @@ Expected: `Erased for good: 11 of 11`, or `Erased for good: 11 of 11. Copies of 
 
 ![Erased](img/7-erased.png)
 
-- Only messages that this incident has deleted are erased, and only out of Recoverable Items. Each one is compared with its copy right before.
+- Only messages of this incident are erased, and only out of Recoverable Items: those whose deletion the server has confirmed, and those **only found in Recoverable Items** if you tick them yourself. The owner may have put the latter there. Each one is compared with its copy right before.
 - **A mailbox on hold or with single item recovery keeps a copy** that users do not see and an administrator does, until the hold or the retention time ends. Exchange may keep such a copy of an invitation or a calendar entry without a hold too. The program cannot take it away. The page is grey then.
 - `Users can no longer recover ...` is about the mailbox the message was deleted from. It was read there after the erasing.
 - **An identical message that the owner has deleted later counts as the same message.** If only one lies there, it is erased; if there are two, none is.
@@ -338,7 +356,7 @@ All in `%APPDATA%\EXRESearcher`, the name of version 1.4.0:
 
 In a folder `journal.jsonl` has one line for each step, `scope-*` the mailboxes, `search-*` what was found, `plan-*` the plans, `copies-*` the lists of copies, `verify-*` the checks after a deletion. If somebody else has rights to the folder, the page names them.
 
-The program never deletes such a folder. To remove one, close the program and delete the folder `INC-...`. Then nothing can be restored or erased with that incident any more, and the program does not know any more that its quarantine mailbox was one. Keep the folders as long as messages may have to be restored. Do not rename, copy or empty them.
+The program never deletes such a folder. To remove one, close the program and delete the folder `INC-...`. Then nothing can be restored or erased with that incident any more, and the program does not know any more that its quarantine mailbox was one. Keep the folders as long as messages may have to be restored. Do not rename, copy or empty them. Lists and reports lie where you have saved them; they hold personal data too.
 
 ### 5.2 Windows Event Log
 
@@ -347,7 +365,7 @@ With the source of 1.4, in the log Application, source `ExchangeReSearch`:
 | Event | Is |
 |---|---|
 | 100 | a plan was made |
-| 101 | the operator has confirmed a step |
+| 101 | the operator has confirmed a deletion, a restore or an erasing |
 | 102 | messages were deleted |
 | 103 | the mailboxes were checked again |
 | 104 | messages were restored |
@@ -364,13 +382,13 @@ On the tab **Settings**, for each operator. **Save** writes them.
 
 | Setting | Is |
 |---|---|
-| Quarantine mailbox | Where copies go. The program writes to no other mailbox |
-| EWS address | Empty: found after Connect. Type one when it is not found |
+| Quarantine mailbox | Where copies go. Copies are written to no other mailbox |
+| EWS address | Empty: found after Connect. Type one when it is not found. The logon goes only to this address, a redirect is not followed |
 | Mailboxes checked at once | 1 to 8, at first 4 |
 | Plan is valid for, minutes | 1 to 240, at first 15 |
 | Search for a plan begun at most, hours ago | 1 to 24, at first 4. The same limit counts for the check before Erase for good |
 
-What is grey there does not work in this version. `F5` reads again, `Ctrl+E` exports the list, `Ctrl+F` goes to the filter, `Escape` empties the filters. The environment variable `EXCHANGE_SERVER` fills in the name of the server; otherwise it is the last one used.
+What is grey there does not work in this version, and **Shared log folder** is saved but not used yet. `F5` reads again, `Ctrl+E` exports the list, `Ctrl+F` goes to the filter, `Escape` empties the filters. The environment variable `EXCHANGE_SERVER` fills in the name of the server; otherwise it is the last one used.
 
 ### 5.4 Updating
 
@@ -388,7 +406,7 @@ The settings, logs and incidents are not in this folder and stay. The new versio
 
 First finish the incidents. After this nothing can be restored or erased with the program.
 
-1. **The role group.** In the Exchange Management Shell:
+1. **The role group.** In the Exchange Management Shell. When the group was made with `-WholeOrganization`, there is no scope: leave out the second line. The way back is the script of 1.3.
 
 ```powershell
 Remove-RoleGroup 'ExchangeReSearch Operators' -Confirm:$false
@@ -396,7 +414,7 @@ Remove-ManagementScope 'ExchangeReSearch Operators Scope' -Confirm:$false
 Remove-ManagementRole 'ExchangeReSearch Server List' -Confirm:$false
 ```
 
-There is no scope when the group was made with `-WholeOrganization`. Check:
+Check:
 
 ```powershell
 Get-RoleGroup | Where-Object Name -like 'ExchangeReSearch*'
@@ -424,13 +442,14 @@ Expected: `Done: remove the source ExchangeReSearch from the log Application.`
 Remove-Item "$env:APPDATA\EXRESearcher" -Recurse
 ```
 
-4. **The quarantine mailbox**, when nobody needs the copies any more. In the Exchange Management Shell. It removes the account too:
+4. **The quarantine mailbox**, when nobody needs the copies any more. In the Exchange Management Shell. The second command removes the account too:
 
 ```powershell
-Remove-Mailbox quarantine -Confirm:$false
+Get-Mailbox quarantine@contoso.com | Format-List DisplayName, PrimarySmtpAddress, OrganizationalUnit, WhenCreated
+Remove-Mailbox quarantine@contoso.com
 ```
 
-Exchange keeps the mailbox itself for the retention time of the database.
+Look at the first answer: it must be the quarantine mailbox. The second command asks before it removes. The way back: until the retention time of the database ends, the disconnected mailbox can be connected to an account again with `Connect-Mailbox`.
 
 ## 6. What is not known or not done
 

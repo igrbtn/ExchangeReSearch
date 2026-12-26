@@ -23,6 +23,16 @@ function Get-NeverLooked {
     $n
 }
 
+function Get-TakeOffBar {
+    # Why an incident must not be taken off the list, or nothing: what was begun in the mailboxes and is not
+    # finished has to stay in sight until somebody closes it with a reason. Story: Get-IncidentStory
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Story)
+    if (-not $Story.Delete -or $Story.ClosedNow) { return }
+    $view = Get-StoryView -Story $Story -Check
+    if ($view.Open) { "messages of it were deleted, or may have been, and it is not finished ($($view.Text)). Open it and press Close incident" }
+}
+
 function Get-RestoreWait {
     # Messages of a restore and of an erasing that Check unknown has to look for before anything is put back.
     # An incident is not closed before that either: Check unknown does not work in a closed one, and Restore,

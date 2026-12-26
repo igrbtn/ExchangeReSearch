@@ -224,6 +224,27 @@ function Test-IncidentClosed {
     $false
 }
 
+function Get-CopiesFault {
+    # Why the list of the copies must not be used, read from the disk, or nothing. As in Get-StoryFault, but
+    # not every line is read. A run of copies that has not ended has no list yet
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $file = Join-Path $Path 'journal.jsonl'
+    if (-not [System.IO.File]::Exists($file)) { return }
+    $lines = (Read-SharedText -Path $file).Split("`n")
+    for ($n = $lines.Count - 1; $n -ge 0; $n--) {
+        if ($lines[$n] -cnotmatch '"type":"(COPIES|PLAN|CONFIRMED)"') { continue }
+        $e = try { ConvertFrom-Json -InputObject $lines[$n] -ErrorAction Stop } catch { $null }
+        if ($e.type -ceq 'COPIES') {
+            $why = Test-IncidentFile -Path (Join-Path $Path (Split-Path "$($e.file)" -Leaf)) -Sha256 $e.sha256
+            if ($why) { return "the list of the copies cannot be used: $why" }
+            return
+        }
+        # The confirmation of a copy is the one without an action
+        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and "$($e.action)" -cin '', 'Copy')) { return }
+    }
+}
+
 function Read-IncidentJournal {
     <#
     .SYNOPSIS

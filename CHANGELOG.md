@@ -18,7 +18,7 @@ The program was written anew. Nothing of the code of 1.4.0 is left. It was teste
 - Only messages of a plan are deleted, by their own id. Before that, each has a copy in the quarantine mailbox that was read back and compared.
 - After the deletion all mailboxes of the incident are searched again.
 - **Restore** puts deleted messages back while Exchange still keeps them.
-- **Erase for good** takes messages this program has deleted out of Recoverable Items.
+- **Erase for good** takes messages of an incident out of Recoverable Items.
 - A report as a page (HTML) and a table (CSV).
 - **Mailbox**: the same search in one mailbox.
 - `scripts/New-OperatorRoleGroup.ps1` creates a role group with only the rights an operator needs, for a limited scope. `scripts/New-EventSource.ps1` creates the source for the Windows Event Log.

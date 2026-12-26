@@ -68,7 +68,7 @@ What protects you: only messages of the plan are deleted, each by its own id, on
 - Windows with a desktop and Windows PowerShell 5.1. Server Core cannot open the window
 - Exchange Server 2019 or SE, reached over HTTP (remote PowerShell) and HTTPS (EWS) from this computer, in the same Active Directory forest or a trusted one
 - A quarantine mailbox
-- An account with three roles: `ApplicationImpersonation` with a limited scope, `View-Only Recipients` and `ExchangeReSearch Server List`. A script creates the role group. Do not work with an administrator of Exchange
+- An account with three roles: `ApplicationImpersonation` with a limited scope, `View-Only Recipients` (it also reads the message tracking logs of the whole organization) and `ExchangeReSearch Server List`. A script creates the role group. Do not work with an administrator of Exchange
 
 ## Start
 

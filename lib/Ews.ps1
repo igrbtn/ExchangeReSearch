@@ -522,6 +522,8 @@ function Register-EwsDeletion {
     $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No
     # Closed after it was confirmed: read from the disk, whatever the caller knows
     if (Test-IncidentClosed -Path (Split-Path $PlanPath)) { throw (New-EwsFailure -Kind NotAllowed -Text 'Nothing of this plan may be deleted: the incident is closed') }
+    $why = Get-CopiesFault -Path (Split-Path $PlanPath)
+    if ($why) { throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $why") }
     foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
     foreach ($id in $may.Mailbox.Keys) { $box = $may.Mailbox[$id]; if (-not $may.Refused.ContainsKey($box)) { $script:EwsMayDelete[$id] = $box.ToLowerInvariant() } }
     $script:EwsDeleteBeside = $may.Quarantine

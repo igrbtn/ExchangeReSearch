@@ -188,10 +188,9 @@ Describe 'Connect and Disconnect' {
         & $script:Shown | Should -Be 'Connected: EX1|Ok|True|Visible'
         $script:Ui.LblStatus.Text | Should -Be 'Connected to EX1, Version 15.2 (Build 1)'
         Get-AsyncExchangeModule | Should -Be 'mod1'
+        $script:Recent | Should -Be 'EX1'
         $script:Cleared | Should -Be 'No data from EX1 yet'
         $script:Order | Should -Be @('log Connect EX1 STARTED', 'Connect EX1', 'log Connect EX1 OK', 'clear')
-        Invoke-ShellDue | Should -BeTrue
-        $script:Recent | Should -Be 'EX1'
         Invoke-ShellDue | Should -BeTrue
         Invoke-ShellDue | Should -BeFalse
         $script:Order[-1] | Should -Be 'tabs'
@@ -203,10 +202,8 @@ Describe 'Connect and Disconnect' {
         $script:Reads = 0; $script:Ticks = 0
         foreach ($n in 1..3) { $script:App.Tabs.Add(@{ Connected = { $script:Reads++ }; Tick = { $script:Ticks++ } }) }
         & $script:Click 'BtnConnect'; & $script:Answer
-        Mock Invoke-AsyncPoll { }
-        # The name of the server is saved in the first one
-        Invoke-ShellTick
         $script:Reads | Should -Be 0
+        Mock Invoke-AsyncPoll { }
         Invoke-ShellTick
         "$script:Reads $script:Ticks" | Should -Be '1 0'
         Invoke-ShellTick
@@ -229,7 +226,6 @@ Describe 'Connect and Disconnect' {
         "$(& $script:Shown)|$($script:Ui.CmbServer.Text)|$script:Read" | Should -Be "$was|EX2|0"
         # The second one is refused: the first connection is still there, and so is what it has to read
         & $script:Started[-1].OnError 'no answer' $script:Started[-1].State
-        Invoke-ShellDue | Should -BeTrue
         Invoke-ShellDue | Should -BeTrue
         $script:Read | Should -Be 1
     }
@@ -284,7 +280,7 @@ Describe 'Connect and Disconnect' {
         $script:App.Tabs.Add(@{ Clear = { throw 'no grid' }; Connected = { throw 'no first read' } })
         $script:App.Tabs.Add(@{ Clear = { param($t) $script:Did += "clear $t" }; Connected = { $script:Did += 'first read' } })
         & $script:Click 'BtnConnect'; & $script:Answer
-        while (Invoke-ShellDue) { }
+        $null = Invoke-ShellDue; $null = Invoke-ShellDue
         $script:Did | Should -Be @('clear No data from EX1 yet', 'first read')
         $script:Ui.LblConn.Text | Should -Be 'Connected: EX1 (setup incomplete: no grid; no first read)'
 

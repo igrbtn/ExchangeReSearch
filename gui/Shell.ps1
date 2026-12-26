@@ -276,22 +276,15 @@ function Complete-ShellConnect {
     $failed = @()
     try { Clear-ShellServer -Text "No data from $server yet" } catch { $failed += "$_" }
     Show-ShellConnection -View (Get-ConnectionView -Step Connected)
+    try { Update-RecentServers -Server $server } catch { $failed += "server name not saved: $_" }
     # Each of them starts a job, and that takes the window up to half a second: one in a turn of the clock
     $script:App.Due = New-Object System.Collections.Queue
-    Add-ShellDue -State @{ Server = $server } -Do { param($state) try { Update-RecentServers -Server $state.Server } catch { throw "server name not saved: $_" } }
-    foreach ($tab in $script:App.Tabs) { if ($tab['Connected']) { Add-ShellDue -State @{ Tab = $tab } -Do { param($state) & $state.Tab['Connected'] } } }
+    foreach ($tab in $script:App.Tabs) { if ($tab['Connected']) { $script:App.Due.Enqueue(@{ Tab = $tab; Generation = $script:AppState.Generation }) } }
     if ($failed) { throw ($failed -join '; ') }
 }
 
-function Add-ShellDue {
-    # A part of Connect for a turn of the clock of its own, dropped when the connection is another one by then
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][scriptblock]$Do, [hashtable]$State = @{})
-    $script:App.Due.Enqueue(@{ Do = $Do; State = $State; Generation = $script:AppState.Generation })
-}
-
 function Invoke-ShellDue {
-    # The next of Add-ShellDue, such as the first read of a tab after Connect. Returns whether there was one
+    # The first read of one tab after Connect. Returns whether there was one
     [CmdletBinding()]
     param()
     if (-not $script:App.Due -or -not $script:App.Due.Count) { return $false }
@@ -300,7 +293,7 @@ function Invoke-ShellDue {
     $next = $script:App.Due.Dequeue()
     # Another server meanwhile, or none
     if ($next.Generation -ne $script:AppState.Generation) { return $true }
-    try { $null = & $next.Do $next.State }
+    try { $null = & $next.Tab['Connected'] }
     catch {
         $why = @("$($script:AppState.SetupError)", "$_" | Where-Object { $_ }) -join '; '
         $script:AppState.SetupError = $why
