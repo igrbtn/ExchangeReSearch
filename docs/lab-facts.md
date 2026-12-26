@@ -491,4 +491,4 @@ Alpha7, 10 писем (2 по 14 МБ), 14 ящиков, мс: удаление 
 - Второй `HardDelete` по прежнему id - `ErrorItemNotFound`, по новому id в `Purges` или `DiscoveryHolds` - `ErrorCannotDeleteObject`, письмо остаётся.
 - Соседнее удалённое письмо остаётся в `Deletions` с прежним id.
 - Delay hold в локальном Exchange после снятия litigation hold не появляется: `DelayHoldApplied` остаётся `False`.
-- Стёртые приглашение и запись календаря оставляют копию в `Calendar Logging` (Recoverable Items) и у ящика без hold и single item recovery (2019). Одна копия записи лежала там ещё до стирания. Пользователь её не видит, администратор видит.
+- Стёртые приглашение и запись календаря оставляют копию в `Calendar Logging` (Recoverable Items) и у ящика без hold и single item recovery (2019 и SE). Одна копия записи лежала там ещё до стирания. Пользователь её не видит, администратор видит.

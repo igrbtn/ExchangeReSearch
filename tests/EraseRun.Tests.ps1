@@ -224,3 +224,52 @@ Describe 'The question when only a part can be erased' {
         $by['Without a hold'] | Should -BeLike '*An invitation or an entry of a calendar may still leave a copy*'
     }
 }
+
+Describe 'What the journal says of an erasing, entry by entry' {
+    BeforeEach { Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }; Mock Write-WindowsEvent {}; & $script:NewEraseCase }
+    AfterEach { Close-Incident -Incident $script:Case.Incident }
+    BeforeAll {
+        $script:Put = { param([string]$Type, [string]$Action, [hashtable]$With = @{}) $w = @{ action = $Action; plan = 1; run = $script:Case.Run; items = @(1) }; foreach ($k in $With.Keys) { $w[$k] = $With[$k] }; Add-IncidentEntry -Incident $script:Case.Incident -Type $Type -With $w }
+    }
+
+    It 'damage: <Name>' -TestCases @(
+        @{ Name = 'an erasing of another plan'; Do = { $script:Case.Run++; & $script:Put 'CONFIRMED' 'Erase' @{ plan = 7 } }; Say = '*erases messages of a plan that has deleted none' }
+        @{ Name = 'a deletion confirmed after it'; Do = { & $script:Pick -No 1; $script:Case.Run++; & $script:Put 'CONFIRMED' 'Delete' }; Say = '*goes on with a deletion after its messages were erased' }
+        @{ Name = 'a message that was not deleted'; Do = { & $script:Pick -No 9 }; Say = '*erases the message 9, and that was not deleted by this incident' }
+        @{ Name = 'an intent of another run'; Do = { & $script:Pick -No 1; & $script:Put 'INTENT' 'Erase' @{ run = 77 } }; Say = '*belongs to an erasing that nobody has confirmed' }
+        @{ Name = 'an intent for a message nobody has chosen'; Do = { & $script:Pick -No 1; & $script:Put 'INTENT' 'Erase' @{ items = @(2) } }; Say = '*erases the message 2, which nobody has chosen' }
+    ) {
+        $null = & $Do
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike $Say
+    }
+
+    It 'a message that was only found, but was confirmed as deleted, is damage' {
+        & $script:Again @{ Unsure = @(1) }
+        & $script:Pick -Found 1
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeNullOrEmpty
+        & $script:Pick -No 1
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeLike '*was not deleted by this incident'
+    }
+
+    It 'after a restart: whether it was asked for, and when, as it was written' {
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:Erase -No 1, 2
+        $now = (Get-IncidentStory -Path $script:Case.Incident.Path).Erase.Outcome
+        "$($now[1].intent) $($now[2].intent)" | Should -Be 'True False'
+        $script:Hook = @{ DeleteItem = { 'silent' } }
+        & $script:Erase -No 3
+        $script:Hook = @{}
+        & $script:Erase -Check
+        $at = (Get-IncidentStory -Path $script:Case.Incident.Path).Erase.Outcome[3].at
+        $at | Should -Match '\A\d{4}-\d\d-\d\dT[\d:.]+Z\z'
+        $at | Should -BeExactly $script:Case.Wipe.Outcome[3].at -Because 'the second look waits five minutes from here'
+    }
+
+    It 'the question says how many lay there before the plan, and why Windows gets no entry' {
+        & $script:Again @{ Skip = @('{"t":"skipped","mailbox":"a@x.test","itemId":"old","messageId":"<a@x.test>","searchKey":"U0s=","skip":"in Recoverable Items"}') }
+        Mock Get-EventLogReason { 'a test' }
+        $by = & $script:Rows (& $script:Test1)
+        $by['Not of this incident'] | Should -BeLike '1 message that lay in Recoverable Items before the plan is not erased*'
+        $by['Windows Event Log'] | Should -BeLike 'not written: a test*'
+    }
+}
