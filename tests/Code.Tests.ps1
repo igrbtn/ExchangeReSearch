@@ -26,6 +26,22 @@ Describe 'Script syntax' {
         $bad | Should -BeNullOrEmpty
     }
 
+    It 'counts only what Format-Count has a word for' {
+        # The set is checked when the text is made: a rare state would break the page
+        $set = @([regex]::Match([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Incident.ps1')), "ValidateSet\(('mailbox'[^)]*)\)").Groups[1].Value -split ', ' | ForEach-Object { $_.Trim("'") })
+        $n = 0
+        $bad = foreach ($rel in $script:AllScripts) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot $rel), [ref]$null, [ref]$null)
+            foreach ($c in $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Format-Count' }, $true)) {
+                $of = $c.CommandElements[2]
+                $n++
+                if ($of -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $of.Value -cnotin $set) { "${rel}:$($of.Extent.StartLineNumber) $($of.Value)" }
+            }
+        }
+        $n | Should -BeGreaterThan 100
+        $bad | Should -BeNullOrEmpty
+    }
+
     It 'has no value of a hashtable that is an if without else' {
         # PowerShell 7 parses it, Windows PowerShell 5.1 does not when another key follows
         $bad = foreach ($rel in $script:AllScripts) {

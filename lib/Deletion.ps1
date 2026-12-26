@@ -764,7 +764,9 @@ function Add-DeleteStory {
     }
     if (-not $Story.Delete) { return "entry $($e.n) of the journal belongs to a deletion that nobody has confirmed" }
     if ($what -ceq 'RESUMED') { return }
-    if ($e.run -ne $Story.Delete.Run -or $e.run -ne $Story.Copy.Run) { return "entry $($e.n) of the journal belongs to a deletion that nobody has confirmed" }
+    # After an erasing a check has the number of the last run
+    $after = $Story.Erase -and $what -cin 'INTENT Verify', 'RESULT Verify', 'VERIFY'
+    if ($e.run -ne $Story.Copy.Run -or ($e.run -ne $Story.Delete.Run -and -not $after)) { return "entry $($e.n) of the journal belongs to a deletion that nobody has confirmed" }
     $by = $Story.Delete.Outcome
     switch -CaseSensitive ($what) {
         'INTENT Delete' {
@@ -864,9 +866,10 @@ function Get-DeleteState {
 }
 
 function Get-DeleteDetail {
-    # The lines below the state: what is left and why, what is on hold, and where the messages are
+    # The lines below the state: what is left and why, what is on hold, and where the messages are.
+    # Off: the plan was changed, and no step can be pressed
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, $Verify, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder, [string]$Unit)
+    param([Parameter(Mandatory)]$Count, $Verify, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder, [string]$Unit, [switch]$Off)
     $c = $Count; $v = $Verify
     $many = { param($n, $One, $More) if ($n -eq 1) { $One } else { $More } }
     $time = { param($t, $Form = 'yyyy-MM-dd HH:mm') $t = ConvertTo-UtcTime $t; if ($t) { $t.ToLocalTime().ToString($Form, [cultureinfo]::InvariantCulture) } }
@@ -884,12 +887,12 @@ function Get-DeleteDetail {
     if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not deleted, the reason is in the list of the messages" }
     if ($c.notStarted -and $v) { "$(Format-Count $c.notStarted message) $(& $many $c.notStarted 'was' 'were') not started" }
     if ($c.onlyFound) { "$(Format-Count $c.onlyFound message) $(& $many $c.onlyFound 'lies' 'lie') in Recoverable Items, but the server did not confirm that this program put $(& $many $c.onlyFound 'it' 'them') there" }
-    if ($c.unknown -and $v) { "What became of $(Format-Count $c.unknown message) is not known: press Check unknown" }
+    if ($c.unknown -and $v) { "What became of $(Format-Count $c.unknown message) is not known$(if (-not $Off) { ': press Check unknown' })" }
     if ($c.noCopy) { "$(Format-Count $c.noCopy message) $(& $many $c.noCopy 'has' 'have') no proven copy and $(& $many $c.noCopy 'was' 'were') not deleted$(if ($v.noCopyGone) { ". $($v.noCopyGone) of them $(& $many $v.noCopyGone 'is' 'are') not in the mailbox any more: moved or deleted by somebody else" })" }
     if ($v) {
         if ($v.fresh) { "$(Format-Count $v.fresh message) $(& $many $v.fresh 'is' 'are') new: $(& $many $v.fresh 'it is' 'they are') not in the plan. Search again for a new plan" }
         if ($v.moved) { "$(Format-Count $v.moved message) of the plan $(& $many $v.moved 'was' 'were') moved or put back since. Search again for a new plan" }
-        if ($v.heldBack) { "$(Format-Count $v.heldBack message) $(& $many $v.heldBack 'was' 'were') held back by the plan and $(& $many $v.heldBack 'is' 'are') still there. No plan of this program deletes $(& $many $v.heldBack 'it' 'them'): Show messages of the plan names the reason. Is $(& $many $v.heldBack 'it' 'one of them') dangerous, let its owner or an administrator remove it, then press Check again. Is $(& $many $v.heldBack 'it' 'it') to stay, press Close incident" }
+        if ($v.heldBack) { "$(Format-Count $v.heldBack message) $(& $many $v.heldBack 'was' 'were') held back by the plan and $(& $many $v.heldBack 'is' 'are') still there. No plan of this program deletes $(& $many $v.heldBack 'it' 'them'): Show messages of the plan names the reason. Is $(& $many $v.heldBack 'it' 'one of them') dangerous, let its owner or an administrator remove it$(if (-not $Off) { ', then press Check again' }). Is $(& $many $v.heldBack 'it' 'it') to stay, press Close incident" }
         if ($v.leftOut) { "$(Format-Count $v.leftOut mailbox) left out by the operator, not checked" }
         if ($v.copies) { "$(Format-Count $v.copies message) in folders of quarantine copies, not touched" }
         if ($v.similar) { "$(Format-Count $v.similar message) with a similar MessageId, not touched" }
@@ -904,12 +907,13 @@ function Get-DeleteDetail {
         else {
             if ($v.inBin) { "Users can still recover $($v.inBin) of ${all}: the check has found $(& $many $v.inBin 'it' 'them') in Recoverable Items" }
             if ($v.inPurges) { "$($v.inPurges) of $all $(& $many $v.inPurges 'lies' 'lie') in the part of Recoverable Items that users do not see: only an administrator can recover $(& $many $v.inPurges 'it' 'them')" }
+            if ($v.erased) { "$($v.erased) of $all $(& $many $v.erased 'was' 'were') erased for good by this program and $(& $many $v.erased 'is' 'are') in no part of Recoverable Items any more" }
             if ($v.purged) { "$($v.purged) of $all $(& $many $v.purged 'is' 'are') not in Recoverable Items any more: deleted by this program, purged since" }
             if ($v.away) { "$($v.away) of $all $(& $many $v.away 'is' 'are') not in Recoverable Items any more, and where $(& $many $v.away 'it is' 'they are') is not known: purged, or put back and moved to somebody else" }
-            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged - [int]$v.away - [int]$v.notSought
+            $none = $c.ok - $v.inBin - $v.inPurges - [int]$v.purged - [int]$v.away - [int]$v.notSought - [int]$v.erased
             if ($none -gt 0) { "$none of $all $(& $many $none 'was' 'were') not found in Recoverable Items$(if ($v.notRead) { ', and not every mailbox was read' })" }
         }
-        "To bring messages back press Restore. The copies are in $Quarantine, folder $Folder"
+        "$(if (-not $Off) { 'To bring messages back press Restore. ' })The copies are in $Quarantine, folder $Folder"
     }
 }
 

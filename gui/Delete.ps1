@@ -65,13 +65,15 @@ function Get-DeleteLeft {
 function Assert-DeleteStart {
     # Everything the window itself knows. Throws with the reason
     [CmdletBinding()]
-    param([switch]$Check)
+    param([switch]$Check, [switch]$Verify)
     $r = $script:App.Incident.Record
     if (-not $r.Plan -or -not $r.Copy) { throw 'No message of a plan has a copy' }
     # Folder, server, file and quarantine of the plan
     Assert-CopyStart
     if ($r.Copy.Phase -eq 'Running') { throw 'Messages are being copied' }
-    if ($Check) { return }
+    # The journal takes no deletion after an erasing, and Check unknown is one of its runs
+    if ($r.Erase -and -not $Verify) { throw 'Messages of this plan were erased for good, and it deletes nothing any more. Press New search' }
+    if ($Check -or $Verify) { return }
     if (-not $r.Delete -and -not (Get-CopyView).CanDelete) { throw 'The copies are not finished' }
     if ($r.Delete -and (Get-DeleteUnlooked -Control $r.Delete.Control)) { throw 'What became of some messages is not known. Press Check unknown first' }
     $old = @(Get-DeletionAge -Fact $r.Plan.Fact -Copied $r.Copy.At -Hours ([int](Get-AppSettings).SearchValidHours) -Begun:(Test-DeleteBegun) | Where-Object { $_.State -eq 'Stop' })
@@ -262,8 +264,9 @@ function Complete-DeleteRun {
     $d.Phase = 'Ended'
     $d.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-DeleteCount -Control $c
-    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } elseif ($n.ok -eq $n.total -and -not $n.noCopy) { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($check) { 'Check deleted' } else { 'Delete' }) -Target $d.Target -Result $result -Details "deleted $($n.ok - $n.onlyFound) of $($n.total)$(if ($n.onlyFound) { ", found in Recoverable Items without an answer of the server $($n.onlyFound)" }), failed $($n.failed), unknown $($n.unknown), moved or gone $($n.gone), not started $($n.notStarted), without a proven copy $($n.noCopy)$(if ($d.Reason) { "; $($d.Reason)" })" }
+    $fault = if ([object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)) { Get-RunFault }
+    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } elseif ($n.ok -eq $n.total -and -not $n.noCopy -and -not $fault) { 'OK' } else { 'INCOMPLETE' }
+    try { Write-ShellLog -Action $(if ($check) { 'Check deleted' } else { 'Delete' }) -Target $d.Target -Result $result -Details "deleted $($n.ok - $n.onlyFound) of $($n.total)$(if ($n.onlyFound) { ", found in Recoverable Items without an answer of the server $($n.onlyFound)" }), failed $($n.failed), unknown $($n.unknown), moved or gone $($n.gone), not started $($n.notStarted), without a proven copy $($n.noCopy)$(if ($d.Reason) { "; $($d.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
     catch { $d.Note = "The outcome of the deletion is not in the operator log. $_" }
     if (-not [object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)) { return }
     $d.Drawn = ''
@@ -295,7 +298,7 @@ function Start-PlanVerify {
     $entry = 0
     try {
         $connection = Get-SearchConnection
-        Assert-DeleteStart -Check
+        Assert-DeleteStart -Verify
         $out = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         foreach ($address in Get-PlanLeftOut) { $null = $out.Add($address) }
         $boxes = @(foreach ($m in $s.Mailbox) { if (-not $out.Contains("$($m.Address)")) { $m } })
@@ -315,14 +318,15 @@ function Start-PlanVerify {
         $stamp = New-RequestStamp
         $atOnce = [int](Get-AppSettings).MailboxesAtOnce
         $target = "$($r.Plan.Fact.incident) plan $($r.Plan.Number)"
+        $run = Get-LastRun
         Write-ShellLog -Action 'Check again' -Target $target -Result STARTED -Details "$(Format-SearchCondition $s.Condition); $(Format-Count $pending.Count mailbox) of $($boxes.Count); left out $($out.Count); $atOnce at once"
         $said = $target
-        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Verify'; plan = $r.Plan.Number; run = $d.Run; mailboxes = $boxes.Count; pending = $pending.Count; leftOut = $out.Count }
+        $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Verify'; plan = $r.Plan.Number; run = $run; mailboxes = $boxes.Count; pending = $pending.Count; leftOut = $out.Count }
         $answer = [hashtable]::Synchronized(@{ Count = $null; Table = $null; File = ''; Sha256 = ''; Reason = '' })
         $look = @{ Control = $control; Progress = $progress; Answer = $answer; Total = $boxes.Count }
         $request = New-VerifyRequest -Name "Check again $target" -With @{
             Connection = $connection; Condition = $condition; Progress = $progress; Control = $control; Answer = $answer; AtOnce = $atOnce; Most = $script:CopyMostRows
-            With = @{ Incident = $r.Folder; Plan = $r.Plan.Number; Number = $d.Run; Entry = $entry; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Copies = (Get-CopyOutcome -Control $r.Copy.Control); Deletion = $d.Control }
+            With = @{ Incident = $r.Folder; Plan = $r.Plan.Number; Number = $run; Entry = $entry; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Copies = (Get-CopyOutcome -Control $r.Copy.Control); Deletion = $d.Control; Erased = $(if ($r.Erase) { Get-CopyOutcome -Control $r.Erase.Control }) }
         }
         $d.Target = $target
         $d.Look = $look
@@ -339,7 +343,7 @@ function Start-PlanVerify {
     } catch {
         $why = "$_"
         $d.Phase = 'Ended'
-        if ($entry -and -not $r.Folder.Damage) { try { $null = Add-IncidentEntry -Incident $r.Folder -Type RESULT -With @{ of = $entry; action = 'Verify'; plan = $r.Plan.Number; run = $d.Run; result = 'FAILED'; reason = $why } } catch { $why = "$why $_" } }
+        if ($entry -and -not $r.Folder.Damage) { try { $null = Add-IncidentEntry -Incident $r.Folder -Type RESULT -With @{ of = $entry; action = 'Verify'; plan = $r.Plan.Number; run = $run; result = 'FAILED'; reason = $why } } catch { $why = "$why $_" } }
         if ($said) { try { Write-ShellLog -Action 'Check again' -Target $said -Result FAILED -Details $why } catch { $why = "$why $_" } }
         Show-SearchHint -Tab 'Incident' -Text "The mailboxes were not checked again. $why"
     }
@@ -359,12 +363,13 @@ function Complete-PlanVerify {
     if ($Failure) { $d.Look = $null; $d.Reason = "The mailboxes were not checked again: $Failure" }
     else { $d.Verify = @{ Count = $a.Count; Table = $a.Table; File = $a.File; Sha256 = $a.Sha256 }; $d.Reason = $a.Reason; $d.Show = 'Mailboxes' }
     $here = [object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)
+    $fault = if ($here) { Get-RunFault }
     $view = Get-DeleteState -Count (Get-DeleteCount -Control $d.Control) -Verify $d.Verify.Count
     $v = $d.Verify.Count
-    $result = if ($Failure) { 'FAILED' } elseif ($Look.Control.Halted) { 'STOPPED' } elseif ($view.Level -in 'Ok', '') { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action 'Check again' -Target $d.Target -Result $result -Details "$($view.Text)$(if ($v) { "; checked $($v.read) of $($v.scope), not checked $($v.notRead), left out $($v.leftOut), left $($v.left), new $($v.fresh), similar $($v.similar), in Recoverable Items $($v.recoverable), on hold $($v.onHold); $($a.File) SHA-256 $($a.Sha256)" })$(if ($d.Reason) { "; $($d.Reason)" })" }
+    $result = if ($Failure) { 'FAILED' } elseif ($Look.Control.Halted) { 'STOPPED' } elseif ($view.Level -in 'Ok', '' -and -not $fault) { 'OK' } else { 'INCOMPLETE' }
+    try { Write-ShellLog -Action 'Check again' -Target $d.Target -Result $result -Details "$($view.Text)$(if ($v) { "; checked $($v.read) of $($v.scope), not checked $($v.notRead), left out $($v.leftOut), left $($v.left), new $($v.fresh), similar $($v.similar), in Recoverable Items $($v.recoverable), on hold $($v.onHold); $($a.File) SHA-256 $($a.Sha256)" })$(if ($d.Reason) { "; $($d.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
     catch { $d.Note = "The outcome of the check is not in the operator log. $_" }
-    if ($v) { $null = Write-WindowsEvent -Kind VERIFIED -Text "$($d.Target). $($view.Text). Checked $($v.read) of $(Format-Count $v.scope mailbox), left $($v.left), left out $($v.leftOut)." -Warning:($view.Level -ne 'Ok') }
+    if ($v) { $null = Write-WindowsEvent -Kind VERIFIED -Text "$($d.Target). $($view.Text). Checked $($v.read) of $(Format-Count $v.scope mailbox), left $($v.left), left out $($v.leftOut)." -Warning:($view.Level -ne 'Ok' -or $fault) }
     if (-not $here) { return }
     $d.Drawn = ''
     $d.NextDraw = [datetime]::MinValue
@@ -400,7 +405,7 @@ function Show-PlanDeletion {
     $ui.LblDetail.Text = @(
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { if ($d.Kind -ne 'Verifying') { "Now: $($d.Control.Now)" } }
-        elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) -Unit "$($r.Plan.Fact.condition.unit)" }
+        elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) -Unit "$($r.Plan.Fact.condition.unit)" -Off:([bool]$r.Fault.Plan) }
         if (-not $runs) { Get-PageFault }
         if ($d.Control.EventLog) { "Windows Event Log: not written: $($d.Control.EventLog)" }
         if ($d.Reason) { "$($d.Reason)" }
@@ -471,9 +476,9 @@ function Show-PlanDeletion {
 
 function Get-FormerText {
     # Below the search itself: what stands in its tables is from before the deletion, and what came after it.
-    # Restore: that of the record. Closed: the entry CONCLUDED
+    # Restore, Erase: those of the record. Closed: the entry CONCLUDED
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan, $Restore, $Closed)
+    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan, $Restore, $Erase, $Closed)
     $found = [int]$Delete.Control.OnlyFound
     $sure = [int]$Delete.Control.Ok - $found
     "These are the findings from before the deletion. Of them $(Format-Count $sure message) $(if ($sure -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($found) { ", $found found in Recoverable Items" })$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
@@ -481,6 +486,10 @@ function Get-FormerText {
         $c = Get-RestoreCount -Control $Restore.Control
         $back = $c.ok + $c.there
         "$(Format-Count $back message) $(if ($back -eq 1) { 'is' } else { 'are' }) in the mailboxes again$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
+    }
+    if ($Erase) {
+        $c = Get-EraseCount -Control $Erase.Control
+        "$(Format-Count $c.ok message) $(if ($c.ok -eq 1) { 'was' } else { 'were' }) erased for good$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
     }
     if ($Closed) { "The incident was closed by $($Closed.operator). Reason: $($Closed.reason)" }
 }

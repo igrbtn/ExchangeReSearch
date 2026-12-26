@@ -16,7 +16,7 @@
 $script:IncidentFormat = 1
 $script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY', 'CONCLUDED'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
-$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify', 'Restore'
+$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify', 'Restore', 'Erase'
 # More entries than any journal has: such a number is damage
 $script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false

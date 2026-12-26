@@ -8,10 +8,17 @@
     nothing (grey). No search is green: only a proven deletion is (Get-DeleteState).
 #>
 
+function ConvertTo-Sentence {
+    # A reason that stands alone: with a capital letter
+    [CmdletBinding()]
+    param([string]$Text)
+    if ($Text) { $Text.Substring(0, 1).ToUpperInvariant() + $Text.Substring(1) }
+}
+
 function Format-Count {
     # '1 mailbox', '3 mailboxes'
     [CmdletBinding()]
-    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'deleted message', 'restored message', 'similar message', 'calendar entry', 'hour', 'copy')][string]$Of)
+    param([Parameter(Mandatory)][int]$Count, [Parameter(Mandatory)][ValidateSet('mailbox', 'message', 'deleted message', 'restored message', 'erased message', 'other message', 'other deleted message', 'similar message', 'calendar entry', 'hour', 'copy')][string]$Of)
     "$Count $(if ($Count -eq 1) { $Of } else { switch ($Of) { 'mailbox' { 'mailboxes' } 'calendar entry' { 'calendar entries' } 'copy' { 'copies' } default { "${Of}s" } } })"
 }
 

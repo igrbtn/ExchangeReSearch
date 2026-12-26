@@ -95,6 +95,8 @@ function Get-LaterDeletion {
         $inc = Split-Path $other -Leaf
         if ($inc -eq (Split-Path $path -Leaf)) { continue }
         $all = try { Read-SharedText -Path (Join-Path $other 'journal.jsonl') } catch { '' }
+        # Its first entry was written only in part: it has begun nothing
+        if ($all -and $all.IndexOf("`n") -lt 0 -and -not @([System.IO.Directory]::GetFileSystemEntries($other) | Where-Object { (Split-Path $_ -Leaf) -notin 'journal.jsonl', 'incident.lock' }).Count) { continue }
         # A folder that was copied says what the first one says. One that was only renamed has more to
         # say than the folder that has its number now
         $of = try { "$((ConvertFrom-Json -InputObject ($all -split "`n", 2)[0] -ErrorAction Stop).incident)" } catch { '' }
@@ -113,6 +115,11 @@ function Get-LaterDeletion {
             foreach ($m in [regex]::Matches($texts[$leaf], '"searchKey":"([^"\\]+)"')) { if ($keys.ContainsKey($m.Groups[1].Value)) { $plans[$leaf] = $p; break } }
         }
         $gone = @([regex]::Matches($all, '"(plan-\d{3,9}\.jsonl)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $whole[$_] })
+        # The entry PLAN with the name of the file can be damaged: the entries of the deletion have only its number
+        $asked = foreach ($line in $all -split "`n") {
+            if ($line -match '"type":"INTENT"' -and $line -match '"action":"Delete"' -and $line -match '"plan":(\d{1,9})[,}]') { Split-Path (Get-IncidentFilePath -Path $other -Kind 'plan' -Number ([int]$Matches[1])) -Leaf }
+        }
+        $gone = @(@($gone) + @($asked | Where-Object { $_ -and -not $texts.ContainsKey($_) }) | Select-Object -Unique)
         if (-not $of -and -not $texts.Count) {
             # Neither a journal nor a plan. One that never began has nothing else either
             if (@([System.IO.DirectoryInfo]::new($other).GetFiles() | Where-Object { $_.Name -ne 'incident.lock' -and $_.Length }).Count) { $null = $Dark.Add($inc) }
@@ -163,9 +170,11 @@ function Get-RestoreBar {
         cannot be told, and one that another incident has deleted later, or may have.
     .PARAMETER File
         Read-IncidentFile of the plan. Dark: as in Get-LaterDeletion.
+    .PARAMETER Erase
+        The same messages are not erased either: the texts are for that.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)]$File, [System.Collections.ArrayList]$Dark = @())
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)]$File, [System.Collections.ArrayList]$Dark = @(), [switch]$Erase)
     $bar = @{}
     $by = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     foreach ($r in $File.Rows) {
@@ -179,14 +188,14 @@ function Get-RestoreBar {
     foreach ($set in $by.Values) {
         if ($set.Count -lt 2) { continue }
         foreach ($r in $set) {
-            if ($r.t -ceq 'item' -and @($set | Where-Object { $_.t -cne 'item' -or $_.messageId -ceq $r.messageId }).Count -gt 1) { $bar[[int]$r.no] = [PSCustomObject]@{ Code = 'Several'; Text = 'its mailbox had more than one message with this MessageId and this SearchKey when the plan was made. Which of them lies in Recoverable Items cannot be told, so none is moved. Its copy is in the quarantine' } }
+            if ($r.t -ceq 'item' -and @($set | Where-Object { $_.t -cne 'item' -or $_.messageId -ceq $r.messageId }).Count -gt 1) { $bar[[int]$r.no] = [PSCustomObject]@{ Code = 'Several'; Text = "its mailbox had more than one message with this MessageId and this SearchKey when the plan was made. Which of them lies in Recoverable Items cannot be told, so none is $(if ($Erase) { 'erased' } else { 'moved' }). Its copy is in the quarantine" } }
         }
     }
     $later = Get-LaterDeletion -PlanPath $PlanPath -File $File -Dark $Dark
     foreach ($no in $later.Keys) {
         $of = $later[$no].Incident
-        $bar[$no] = if ($later[$no].Known) { [PSCustomObject]@{ Code = 'DeletedLater'; Text = "$of has deleted this message after this incident did. Restore it there, if that was not done already" } }
-        else { [PSCustomObject]@{ Code = 'MaybeLater'; Text = "$of has this message in a plan and is damaged: whether it has deleted the message later cannot be told. The copy is in the quarantine" } }
+        $bar[$no] = if ($later[$no].Known) { [PSCustomObject]@{ Code = 'DeletedLater'; Text = "$of has deleted this message after this incident did. $(if ($Erase) { 'It belongs to that one: erase it there' } else { 'Restore it there, if that was not done already' })" } }
+        else { [PSCustomObject]@{ Code = 'MaybeLater'; Text = "$of has this message in a plan and is damaged: whether it has deleted the message later cannot be told$(if ($Erase) { ', so it is not erased' }). The copy is in the quarantine" } }
     }
     Write-Output -InputObject $bar -NoEnumerate
 }
@@ -283,8 +292,9 @@ function Find-DeletedItem {
     .SYNOPSIS
         Where messages that were deleted are now, by number: Live and Bin, the messages with the same
         SearchKey and MessageId in folders and in Recoverable Items where users reach it, Deep, how many
-        lie in a part of it that only an administrator reaches, and Error with Kind when that could not
-        be read. Reads only.
+        lie in a part of it that only an administrator reaches, Kept, the same with older versions and with
+        those from before the plan, Twin, how many from before the plan lie where users reach it, and
+        Error with Kind when that could not be read. Reads only.
     .DESCRIPTION
         What was found before the plan was made and is not in it is another message, and so is one of
         the plan that was not deleted. Folders with copies of an incident do not count.
@@ -292,7 +302,7 @@ function Find-DeletedItem {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Run, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item)
     $r = @{}
-    foreach ($i in $Item) { $r[[int]$i.no] = [PSCustomObject]@{ Live = @(); Bin = @(); Deep = 0; Error = ''; Kind = '' } }
+    foreach ($i in $Item) { $r[[int]$i.no] = [PSCustomObject]@{ Live = @(); Bin = @(); Deep = 0; Kept = 0; Twin = 0; Error = ''; Kind = '' } }
     $bad = { param($Text, $Kind) foreach ($x in $r.Values) { $x.Error = "$Text"; $x.Kind = "$Kind" } }
     $of = $Run.Mailboxes[$Mailbox]
     $archive = Read-BoxArchive -Run $Run -Mailbox $Mailbox
@@ -303,6 +313,9 @@ function Find-DeletedItem {
     foreach ($i in $of.Items) { $null = $planned.Add("$($i.itemId)") }
     foreach ($i in $Item) {
         $x = $r[[int]$i.no]
+        $any = @($found.Found | Where-Object { $_ -and $_.InRecoverable -and (Test-SameItem -Found $_ -Item $i) })
+        $x.Kept = @($any | Where-Object { $_.FolderPath -notmatch $script:UserBin }).Count
+        $x.Twin = @($any | Where-Object { $_.FolderPath -match $script:UserBin -and $of.Before.ContainsKey($_.ItemId) }).Count
         $same = @($found.Found | Where-Object { (Test-SameItem -Found $_ -Item $i) -and -not $of.Before.ContainsKey($_.ItemId) -and -not $planned.Contains($_.ItemId) })
         $x.Live = @($same | Where-Object { -not $_.InRecoverable -and -not (Test-CopyPlace $_.FolderPath) })
         $x.Bin = @($same | Where-Object { $_.InRecoverable -and $_.FolderPath -match $script:UserBin })
@@ -644,16 +657,17 @@ function Get-RestoreChoice {
     .SYNOPSIS
         Rows of the messages that can still be put back, for the operator to choose from. Include is set
         for all whose deletion the server has confirmed, and later for those that were chosen before. One
-        that was only found in Recoverable Items is named as such and has to be chosen.
+        that was only found in Recoverable Items is named as such and has to be chosen. What was erased, or
+        may have been, is not among them.
     .PARAMETER Item
-        Rows of the plan. Deleted, Restored: outcomes by number.
+        Rows of the plan. Deleted, Restored, Erased: outcomes by number.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Item, [Parameter(Mandatory)][hashtable]$Deleted, [hashtable]$Restored = @{}, [hashtable]$Chosen = @{})
+    param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Item, [Parameter(Mandatory)][hashtable]$Deleted, [hashtable]$Restored = @{}, [hashtable]$Erased = @{}, [hashtable]$Chosen = @{})
     foreach ($i in $Item) {
         $no = [int]$i.no
         $d = $Deleted[$no]
-        if ("$($d.outcome)" -cne 'OK' -or -not (Test-RestoreOpen -Outcome $Restored[$no])) { continue }
+        if ("$($d.outcome)" -cne 'OK' -or -not (Test-RestoreOpen -Outcome $Restored[$no]) -or -not (Test-RestoreOpen -Outcome $Erased[$no])) { continue }
         $found = $d.code -ceq $script:OnlyFound
         [PSCustomObject]@{
             RowKey = "$no"; Include = $(if ($Chosen.Count) { $Chosen.ContainsKey($no) } else { -not $found }); No = $no; Mailbox = "$($i.mailbox)"; Folder = "$(if ($i.archive) { 'Archive ' })$($i.folder)"; Found = $found
@@ -672,10 +686,11 @@ function Test-Restore {
     .PARAMETER Found
         Those of them whose deletion the server did not confirm.
     .PARAMETER Stay
-        How many deleted messages were not chosen. Open: how many of the plan were not deleted.
+        How many deleted messages were not chosen. Open: how many of the plan were not deleted. Erased: how
+        many were erased for good.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No, [AllowEmptyCollection()][int[]]$Found = @(), [int]$Stay, [int]$Open, [switch]$Again)
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No, [AllowEmptyCollection()][int[]]$Found = @(), [int]$Stay, [int]$Open, [int]$Erased, [switch]$Again)
     $rows = New-Object System.Collections.ArrayList
     $say = { param($Name, $State, $Text) $null = $rows.Add([PSCustomObject]@{ Name = $Name; State = $State; Text = $Text }) }
     $result = [PSCustomObject]@{ Rows = @(); Messages = 0; Mailboxes = 0; Ok = $false }
@@ -688,6 +703,7 @@ function Test-Restore {
         & $say 'Searched for' Ok "$($plan.Fact.text)"
         & $say 'Dangerous mail' Note 'users see these messages again and can open them, with their links and attachments'
         if ($Found.Count) { & $say 'Not proven' Note "the server did not confirm that this program deleted $(Format-Count $Found.Count message) of them: only found in Recoverable Items. Somebody else may have put $(if ($Found.Count -eq 1) { 'it' } else { 'them' }) there" }
+        if ($Erased) { & $say 'Erased for good' Note "$(Format-Count $Erased message) $(if ($Erased -eq 1) { 'was' } else { 'were' }) erased and cannot be restored. $(if ($Erased -eq 1) { 'Its copy is' } else { 'Their copies are' }) in $($plan.Fact.quarantine), folder $(Get-CopyFolderName -Incident $plan.Fact.incident -Plan $plan.Fact.plan -Sha256 $Sha256)" }
         if ($Stay) { & $say 'Stay deleted' Ok "$(Format-Count $Stay message) not chosen" }
         if ($Open) { & $say 'Not deleted' Note "$(Format-Count $Open message) of the plan $(if ($Open -eq 1) { 'was' } else { 'were' }) not deleted. After a restore this plan deletes nothing any more: that needs a new search" }
         & $say 'Go to' Ok 'the folder each was deleted from. Is that folder gone: the Inbox of the same mailbox'
@@ -738,6 +754,7 @@ function Add-RestoreStory {
         foreach ($no in $r.Now.Keys) {
             $d = $Story.Delete.Outcome[$no]
             if ("$($d.outcome)" -cne 'OK' -or ($d.code -ceq $script:OnlyFound -and $r.Now[$no] -cne $script:OnlyFound)) { return "entry $($e.n) of the journal restores the message $no, and that was not deleted by this incident" }
+            if ($Story.Erase -and "$($Story.Erase.Outcome[$no].outcome)" -cnotin '', 'NOT STARTED', 'FAILED') { return "entry $($e.n) of the journal restores the message $no, and that was erased" }
             $r.Chosen[$no] = $r.Now[$no]
         }
         $r.Reason = 'the program ended while it restored'
@@ -746,7 +763,7 @@ function Add-RestoreStory {
     $r = $Story.Restore
     if (-not $r) { return "entry $($e.n) of the journal belongs to a restore that nobody has confirmed" }
     if ($what -ceq 'RESUMED') { return }
-    if ($e.run -ne $r.Run) { return "entry $($e.n) of the journal belongs to a restore that nobody has confirmed" }
+    if ($e.run -ne $r.Run -or $e.run -ne $Story.Copy.Run) { return "entry $($e.n) of the journal belongs to a restore that nobody has confirmed" }
     $by = $r.Outcome
     switch -CaseSensitive ($what) {
         'INTENT Restore' {
@@ -799,10 +816,11 @@ function Get-RestoreState {
         Get-DeleteCount of the deletion before it: what it has left in the mailboxes keeps the incident open.
     .PARAMETER Held
         How many messages the plan has held back (Get-HeldCount). Verify: the numbers of the last check
-        after the deletion, nothing when there was none.
+        after the deletion, nothing when there was none. Erased: how many were erased for good,
+        ErasedUnknown: of how many that is not known.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, [ValidateSet('Restoring', 'Looking', 'Ended')][string]$Phase = 'Ended', [switch]$Stopping, [string]$Damage)
+    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, [ValidateSet('Restoring', 'Looking', 'Ended')][string]$Phase = 'Ended', [switch]$Stopping, [int]$Erased, [int]$ErasedUnknown, [string]$Damage)
     $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue'; CanChoose = $false }
     $c = $Count
     if ($Phase -ne 'Ended') {
@@ -843,6 +861,8 @@ function Get-RestoreState {
         )
         if ($open) { $r.State = 'Restored, still open'; $r.Level = 'Warning'; $r.Text += ". $($open -join '. ')" }
     }
+    if ($ErasedUnknown) { $r.State = 'Restored, still open'; $r.Level = 'Warning'; $r.Text += ". It is not known whether $(Format-Count $ErasedUnknown 'other message') $(if ($ErasedUnknown -eq 1) { 'was' } else { 'were' }) erased" }
+    if ($Erased) { $r.Text += ". $(Format-Count $Erased message) erased for good" }
     if ($v.similar) { $r.Text += ". $(Format-Count $v.similar message) with a similar MessageId $(if ($v.similar -eq 1) { 'was' } else { 'were' }) not touched" }
     if ($v.notSought) { $r.Text += ". $(Format-Count $v.notSought 'deleted message') could not be looked for in other mailboxes" }
     $r
@@ -855,10 +875,10 @@ function Get-RestoreDetail {
         copies are.
     .PARAMETER Deleted
         Get-DeleteCount of the deletion before it. Stay: deleted messages that were not chosen. Held, Verify:
-        as in Get-RestoreState.
+        as in Get-RestoreState. Erased: Get-EraseCount. Off: the plan was changed, and no step can be pressed.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, [Parameter(Mandatory)][int]$Stay, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder)
+    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, $Erased, [switch]$Off, [Parameter(Mandatory)][int]$Stay, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder)
     $c = $Count; $d = $Deleted
     $many = { param($n, $One, $More) if ($n -eq 1) { $One } else { $More } }
     if ($c.ok) { "$(Format-Count $c.ok message) $(& $many $c.ok 'is' 'are') in the mailboxes again: users see $(& $many $c.ok 'it' 'them') and can open $(& $many $c.ok 'it' 'them')" }
@@ -867,8 +887,10 @@ function Get-RestoreDetail {
     if ($c.there) { "$(Format-Count $c.there message) $(& $many $c.there 'was' 'were') there already and $(& $many $c.there 'was' 'were') not moved" }
     if ($c.gone) { "$(Format-Count $c.gone message) $(& $many $c.gone 'is' 'are') not in Recoverable Items any more, the reason is in the list. This program does not put copies into mailboxes: an administrator can bring $(& $many $c.gone 'it' 'them') back from the quarantine" }
     if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not moved, the reason is in the list" }
-    if ($c.notRead) { "$(Format-Count $c.notRead message) $(& $many $c.notRead 'was' 'were') moved and not read again yet: press Check unknown" }
-    if ($c.unknown) { "What became of $(Format-Count $c.unknown message) is not known: press Check unknown" }
+    if ($c.notRead) { "$(Format-Count $c.notRead message) $(& $many $c.notRead 'was' 'were') moved and not read again yet$(if (-not $Off) { ': press Check unknown' })" }
+    if ($c.unknown) { "What became of $(Format-Count $c.unknown message) is not known$(if (-not $Off) { ': press Check unknown' })" }
+    if ($Erased.ok) { "$(Format-Count $Erased.ok message) $(& $many $Erased.ok 'was' 'were') erased for good and cannot be restored: $(& $many $Erased.ok 'its copy is' 'their copies are') in the quarantine" }
+    if ($Erased.unknown) { "Whether $(Format-Count $Erased.unknown message) $(& $many $Erased.unknown 'was' 'were') erased is not known" }
     if ($Stay) { "$(Format-Count $Stay 'deleted message') $(& $many $Stay 'was' 'were') not chosen and $(& $many $Stay 'stays' 'stay') deleted" }
     $open = $d.failed + $d.notStarted + $d.noCopy + $d.gone + $Held
     if ($open) { "$(Format-Count $open message) $(& $many $open 'was' 'were') not deleted by this program$(if ($d.gone -or $Held) { ": $(@(if ($d.gone) { "$($d.gone) moved or deleted by others" }; if ($Held) { "$Held held back by the plan" }) -join ', ')" })" }
@@ -909,7 +931,7 @@ function Get-RestoreRow {
 function Get-RestoreNumber {
     # Rows of the table beside the restore: Name, Value and RowLevel
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Stay, [Parameter(Mandatory)]$Fact, [Parameter(Mandatory)][string]$Sha256)
+    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Stay, [Parameter(Mandatory)]$Fact, [Parameter(Mandatory)][string]$Sha256, $Erased)
     $c = $Count
     $row = { param($Name, $Value, $Level) [PSCustomObject]@{ RowKey = $Name; Name = $Name; Value = "$Value"; RowLevel = "$Level" } }
     $warn = { param($n) if ($n) { 'Warning' } else { '' } }
@@ -925,6 +947,7 @@ function Get-RestoreNumber {
     & $row 'Moved, not read again' $c.notRead (& $warn $c.notRead)
     & $row 'Not started' $c.notStarted (& $warn $c.notStarted)
     & $row 'Not chosen, stay deleted' $Stay
+    if ($Erased) { & $row 'Erased for good' $Erased.ok }
     & $row 'Quarantine' $Fact.quarantine
     & $row 'Folder of the copies' (Get-CopyFolderName -Incident $Fact.incident -Plan $Fact.plan -Sha256 $Sha256)
 }

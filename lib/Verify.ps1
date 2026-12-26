@@ -138,6 +138,15 @@ function Set-VerifyScope {
     [PSCustomObject]@{ Mailbox = @($all); Added = @($added); Renamed = $renamed }
 }
 
+function Get-ErasedNumber {
+    # Messages the server has confirmed to be erased for good, by number. Outcome: of the erasing
+    [CmdletBinding()]
+    param([hashtable]$Outcome)
+    $by = @{}
+    if ($Outcome) { foreach ($no in $Outcome.Keys) { $o = $Outcome[$no]; if ($o.outcome -ceq 'OK' -and $o.code -cne $script:EraseNotSaid) { $by[[int]$no] = $true } } }
+    $by
+}
+
 function Find-DeletedMessage {
     # The deleted messages of the plan that the search has found in Recoverable Items: Place as of Find-PlannedItem, by number
     [CmdletBinding()]
@@ -224,9 +233,11 @@ function Find-OpenMessage {
         thousands of others. Control.Look tells the window how far it is.
     .PARAMETER Condition
         Of the search that has filled Progress. A MessageId that was its only condition is not looked for again.
+    .PARAMETER Erased
+        Get-ErasedNumber: one of these that is nowhere is where it has to be, and nobody looks for it.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][array]$Mailbox, [hashtable]$Condition = @{}, [int]$AtOnce = 1, $Init)
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Outcome, [hashtable]$Erased = @{}, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][array]$Mailbox, [hashtable]$Condition = @{}, [int]$AtOnce = 1, $Init)
     $boxes = Get-PlanBox -File $File
     foreach ($m in $Mailbox) { if ($boxes.Contains("$($m.Address)")) { $boxes["$($m.Address)"].Now = @{ Has = [bool]$m.HasArchive; Why = ''; Address = "$($m.Smtp)" } } }
     $run = @{ Connection = $Connection; Mailboxes = $boxes; Control = @{ Outcome = $Outcome } }
@@ -247,7 +258,7 @@ function Find-OpenMessage {
         $p = $place[[int]$Item.no]
         $o = $Outcome[[int]$Item.no]
         if ($p.Place -notin 'Nowhere', 'Recoverable') { return }
-        if ($o.outcome -ceq 'OK' -and $o.code -cne $script:OnlyFound) { if ($p.Place -eq 'Nowhere') { $null = $lost.Add($Item) }; return }
+        if ($o.outcome -ceq 'OK' -and $o.code -cne $script:OnlyFound) { if ($p.Place -eq 'Nowhere' -and -not $Erased[[int]$Item.no]) { $null = $lost.Add($Item) }; return }
         if (& $whole $Item) { $null = $far.Add($Item) }
         elseif (& $sought $Item) { return }
         else { & $unread $Item "$(if ($p.Place -eq 'Nowhere') { 'it is not in its mailbox any more' } else { 'it lies in Recoverable Items, but who has put it there is not known' }), and $(if ("$($Item.messageId)".Trim() -and (Test-MessageIdShort "$($Item.messageId)")) { "with a MessageId as short as $("$($Item.messageId)".Trim())" } else { 'without a whole MessageId' }) it cannot be looked for in the others" }
@@ -328,7 +339,7 @@ function Get-VerifyResult {
         were found before and kept out of the plan, and all others are fresh: they have come since.
         What lies in Recoverable Items is not left, and neither is a copy of an incident: those are in copies.
         removed: those the server has confirmed. inBin: deleted messages of the plan that their users can recover, inPurges: those only an
-        administrator can, purged: those that are nowhere any more, away: those of which that is not known, notSought: those that are not in their mailbox and could not be looked for in the others. noCopyGone: messages without a copy that are not in their mailbox any more.
+        administrator can, erased: those this program has erased for good and that are nowhere, purged: others that are nowhere any more, away: those of which that is not known, notSought: those that are not in their mailbox and could not be looked for in the others. noCopyGone: messages without a copy that are not in their mailbox any more.
         from and to: when the first and the last of the checked mailboxes were read.
     .PARAMETER Look
         Find-OpenMessage. What is there counts as left too, and what could not be looked for makes its
@@ -339,8 +350,8 @@ function Get-VerifyResult {
         The list of the mailboxes may not be complete.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Outcome, [Parameter(Mandatory)][hashtable]$Copy, [Parameter(Mandatory)]$Look, $Scope, [switch]$Doubt)
-    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = [bool]$Doubt; added = 0; addedRead = 0; notAsked = [int]$Look.NotAsked; tooShort = [int]$Look.TooShort; notSought = [int]$Look.NotSought.Count; inBin = 0; inPurges = 0; purged = 0; away = 0; noCopyGone = 0; from = ''; to = '' }
+    param([Parameter(Mandatory)]$File, [Parameter(Mandatory)][hashtable]$Progress, [Parameter(Mandatory)][hashtable]$Outcome, [hashtable]$Erased = @{}, [Parameter(Mandatory)][hashtable]$Copy, [Parameter(Mandatory)]$Look, $Scope, [switch]$Doubt)
+    $n = [ordered]@{ scope = 0; read = 0; notRead = 0; leftOut = 0; left = 0; leftIn = 0; planned = 0; moved = 0; heldBack = 0; fresh = 0; copies = 0; similar = 0; recoverable = 0; removed = 0; removedIn = 0; onHold = 0; holdNotKnown = 0; doubt = [bool]$Doubt; added = 0; addedRead = 0; notAsked = [int]$Look.NotAsked; tooShort = [int]$Look.TooShort; notSought = [int]$Look.NotSought.Count; inBin = 0; inPurges = 0; erased = 0; purged = 0; away = 0; noCopyGone = 0; from = ''; to = '' }
     $Place = $Look.Place
     $ids = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     $marks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -369,7 +380,7 @@ function Get-VerifyResult {
         if ($r.t -ceq 'mailbox') { continue }
         $ids["$($r.itemId)"] = "$($r.t)"
         $null = $marks.Add((& $key $r.mailbox $r.searchKey $r.messageId))
-        if (-not $of[$r.mailbox]) { $of[$r.mailbox] = @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; Away = 0; NotSought = 0; Open = (New-Object System.Collections.ArrayList) } }
+        if (-not $of[$r.mailbox]) { $of[$r.mailbox] = @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Erased = 0; Purged = 0; Away = 0; NotSought = 0; Open = (New-Object System.Collections.ArrayList) } }
         $b = $of[$r.mailbox]
         $p = if ($r.no) { $Place[[int]$r.no] }
         if ($p) { $null = $b.Open.Add($r) }
@@ -378,14 +389,14 @@ function Get-VerifyResult {
         if ($Copy[[int]$r.no].outcome -ceq 'OK') { $b.Copied++ } elseif ($p.Place -in 'Nowhere', 'Recoverable') { $n.noCopyGone++ }
         $o = $Outcome[[int]$r.no]
         if ($o.outcome -cne 'OK') { continue }
-        if ($o.code -ceq $script:OnlyFound) { $b.OnlyFound++ } else { $b.Deleted++; $n.removed++; if ($p.Place -eq 'Nowhere') { if ($Look.NotSought.Count -and $Look.NotSought[[int]$r.no]) { $b.NotSought++ } elseif ($everywhere -and -not $far.Contains((& $idOf $r))) { $b.Purged++; $n.purged++ } else { $b.Away++; $n.away++ } } }
+        if ($o.code -ceq $script:OnlyFound) { $b.OnlyFound++ } else { $b.Deleted++; $n.removed++; if ($p.Place -eq 'Nowhere') { if ($Erased[[int]$r.no]) { $b.Erased++; $n.erased++ } elseif ($Look.NotSought.Count -and $Look.NotSought[[int]$r.no]) { $b.NotSought++ } elseif ($everywhere -and -not $far.Contains((& $idOf $r))) { $b.Purged++; $n.purged++ } else { $b.Away++; $n.away++ } } }
         if ($p.Place -eq 'Recoverable' -or $p.Bin) { if ($p.Purged) { $n.inPurges++ } else { $n.inBin++ } }
     }
     $rows = foreach ($m in @($File.Rows) + @(foreach ($a in $Scope.Added) { [PSCustomObject]@{ t = 'mailbox'; address = $a.Address; guid = $a.Guid; state = 'added'; hold = '' } })) {
         if ($m.t -cne 'mailbox') { continue }
         $address = "$($m.address)"
         $n.scope++
-        $b = if ($of[$address]) { $of[$address] } else { @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Purged = 0; Away = 0; NotSought = 0; Open = @() } }
+        $b = if ($of[$address]) { $of[$address] } else { @{ Planned = 0; Copied = 0; Deleted = 0; OnlyFound = 0; Erased = 0; Purged = 0; Away = 0; NotSought = 0; Open = @() } }
         $row = [ordered]@{ t = 'mailbox'; address = $address; state = ''; planned = $b.Planned; copied = $b.Copied; deleted = $b.Deleted; left = 0; similar = 0; recoverable = 0; reason = '' }
         if ($b.Deleted) { $n.removedIn++ }
         if ($b.Deleted -or $b.OnlyFound) { if ($m.hold -ceq 'yes') { $n.onHold++ } elseif ($m.hold -cne 'no') { $n.holdNotKnown++ } }
@@ -438,6 +449,7 @@ function Get-VerifyResult {
             if ($r.At) { if (-not $first -or $r.At -lt $first) { $first = $r.At }; if (-not $last -or $r.At -gt $last) { $last = $r.At } }
         } else { $n.notRead++; $why += "not checked: $(if (-not $r) { 'there is no result' } elseif ($r.State -ne 'Checked') { $r.Reason } elseif ($dark) { "what became of $(Format-Count $dark.Count message) of the plan is not known: $($dark[0])" } else { "messages of the plan could not be looked for in it: $far" })" }
         if ($b.OnlyFound) { $why += "$($b.OnlyFound) found in Recoverable Items, not confirmed by the server" }
+        if ($b.Erased) { $why += "$($b.Erased) erased for good by this program" }
         if ($b.Purged) { $why += "$($b.Purged) deleted by this program, purged since" }
         if ($b.Away) { $why += "$($b.Away) deleted by this program, not in Recoverable Items any more, and where $(if ($b.Away -eq 1) { 'it is' } else { 'they are' }) is not known" }
         if ($b.NotSought) { $row.notSought = $b.NotSought; $why += "$($b.NotSought) deleted by this program, not in the mailbox any more and could not be looked for in the others" }
@@ -475,7 +487,7 @@ function Invoke-PlanVerify {
     .PARAMETER With
         Incident (the open handle), Plan, Number (of the run), Entry (the INTENT), PlanPath, Sha256,
         Deletion (its control: a message without a good outcome that is found somewhere else gets the
-        outcome of that place) and Copies (by number).
+        outcome of that place), Copies (by number) and Erased (outcomes of an erasing by number).
     .PARAMETER Link
         Read-MailboxList.
     #>
@@ -491,7 +503,8 @@ function Invoke-PlanVerify {
     $kept = [bool]@($Progress.Values | Where-Object { $_.State -eq 'Checked' })
     Search-EwsMailboxList -Connection $Connection -Mailbox $scope.Mailbox -Condition $Condition -Progress $Progress -Control $Control -AtOnce $AtOnce -Init $Init
     $outcome = Get-CopyOutcome -Control $With.Deletion
-    $look = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Progress $Progress -Control $Control -Mailbox $scope.Mailbox -Condition $(if ($kept) { @{} } else { $Condition }) -AtOnce $AtOnce -Init $Init
+    $erased = Get-ErasedNumber -Outcome $With.Erased
+    $look = Find-OpenMessage -Connection $Connection -File $file -Outcome $outcome -Erased $erased -Progress $Progress -Control $Control -Mailbox $scope.Mailbox -Condition $(if ($kept) { @{} } else { $Condition }) -AtOnce $AtOnce -Init $Init
     $place = $look.Place
     # Stopped: calendar entries that were not looked for make a mailbox unchecked
     Stop-SearchControl -Control $Control -Progress $Progress
@@ -505,7 +518,7 @@ function Invoke-PlanVerify {
         $run = @{ Incident = $With.Incident; Control = $With.Deletion; Plan = $With.Plan; Number = $With.Number; Batch = 0 }
         Save-DeleteOutcome -Run $run -Entry (Add-DeleteIntent -Run $run -Mailbox '' -No @($new | ForEach-Object { $_.no }) -Action Check) -Action Check -Outcome $new
     }
-    $r = Get-VerifyResult -File $file -Progress $Progress -Outcome (Get-CopyOutcome -Control $With.Deletion) -Copy $With.Copies -Look $look -Scope $scope -Doubt:$doubt
+    $r = Get-VerifyResult -File $file -Progress $Progress -Outcome (Get-CopyOutcome -Control $With.Deletion) -Erased $erased -Copy $With.Copies -Look $look -Scope $scope -Doubt:$doubt
     $reason = if ($Control.Lost) { $Control.Lost } elseif ($Control.Halted) { $Control.Halted } else { '' }
     $number = Get-NextFileNumber -Path $With.Incident.Path -Kind 'verify'
     $path = Get-IncidentFilePath -Path $With.Incident.Path -Kind 'verify' -Number $number

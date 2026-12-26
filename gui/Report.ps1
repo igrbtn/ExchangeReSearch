@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    The bar at the bottom of the tab Incident: Restore, Save report and Close incident.
+    The bar at the bottom of the tab Incident: Restore, Erase for good, Save report and Close incident.
 .DESCRIPTION
     docs/design.md, sections 3 and 9. The report is made by a job from the folder of the incident,
     not from what the window shows (lib/Report.ps1). Closing writes one entry into the journal and
@@ -8,9 +8,9 @@
 #>
 
 function Get-EndReason {
-    # Why the button Restore, Save report or Close incident is off, or nothing
+    # Why the button Restore, Erase for good, Save report or Close incident is off, or nothing
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('Restore', 'Report', 'Close')][string]$Of)
+    param([Parameter(Mandatory)][ValidateSet('Restore', 'Erase', 'Report', 'Close')][string]$Of)
     $r = $script:App.Incident.Record
     $s = $script:App.Search.Incident
     if (-not $r.Folder) { return 'There is no incident yet' }
@@ -20,13 +20,20 @@ function Get-EndReason {
     if ($r.Folder.Damage) { return 'This incident can only be looked at' }
     if ($Of -eq 'Restore') {
         if (-not $r.Delete -or -not $r.Delete.Control.Ok) { return 'Nothing was deleted by this incident' }
-        if ($r.Fault.Plan) { return "$($r.Fault.Broken)" }
-        if ($r.Restore -and -not (Get-RestoreOpen)) { return 'No deleted message is left that could be put back' }
+        if ($r.Fault.Plan) { return ConvertTo-Sentence $r.Fault.Broken }
+        if (-not (Get-RestoreOpen)) { return "No deleted message is left that could be put back$(if ($r.Erase) { ": the others were erased for good, their copies are in $($r.Plan.Fact.quarantine)" })" }
+        return
+    }
+    if ($Of -eq 'Erase') {
+        if (-not $r.Delete -or -not $r.Delete.Control.Ok) { return 'Nothing was deleted by this incident' }
+        $why = Get-EraseBar
+        if ($why) { return ConvertTo-Sentence $why }
+        if (-not (Get-EraseOpen)) { return 'No deleted message is left that could be erased' }
         return
     }
     if (-not $r.Copy) { return 'Nothing was copied or deleted: the incident can be taken off the list' }
     if ($r.Closed) { return 'It is closed already' }
-    if ((Get-IncidentEnd).State -in 'Done', 'Restored') { return 'It is finished already' }
+    if ((Get-IncidentEnd).State -in @('Done', 'Restored') + $script:EraseDone) { return 'It is finished already' }
 }
 
 function Get-RestoreOpen {
@@ -34,8 +41,28 @@ function Get-RestoreOpen {
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    $n = Get-RestoreCount -Control $r.Restore.Control
-    (Get-RestoreStay) + $n.failed + $n.notStarted
+    $n = Get-RestoreStay
+    if ($r.Restore) {
+        foreach ($no in $r.Restore.Control.Chosen.Keys) {
+            if ("$($r.Restore.Control.Outcome[$no].outcome)" -cin '', 'NOT STARTED', 'FAILED' -and (-not $r.Erase -or "$($r.Erase.Control.Outcome[$no].outcome)" -cin '', 'NOT STARTED', 'FAILED')) { $n++ }
+        }
+    }
+    $n
+}
+
+function Get-EraseOpen {
+    # How many deleted messages can still be erased
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    $n = 0
+    foreach ($o in (Get-CopyOutcome -Control $r.Delete.Control).Values) {
+        if ($o.outcome -cne 'OK') { continue }
+        $open = $true
+        foreach ($x in $r.Restore, $r.Erase) { if ($x -and "$($x.Control.Outcome[[int]$o.no].outcome)" -cnotin '', 'NOT STARTED', 'FAILED') { $open = $false } }
+        if ($open) { $n++ }
+    }
+    $n
 }
 
 function Get-IncidentEnd {
@@ -43,25 +70,26 @@ function Get-IncidentEnd {
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    if ($r.Restore) { Get-RestoreView } elseif ($r.Delete) { Get-DeleteView } else { Get-CopyView }
+    if ($r.Erase -and $r.Turn -ceq 'Erase') { Get-EraseView } elseif ($r.Restore) { Get-RestoreView } elseif ($r.Delete) { Get-DeleteView } else { Get-CopyView }
 }
 
 function Show-IncidentEnd {
-    # The three buttons and the line beside them
+    # The four buttons and the line beside them
     [CmdletBinding()]
     param()
     $ui = $script:App.Ui.Incident
     $r = $script:App.Incident.Record
-    foreach ($x in @('BtnRestore', 'Restore'), @('BtnReport', 'Report'), @('BtnCloseIncident', 'Close')) {
+    foreach ($x in @('BtnRestore', 'Restore'), @('BtnErase', 'Erase'), @('BtnReport', 'Report'), @('BtnCloseIncident', 'Close')) {
         $why = Get-EndReason -Of $x[1]
         $ui[$x[0]].IsEnabled = -not $why
         $ui[$x[0]].ToolTip = if ($why) { $why } else { switch ($x[1]) {
             'Restore' { 'Put deleted messages back into the folders they were in. First they are chosen, then the number has to be typed' }
+            'Erase' { 'Take deleted messages out of Recoverable Items for good. It cannot be undone. First they are chosen, then the number has to be typed' }
             'Report' { 'One page and one CSV from the journal of the incident. They have no content of a message' }
             'Close' { 'End an incident that cannot become green: a reason has to be typed. Nothing is deleted' }
         } }
     }
-    $ui.LblEnd.Text = if ($r.Closed) { 'The incident is closed. A restore opens it again' } elseif ($r.Delete -and $r.Delete.Control.Ok -and -not $r.Restore) { 'Deleted messages are in Recoverable Items of their mailboxes until the retention time is over, their copies in the quarantine.' } else { '' }
+    $ui.LblEnd.Text = if ($r.Closed) { 'The incident is closed. A restore opens it again' } elseif ($r.Delete -and $r.Delete.Control.Ok -and -not $r.Restore -and -not $r.Erase) { 'Deleted messages are in Recoverable Items of their mailboxes until the retention time is over, their copies in the quarantine.' } else { '' }
 }
 
 # --- Save report -------------------------------------------------------------
@@ -97,6 +125,7 @@ function Get-OpenNow {
     $of = @{ Copy = (Get-CopyCount -Control $r.Copy.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Unusable = "$($r.Fault.Broken -replace ':.*')" }
     if ($r.Delete) { $of.Delete = Get-DeleteCount -Control $r.Delete.Control; $of.Verify = $r.Delete.Verify.Count }
     if ($r.Restore) { $of.Restore = Get-RestoreCount -Control $r.Restore.Control }
+    if ($r.Erase) { $of.Erase = Get-EraseCount -Control $r.Erase.Control }
     Get-CloseOpen @of
 }
 
@@ -106,7 +135,7 @@ function Get-CloseBar {
     param()
     $r = $script:App.Incident.Record
     $never = if ($r.Delete) { Get-NeverLooked -Control $r.Delete.Control } else { Get-NeverLooked -Control $r.Copy.Control }
-    if ($r.Restore) { $never += Get-NeverLooked -Control $r.Restore.Control }
+    foreach ($x in $r.Restore, $r.Erase) { if ($x) { $never += Get-NeverLooked -Control $x.Control } }
     # Nobody can look for them without the plan. The closing names their number
     if ($r.Fault.Plan) { $never = 0 }
     Get-CloseReason -State (Get-IncidentEnd).State -Running:(Test-CopyRunning) -Unlooked $never -Damage $r.Folder.Damage
@@ -177,8 +206,9 @@ function Show-ClosedIncident {
     $ui = $script:App.Ui.Incident
     $r = $script:App.Incident.Record
     $view = Get-ClosedState -Entry $r.Closed
-    $ui.StateBar.Tag = $view.Level
-    $ui.LblState.Text = $view.Text
-    $ui.LblDetail.Text = @(Get-ClosedDetail -Entry $r.Closed; "The copies are in $($r.Plan.Fact.quarantine)") -join "`n"
-    foreach ($name in 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnVerify', 'BtnShowSimilar', 'BtnCheckRestored', 'BtnContinueRestore') { $ui[$name].Visibility = 'Collapsed' }
+    # As the list and the report say it
+    $ui.StateBar.Tag = if ($r.Fault.Broken) { 'Warning' } else { $view.Level }
+    $ui.LblState.Text = "$($view.Text)$(if ($r.Fault.Broken) { ". Not proven any more, $($r.Fault.Broken -replace ':.*')" })"
+    $ui.LblDetail.Text = @(Get-ClosedDetail -Entry $r.Closed; "The copies are in $($r.Plan.Fact.quarantine)"; Get-PageFault) -join "`n"
+    foreach ($name in 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnVerify', 'BtnShowSimilar', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnCheckErased', 'BtnContinueErase') { $ui[$name].Visibility = 'Collapsed' }
 }

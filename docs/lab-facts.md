@@ -471,3 +471,23 @@ Alpha7, 10 писем (2 по 14 МБ), 14 ящиков, мс: удаление 
 **Отчёт на 5000 писем** (придуманные данные): 24 с целиком, из них чтение инцидента 19 с; страница 5 МБ.
 
 **Архив, появившийся после поиска.** На 2019 он открывается через EWS через 21 с, на SE за 16 минут не открылся (`ErrorFolderNotFound`), через 2 ч 40 мин был открыт.
+
+## Дополнение T-69: стирание из Recoverable Items
+
+Ящики `exrs-*` в своей OU, оператор с ролями D16, 2019 (CU14) и SE (CU1). Новой роли для `HardDelete` не нужно.
+
+**`DeleteItem HardDelete` элемента, который лежит в `Deletions`**, одинаково на 2019 и SE, у основного ящика и у архива. Ответ `NoError`, 40-200 мс.
+
+| Ящик | Где письмо после этого |
+|---|---|
+| без hold, без single item recovery | нигде |
+| single item recovery | `Purges` |
+| litigation hold | `Purges` |
+| litigation hold и single item recovery | `Purges` |
+| In-Place Hold | `DiscoveryHolds` |
+| litigation hold включали и сняли | нигде |
+
+- В `Purges` и `DiscoveryHolds` письмо лежит с новым `ItemId`, `SearchKey` тот же. У архива это `Purges` архива.
+- Второй `HardDelete` по прежнему id - `ErrorItemNotFound`, по новому id в `Purges` или `DiscoveryHolds` - `ErrorCannotDeleteObject`, письмо остаётся.
+- Соседнее удалённое письмо остаётся в `Deletions` с прежним id.
+- Delay hold в локальном Exchange после снятия litigation hold не появляется: `DelayHoldApplied` остаётся `False`.

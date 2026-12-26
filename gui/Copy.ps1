@@ -37,11 +37,32 @@ function New-CopyRecord {
 }
 
 function Test-CopyRunning {
-    # Messages are being copied, deleted, checked or restored, or about to be: nothing else may begin on this page
+    # Messages are being copied, deleted, checked, restored or erased, or about to be: nothing else may begin on this page
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    [bool]($r.Asking -or ($r.Copy -and $r.Copy.Phase -eq 'Running') -or ($r.Delete -and $r.Delete.Phase -eq 'Running') -or ($r.Restore -and $r.Restore.Phase -eq 'Running'))
+    [bool]($r.Asking -or ($r.Copy -and $r.Copy.Phase -eq 'Running') -or ($r.Delete -and $r.Delete.Phase -eq 'Running') -or ($r.Restore -and $r.Restore.Phase -eq 'Running') -or ($r.Erase -and $r.Erase.Phase -eq 'Running'))
+}
+
+function Get-PageStep {
+    # Which step the page shows of a plan. A check of all mailboxes may follow an erasing
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if ($r.Choice) { 'Choice' }
+    elseif ($r.Delete -and $r.Delete.Phase -eq 'Running') { 'Delete' }
+    elseif ($r.Erase -and $r.Turn -ceq 'Erase') { 'Erase' }
+    elseif ($r.Restore) { 'Restore' } elseif ($r.Delete) { 'Delete' } elseif ($r.Copy) { 'Copy' } else { 'Plan' }
+}
+
+function Get-LastRun {
+    # The number of the last run of the plan, whichever step it was
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    $n = 0
+    foreach ($x in $r.Copy, $r.Delete, $r.Restore, $r.Erase) { if ($x -and $x.Run -gt $n) { $n = $x.Run } }
+    $n
 }
 
 function Get-CopyView {
@@ -71,14 +92,64 @@ function Get-PageFault {
     param()
     $r = $script:App.Incident.Record
     if (-not $r.Fault.Broken -or $r.Folder.Damage) { return }
-    "$($r.Fault.Broken). Nothing here is proven any more$(if ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' })"
+    "$(ConvertTo-Sentence $r.Fault.Broken). Nothing here is proven any more$(if ($r.Closed) { '' } elseif ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' })"
+}
+
+function Update-PageFault {
+    <#
+    .SYNOPSIS
+        Look again at the files the page stands for: the plan, the list of the copies and that of the last
+        check. Returns whether that has changed. Their SHA-256 is only computed when one looks different.
+    .PARAMETER Now
+        Do not wait for the next turn of the clock.
+    #>
+    [CmdletBinding()]
+    param([switch]$Now)
+    $r = $script:App.Incident.Record
+    if (-not $r.Copy -or -not $r.Plan -or -not $r.Folder -or $r.Folder.Damage) { return $false }
+    if (-not $Now) {
+        if ([datetime]::UtcNow -lt $r.NextLook -or (Test-CopyRunning)) { return $false }
+        $r.NextLook = [datetime]::UtcNow.AddSeconds(2)
+    }
+    $files = @(
+        @{ Path = $r.Plan.Path; Sha256 = $r.Plan.Sha256 }
+        foreach ($x in $r.Copy.Control, $r.Delete.Verify) { if ($x -and "$($x.File)") { @{ Path = (Join-Path $r.Folder.Path (Split-Path "$($x.File)" -Leaf)); Sha256 = "$($x.Sha256)" } } else { $null } }
+    )
+    $stamp = @(foreach ($f in $files) { if ($f) { "$($f.Path) $($f.Sha256) $(Get-FileStamp -Path $f.Path)" } else { '-' } }) -join '|'
+    if ($stamp -ceq $r.Stamp) { return $false }
+    $first = $null -eq $r.Stamp
+    $r.Stamp = $stamp
+    # The job that has opened it has just compared them
+    if ($first -and -not $Now -and $r.Fault) { return $false }
+    $why = @(foreach ($f in $files) { if ($f) { "$(Test-IncidentFile -Path $f.Path -Sha256 $f.Sha256)" } else { '' } })
+    $was = "$($r.Fault.Broken)|$($r.Fault.Lost)"
+    $new = [PSCustomObject]@{ Broken = ''; Plan = $false; Lost = '' }
+    if ($why[0]) { $new.Broken = "the plan cannot be used: $($why[0])"; $new.Plan = $true } elseif ($why[1]) { $new.Broken = "the list of the copies cannot be used: $($why[1])" }
+    if ($why[2]) {
+        # Without its list the check proves nothing any more: the mailboxes can be checked again
+        $r.Delete.Verify = $null
+        $r.Delete.Reason = "the list of the last check cannot be used: $($why[2])"
+        $r.Delete.Drawn = ''
+        $new.Lost = $r.Delete.Reason
+    }
+    elseif ($r.Fault.Lost -and -not $r.Delete.Verify) { $new.Lost = $r.Fault.Lost }
+    $r.Fault = $new
+    "$($new.Broken)|$($new.Lost)" -cne $was
+}
+
+function Get-RunFault {
+    # At the end of a run, for the operator log: which file is not the one of the journal any more, or nothing
+    [CmdletBinding()]
+    param()
+    $null = Update-PageFault -Now
+    "$($script:App.Incident.Record.Fault.Broken)"
 }
 
 # --- Before the start --------------------------------------------------------
 
 function Assert-CopyStart {
     # Everything the window itself knows. Throws with the reason. Restore: only a restore goes on with an
-    # incident that is closed, or whose messages were restored
+    # incident that is closed, and only that and an erasing with one whose messages were restored
     [CmdletBinding()]
     param([switch]$Restore)
     $r = $script:App.Incident.Record
@@ -268,14 +339,14 @@ function Complete-CopyRun {
     $Copy.Phase = 'Ended'
     $Copy.Ended = -not $Failure -and [bool]$c.File
     $Copy.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
+    $here = [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)
+    $fault = if ($here) { Get-RunFault }
     $changed = 0; foreach ($o in $c.Outcome.Values) { if ($o.changed) { $changed++ } }
     $view = Get-CopyState -Count (Get-CopyCount -Control $c) -Ended:$Copy.Ended -InFolder $c.InFolder -InList $c.InList
-    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($view.Level -eq 'Working') { 'OK' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $changed$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })" }
+    $result = if ($Failure) { 'FAILED' } elseif (($c.Stop -or $c.Lost) -and $c.Ok -ne $c.Total) { 'STOPPED' } elseif ($view.Level -eq 'Working' -and -not $fault) { 'OK' } else { 'INCOMPLETE' }
+    try { Write-ShellLog -Action $(if ($Copy.Checking) { 'Check copies' } else { 'Quarantine copy' }) -Target $Copy.Target -Result $result -Details "$($view.Text); in the quarantine folder $(if ($null -eq $c.InFolder) { 'not known' } else { $c.InFolder }), in the list $($c.InList); copies that differ $($c.Bad); with one header more $($c.Marked); changed since the search $changed$(if ($c.File) { "; $($c.File) SHA-256 $($c.Sha256)" })$(if ($Copy.Reason) { "; $($Copy.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
     catch { $Copy.Note = "The outcome of the copy is not in the operator log. $_" }
-    if (-not [object]::ReferenceEquals($script:App.Incident.Record.Copy, $Copy)) { return }
-    # The run has written a list of its own
-    if ($Copy.Ended -and -not $script:App.Incident.Record.Fault.Plan) { $script:App.Incident.Record.Fault = $null }
+    if (-not $here) { return }
     $Copy.Drawn = -1
     $Copy.NextDraw = [datetime]::MinValue
     Set-ShellReadStatus -Text "Incident: $($view.Text)" -Tab 'Incident'
@@ -289,9 +360,12 @@ function Update-PlanCopy {
     $c = $script:App.Incident.Record.Copy
     $d = $script:App.Incident.Record.Delete
     $b = $script:App.Incident.Record.Restore
+    $e = $script:App.Incident.Record.Erase
     $choice = $script:App.Incident.Record.Choice
+    if (Update-PageFault) { Show-Incident }
     if ($choice) { if ($choice.Changed) { Measure-RestoreChoice; Show-Incident } }
-    elseif ($b) { if ($b.Phase -eq 'Running' -or $b.Later) { Show-Incident } }
+    elseif ($e -and ($e.Phase -eq 'Running' -or $e.Later)) { Show-Incident }
+    elseif ($b -and ($b.Phase -eq 'Running' -or $b.Later)) { Show-Incident }
     elseif ($d) { if ($d.Phase -eq 'Running' -or $d.Later) { Show-Incident } }
     elseif ($c -and ($c.Phase -eq 'Running' -or $c.Later)) { Show-Incident }
     $at = $script:App.CloseAt
@@ -416,17 +490,17 @@ function Export-PlanCopy {
 # --- Closing the window ------------------------------------------------------
 
 function Get-HeldRun {
-    # Copy, Delete or Restore: what runs and must not be cut off in the middle
+    # Copy, Delete, Restore or Erase: what runs and must not be cut off in the middle
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    if ($r.Copy -and $r.Copy.Phase -eq 'Running') { 'Copy' } elseif ($r.Delete -and $r.Delete.Phase -eq 'Running' -and $r.Delete.Kind -ne 'Verifying') { 'Delete' } elseif ($r.Restore -and $r.Restore.Phase -eq 'Running') { 'Restore' }
+    if ($r.Copy -and $r.Copy.Phase -eq 'Running') { 'Copy' } elseif ($r.Delete -and $r.Delete.Phase -eq 'Running' -and $r.Delete.Kind -ne 'Verifying') { 'Delete' } elseif ($r.Restore -and $r.Restore.Phase -eq 'Running') { 'Restore' } elseif ($r.Erase -and $r.Erase.Phase -eq 'Running') { 'Erase' }
 }
 
 function Test-CopyHold {
     <#
     .SYNOPSIS
-        Whether the window has to stay open for now because messages are being copied, deleted or restored.
+        Whether the window has to stay open for now because messages are being copied, deleted, restored or erased.
         Then the operator is asked, and the window closes by itself after the batch at hand. A
         check of the mailboxes only reads: it does not hold the window.
     #>
@@ -451,9 +525,9 @@ function Request-CopyClose {
         $what = Get-HeldRun
         $c = $script:App.Incident.Record[$(if ($what) { $what } else { 'Copy' })]
         $yes = -not $what -or (Show-Question -Question ([PSCustomObject]@{
-            Title = $(switch ($what) { 'Delete' { 'Messages are being deleted' } 'Restore' { 'Messages are being restored' } default { 'Messages are being copied' } })
-            Heading = "$(switch ($what) { 'Delete' { 'Deleted' } 'Restore' { 'Restored' } default { 'Copied and checked' } }) $($c.Control.Ok) of $(if ($what -eq 'Restore') { $c.Control.Chosen.Count } else { $c.Control.Total }). Close the window?"; Rows = @()
-            Note = if ($what -eq 'Delete') { "The batch at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start, and the mailboxes are checked again then." } elseif ($what -eq 'Restore') { "The batch at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start." } else { "The copy of the message at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start. The messages stay in the mailboxes." }
+            Title = $(switch ($what) { 'Delete' { 'Messages are being deleted' } 'Restore' { 'Messages are being restored' } 'Erase' { 'Messages are being erased' } default { 'Messages are being copied' } })
+            Heading = "$(switch ($what) { 'Delete' { 'Deleted' } 'Restore' { 'Restored' } 'Erase' { 'Erased' } default { 'Copied and checked' } }) $($c.Control.Ok) of $(if ($what -in 'Restore', 'Erase') { $c.Control.Chosen.Count } else { $c.Control.Total }). Close the window?"; Rows = @()
+            Note = if ($what -eq 'Delete') { "The batch at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start, and the mailboxes are checked again then." } elseif ($what -in 'Restore', 'Erase') { "The batch at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start." } else { "The copy of the message at hand is finished first, for up to $script:CopyCloseSec seconds. The rest can be continued after the next start. The messages stay in the mailboxes." }
             Yes = 'Finish the current batch and stop'; No = 'Keep running'
         }))
     } finally { $script:App.CloseAsked = $false }
@@ -461,5 +535,6 @@ function Request-CopyClose {
     Stop-PlanCopy -Reason 'the window was closed'
     Stop-PlanDeletion -Reason 'the window was closed'
     Stop-PlanRestore -Reason 'the window was closed'
+    Stop-PlanErase -Reason 'the window was closed'
     $script:App.CloseAt = [datetime]::UtcNow.AddSeconds($script:CopyCloseSec)
 }

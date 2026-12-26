@@ -32,8 +32,8 @@ function Initialize-IncidentTab {
         Filling = $false
         # gui/Plan.ps1: the folder and the plan, the incidents left unfinished, the one that is being opened
         Record = New-IncidentRecord; Unfinished = $null; Opening = $null; Quarantine = $null
-        # SHA-256 of the plan whose copies, deletion and restore the tables show
-        CopiesOf = ''; DeletedOf = ''; RestoredOf = ''
+        # SHA-256 of the plan whose copies, deletion, restore and erasing the tables show
+        CopiesOf = ''; DeletedOf = ''; RestoredOf = ''; ErasedOf = ''
     }
     foreach ($text in $script:IncidentChoice.Keys) { [void]$ui.CmbShow.Items.Add($text) }
     $ui.CmbShow.SelectedItem = 'With the message'
@@ -69,6 +69,11 @@ function Initialize-IncidentTab {
     $ui.BtnRestoreCancel.Add_Click({ Close-RestoreChoice })
     $ui.BtnCheckRestored.Add_Click({ Start-RestoreCheck })
     $ui.BtnStopRestore.Add_Click({ Stop-PlanRestore })
+    $ui.BtnErase.Add_Click({ Open-EraseChoice })
+    $ui.BtnContinueErase.Add_Click({ Open-EraseChoice })
+    $ui.BtnEraseChosen.Add_Click({ Request-PlanErase })
+    $ui.BtnCheckErased.Add_Click({ Start-EraseCheck })
+    $ui.BtnStopErase.Add_Click({ Stop-PlanErase })
     $ui.BtnReport.Add_Click({ Save-ShownReport })
     $ui.BtnCloseIncident.Add_Click({ Request-IncidentClose })
     $ui.ChkFinished.Add_Click({ Update-UnfinishedList })
@@ -363,6 +368,7 @@ function Reset-IncidentServer {
     Stop-PlanCopy -Reason $why
     Stop-PlanDeletion -Reason $why
     Stop-PlanRestore -Reason $why
+    Stop-PlanErase -Reason $why
     $script:App.Incident.List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
     if ($server -and $s.Server -ne $server -and (Get-OpenPlan)) {
         # The plan stays on the page and says why it cannot be used
@@ -399,7 +405,7 @@ function Show-Incident {
     $ui.BtnShowSimilar.Visibility = if ((Get-TabSearchView -Search $s).CanShowSimilar) { 'Visible' } else { 'Collapsed' }
     $ui.BtnList.IsEnabled = $script:AppState.Connected -and $s.Phase -ne 'Running'
     $r = $script:App.Incident.Record
-    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack', 'BtnCopy', 'BtnStopCopy', 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnStopDelete', 'BtnVerify', 'BtnStopRestore', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnRestoreChosen', 'BtnTickAll', 'BtnRestoreCancel') { $ui[$name].Visibility = 'Collapsed' }
+    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack', 'BtnCopy', 'BtnStopCopy', 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnStopDelete', 'BtnVerify', 'BtnStopRestore', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnRestoreChosen', 'BtnTickAll', 'BtnRestoreCancel', 'BtnStopErase', 'BtnCheckErased', 'BtnContinueErase', 'BtnEraseChosen') { $ui[$name].Visibility = 'Collapsed' }
     if ($r.Making -or (Test-CopyRunning)) { $ui.BtnSearch.IsEnabled = $false; $ui.BtnContinue.Visibility = 'Collapsed' }
     $ends = $s.Phase -eq 'Ended' -and -not $r.Making
     $planned = $r.View -eq 'Plan' -and $r.Plan
@@ -407,11 +413,13 @@ function Show-Incident {
     $ui.BtnShowPlan.Visibility = if ($ends -and $r.Plan -and -not $planned) { 'Visible' } else { 'Collapsed' }
     if ($planned) {
         foreach ($name in 'BtnContinue', 'BtnShowSimilar', 'LblForwarded') { $ui[$name].Visibility = 'Collapsed' }
-        if ($r.Choice) { Show-RestoreChoice } elseif ($r.Restore) { Show-PlanRestore } elseif ($r.Delete) { Show-PlanDeletion } elseif ($r.Copy) { Show-PlanCopy } else { Show-IncidentPlan }
+        switch -CaseSensitive (Get-PageStep) {
+            'Choice' { Show-RestoreChoice } 'Erase' { Show-PlanErase } 'Restore' { Show-PlanRestore } 'Delete' { Show-PlanDeletion } 'Copy' { Show-PlanCopy } default { Show-IncidentPlan }
+        }
         if ($r.Closed -and -not $r.Choice) { Show-ClosedIncident }
     }
     else {
-        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan -Restore $r.Restore -Closed $r.Closed }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan -Restore $r.Restore -Erase $r.Erase -Closed $r.Closed }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
         $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
     }
     Show-IncidentEnd

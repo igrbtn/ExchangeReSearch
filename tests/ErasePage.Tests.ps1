@@ -1,0 +1,400 @@
+# The step Erase for good of the tab Incident: when it is offered, the number that has to be typed, what is
+# written before what, Stop, Check unknown, Retry failed, the next start, and what the other steps say after it
+
+BeforeAll {
+    $script:RepoRoot = Split-Path $PSScriptRoot -Parent
+    $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
+    $script:AppDataPath = Join-Path $TestDrive 'appdata'
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Erase', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns', 'DeletePageStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
+
+    # Three messages in a (on hold) and b, deleted and checked. Hook: how the server answers the deletion
+    $script:Gone3 = {
+        param([scriptblock]$Hook, [switch]$NoCheck)
+        & $script:Ready -Apart
+        & $script:Ask
+        if ($Hook) { $script:Hook.DeleteItem = $Hook }
+        & $script:DoDelete
+        $script:Hook.Clear()
+        if ($NoCheck) { if (& $script:Job 'Check again') { Stop-VerifyNow -Reason 'x' } } else { & $script:DoVerify }
+        $script:Asked = @(); $script:Calls.Clear(); $script:Deleted.Clear(); $script:Order = @()
+    }
+    # The list with the ticks: its job, here
+    $script:Choose = {
+        param([string]$Button = 'BtnErase', [int[]]$Not = @())
+        & $script:Click $Button
+        $kind = if ($Button -like '*Erase*') { 'Erase' } else { 'Restore' }
+        $j = & $script:LastJob "${kind}Choice"
+        $with = $j.Request.Parameters.With
+        $rows = @(& "Get-${kind}Choice" @with)
+        & $j.OnComplete ([PSCustomObject]@{ Total = $rows.Count; Table = (ConvertTo-DataTable $rows) }) $j.State
+        foreach ($row in $script:App.Incident.Record.Choice.Table.Rows) { if ([int]$row['No'] -in $Not) { $row['Include'] = $false } }
+        & $script:App.Tabs[0].Tick
+    }
+    $script:Do = {
+        param([string]$Name, [string]$Function)
+        $j = & $script:Job $Name
+        $with = $j.Request.Parameters
+        if ($Function -in 'Invoke-PlanVerify', 'Test-Restore', 'Test-Erase') { $with = $with.With.Clone() }
+        if ($Function -eq 'Invoke-PlanVerify') { $with.AtOnce = 1 }
+        try { $a = & $Function @with } catch { & $j.OnError "$_" $j.State; return }
+        & $j.OnComplete $(if ($Function -like 'Test-*') { $a }) $j.State
+    }
+    # From the ticks to the answer of the operator. The check before it is the real one
+    $script:Agree = { & $script:Click 'BtnEraseChosen'; & $script:Do 'Look at the plan,' 'Test-Erase'; & $script:Later }
+    $script:DoErase = { & $script:Do 'Erase|Check erased' 'Invoke-PlanErase' }
+    $script:AgreeBack = { & $script:Click 'BtnRestoreChosen'; & $script:Do 'Look at the plan' 'Test-Restore'; & $script:Later }
+    $script:DoRestore = { & $script:Do 'Restore|Check restored' 'Invoke-PlanRestore' }
+    $script:Buttons = 'BtnDelete', 'BtnCheckDeleted', 'BtnContinueDelete', 'BtnVerify', 'BtnStopErase', 'BtnCheckErased', 'BtnContinueErase', 'BtnEraseChosen', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnRestoreChosen', 'BtnTickAll', 'BtnRestoreCancel', 'BtnSwitch', 'BtnBack', 'BtnNew'
+    # How often the server was asked to erase
+    $script:Wipes = { @($script:Calls | Where-Object { $_ -like 'DeleteItem*' }).Count }
+    $script:Ends = { "$($script:Tab.BtnRestore.IsEnabled) $($script:Tab.BtnErase.IsEnabled) $($script:Tab.BtnReport.IsEnabled) $($script:Tab.BtnCloseIncident.IsEnabled)" }
+    # All of them erased
+    $script:Wiped = { & $script:Gone3; & $script:Choose; & $script:Agree; & $script:DoErase }
+}
+
+AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
+
+Describe 'When an erasing is offered' {
+    AfterEach { & $script:LetGo }
+
+    It 'after a complete check: all have a tick, nothing is sent, and the page says what it means' {
+        & $script:Gone3
+        & $script:Ends | Should -Be 'True True True False'
+        & $script:Choose
+        & $script:Look | Should -Be 'Choose the messages to erase for good: 3 of 3|Warning|Erase 3 messages for good...,Untick all,Cancel,New search'
+        $script:Tab.LblDetail.Text | Should -BeLike '*What is erased cannot be restored. The only copy is then in the quarantine*this plan deletes nothing any more*'
+        & $script:Ends | Should -Be 'False False False False'
+        & $script:Kinds | Should -Not -Match 'Erase'
+        & $script:Click 'BtnRestoreCancel'
+        & $script:Ends | Should -Be 'True True True False'
+        & $script:Wipes | Should -Be 0
+    }
+
+    It 'the button is off and says why: <Name>' -TestCases @(
+        @{ Name = 'not checked after the deletion'; NoCheck = $true; Do = {}; Say = 'The mailboxes were not checked after the deletion. Press Check again first*' }
+        @{ Name = 'the check is too old'; Do = { $script:App.Incident.Record.Delete.Verify.Count.to = Format-UtcTime ([datetime]::UtcNow.AddHours(-5)) }; Say = 'The last check is 5 h* old, more than the 4 hours of the settings*' }
+        @{ Name = 'a mailbox was not read'; Do = { $script:App.Incident.Record.Delete.Verify.Count.notRead = 1 }; Say = 'The last check is not complete: 1 mailbox could not be checked*' }
+        @{ Name = 'the plan was changed'; Do = { [System.IO.File]::AppendAllText((& $script:PlanFile), ' '); $script:App.Incident.Record.Looked = [datetime]::MinValue; Update-PageFault -Now }; Say = 'The plan cannot be used*' }
+    ) {
+        & $script:Gone3 -NoCheck:([bool]$NoCheck)
+        try { & $Do } catch { if ("$_" -notlike '*Update-PageFault*' -and "$_" -notlike '*parameter*') { throw } }
+        if ($Name -eq 'the plan was changed') { $script:App.Incident.Record.Fault = Get-StoryFault -Story (Get-IncidentStory -Path $script:App.Incident.Record.Folder.Path) }
+        Show-Incident
+        $script:Tab.BtnErase.IsEnabled | Should -BeFalse
+        "$($script:Tab.BtnErase.ToolTip)" | Should -BeLike $Say
+        # Neither by the code behind it
+        $n = $script:Started.Count
+        Open-EraseChoice
+        $script:Started.Count | Should -Be $n
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was erased. *'
+    }
+
+    It 'a deletion with an unknown outcome is looked at first' {
+        & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'lost' } } -NoCheck
+        $script:Tab.BtnErase.IsEnabled | Should -BeFalse
+        "$($script:Tab.BtnErase.ToolTip)" | Should -BeLike '*of the deletion is not known. Press Check unknown first*'
+    }
+
+    It 'one without an answer of the server is named, has no tick, and is confirmed apart' {
+        & $script:Gone3 -Hook { param($Who) if ($Who -like 'b*') { 'lost' } } -NoCheck
+        & $script:Click 'BtnCheckDeleted'
+        & $script:DoDelete
+        if ($script:App.Incident.Record.Delete.Phase -ne 'Running') { & $script:Click 'BtnVerify' }
+        & $script:DoVerify
+        & $script:Choose
+        $script:Tab.LblState.Text | Should -Be 'Choose the messages to erase for good: 2 of 3'
+        $script:Tab.LblDetail.Text | Should -BeLike '*only found in Recoverable Items*not ticked by itself*'
+        $script:App.Incident.Record.Choice.Table.Rows[2]['Include'] = $true
+        & $script:App.Tabs[0].Tick
+        & $script:Agree
+        ($script:Asked[0].Rows | Where-Object Name -EQ 'Not proven').Text | Should -BeLike '*did not confirm*1 message*'
+        $e = @(& $script:Journal | Where-Object { $_.type -ceq 'CONFIRMED' -and $_.action -ceq 'Erase' })[0]
+        "$($e.items -join ',')|$($e.found -join ',')|$($e.messages)" | Should -Be '1,2|3|3'
+    }
+}
+
+Describe 'Before the erasing' {
+    AfterEach { & $script:LetGo }
+
+    It 'the number has to be typed, what is lost is named, and No starts nothing' {
+        & $script:Gone3; & $script:Choose -Not 3
+        $script:Yes = $false
+        & $script:Agree
+        $q = $script:Asked[0]
+        "$($q.Heading)|$($q.Yes)|$($q.No)|$($q.Number)" | Should -Be 'Erase 2 messages of 1 mailbox for good? This cannot be undone|Erase 2 messages for good|Cancel|2'
+        ($q.Rows | Where-Object Name -EQ 'Cannot be undone').Level | Should -Be 'Warning'
+        ($q.Rows | Where-Object Name -EQ 'The only copy').Text | Should -BeLike '*quar@x.test, folder INC-*'
+        ($q.Rows | Where-Object Name -EQ 'A copy stays').Text | Should -BeLike 'in 1 mailbox: 1 on hold*'
+        ($q.Rows | Where-Object Name -EQ 'Stay recoverable').Text | Should -Be '1 deleted message not chosen'
+        & $script:Runs 'Erase' | Should -Be 0
+        & $script:Kinds | Should -Not -Match 'Erase'
+        $script:Tab.LblState.Text | Should -Be 'Choose the messages to erase for good: 2 of 3'
+    }
+
+    It 'both logs come before the first request: <Name>' -TestCases @(@{ Name = 'in this order' }, @{ Name = 'operator log' }, @{ Name = 'journal' }) {
+        & $script:Gone3; & $script:Choose
+        if ($Name -eq 'operator log') { $script:LogFails = 'STARTED' } elseif ($Name -eq 'journal') { Mock Add-IncidentEntry { throw 'disk full' } -ParameterFilter { $Type -eq 'CONFIRMED' } }
+        & $script:Agree
+        if ($Name -eq 'in this order') {
+            (@($script:Order | Select-Object -Last 2) -join ', ') | Should -BeLike 'log Erase INC-* plan 1 STARTED, Erase INC-* plan 1'
+            $e = @(& $script:Journal)[-1]
+            "$($e.type) $($e.action) $($e.plan) $($e.messages) $($e.check) $($e.items -join ',') $($e.facts.hold)" | Should -Be 'CONFIRMED Erase 1 3 False 1,2,3 1'
+            $script:OpLog[-1] | Should -BeLike 'Erase|*|STARTED|3 messages in 2 mailboxes out of Recoverable Items for good; the number was typed*SHA-256*'
+            $script:Events[-1] | Should -BeLike 'CONFIRMED INC-* has confirmed that 3 messages in 2 mailboxes are erased for good*'
+            & $script:Wipes | Should -Be 0
+            return
+        }
+        & $script:Runs 'Erase' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was erased.*'
+        $script:App.Incident.Record.Erase | Should -BeNullOrEmpty
+        & $script:Wipes | Should -Be 0
+    }
+
+    It 'what changes while the question is open stops it: <Name>' -TestCases @(
+        @{ Name = 'the file of the plan'; Do = { [System.IO.File]::AppendAllText((& $script:PlanFile), ' '); $true }; Say = '*SHA-256 is another one*' }
+        @{ Name = 'the quarantine'; Do = { Save-AppSettings @{ QuarantineMailbox = 'other@x.test' }; $true }; Say = '*other@x.test*' }
+        @{ Name = 'the incident can only be looked at'; Do = { $script:App.Incident.Record.Folder.Damage = 'a later version'; $true }; Say = '*can only be looked at*' }
+        @{ Name = 'the server'; Do = { $script:AppState.Server = 'EX2'; $true }; Say = '*made on EX1*' }
+        @{ Name = 'the check grew too old'; Do = { $script:App.Incident.Record.Delete.Verify.Count.to = Format-UtcTime ([datetime]::UtcNow.AddHours(-5)); $true }; Say = '*The last check is*old*' }
+    ) {
+        & $script:Gone3; & $script:Choose
+        $script:Yes = $Do
+        & $script:Agree
+        & $script:Runs 'Erase' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike $Say
+        & $script:Kinds | Should -Not -Match 'CONFIRMED Erase'
+    }
+
+    It 'an answer to a question that is not on the page any more, or that is no yes, starts nothing' {
+        & $script:Gone3; & $script:Choose
+        & $script:Click 'BtnEraseChosen'
+        & $script:Do 'Look at the plan,' 'Test-Erase'
+        $script:App.Incident.Record.Asking = @{ Other = $true }
+        & $script:Later
+        & $script:Runs 'Erase' | Should -Be 0
+        $script:App.Incident.Record.Asking = $null
+        $script:Yes = { 'True' }
+        & $script:Agree
+        & $script:Runs 'Erase' | Should -Be 0
+    }
+
+    It 'pressed twice: one question, one run, and nothing else begins meanwhile' {
+        & $script:Gone3; & $script:Choose
+        & $script:Click 'BtnEraseChosen'; Request-PlanErase; Request-PlanRestore; Close-RestoreChoice
+        & $script:JobCount 'EraseCheck' | Should -Be 1
+        & $script:Do 'Look at the plan,' 'Test-Erase'
+        & $script:Later
+        $n = $script:Started.Count
+        Request-PlanErase; Open-EraseChoice; Start-EraseCheck; Open-RestoreChoice; Start-RestoreCheck; Start-PlanVerify; Request-PlanDeletion; Start-DeleteCheck; Request-PlanCopy; Start-Incident; Clear-Incident; Request-IncidentClose; Save-ShownReport
+        $script:Started.Count | Should -Be $n
+    }
+
+    It 'the list for a restore is not the list for an erasing' {
+        & $script:Gone3; & $script:Choose 'BtnRestore'
+        Request-PlanErase
+        & $script:JobCount 'EraseCheck' | Should -Be 0
+        $script:Tab.BtnEraseChosen.Visibility | Should -Be 'Collapsed'
+    }
+}
+
+Describe 'While it erases and after it' {
+    AfterEach { & $script:LetGo }
+
+    It 'Erasing, Erased with copies on hold: grey, with what users and an administrator can recover' {
+        & $script:Gone3
+        $script:Tab.StateBar.Tag | Should -Be 'Ok'
+        & $script:Choose; & $script:Agree
+        & $script:Look | Should -Be 'Erased 0 of 3|Working|Stop'
+        & $script:DoErase
+        & $script:Look | Should -Be 'Erased for good: 3 of 3. Copies of 2 stay for an administrator||Check again,Back to the search,New search'
+        $script:Tab.LblDetail.Text | Should -BeLike '*Users can no longer recover 3 of 3 messages*Of 2 messages a copy lies*1 mailbox was on hold*cannot be restored. Their copies are in quar@x.test, folder INC-*'
+        (@($script:Tab.GridErase.Items | Sort-Object { [int]$_['No'] } | ForEach-Object { "$($_['Outcome']): $($_['Left'])" }) -join ',') | Should -Be 'erased: administrator only,erased: administrator only,erased: nothing found'
+        "$($script:Tab.GridErase.Visibility) $($script:Tab.GridDeletions.Visibility) $($script:Tab.GridRestore.Visibility)" | Should -Be 'Visible Collapsed Collapsed'
+        $script:OpLog[-1] | Should -BeLike 'Erase|*|OK|erased 3 of 3*users can no longer recover 3; a copy stays for an administrator of 2*'
+        & $script:Wipes | Should -Be 2
+        # Restore is over for them
+        & $script:Ends | Should -Be 'False False True False'
+        "$($script:Tab.BtnRestore.ToolTip)" | Should -BeLike '*rased*quar@x.test*'
+        $script:Quar.Items.Count | Should -Be 3
+        # This plan deletes nothing any more
+        $n = $script:Started.Count
+        Request-PlanDeletion; Start-DeleteCheck
+        $script:Started.Count | Should -Be $n
+    }
+
+    It 'nothing on hold: green, only then' {
+        & $script:Gone3
+        $script:Boxes['a@x.test'] = @{ LitigationHoldEnabled = $false }
+        & $script:Choose; & $script:Agree; & $script:DoErase
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Erased for good: 3 of 3|Ok'
+        # A check after it: the erased ones are neither lost nor purged by somebody
+        & $script:Click 'BtnVerify'
+        & $script:DoVerify
+        $c = $script:App.Incident.Record.Delete.Verify.Count
+        "$($c.erased) $($c.purged) $($c.away) $($c.left) $($c.notSought)" | Should -Be '3 0 0 0 0'
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Erased for good: 3 of 3|Ok'
+    }
+
+    It 'the check after an erasing finds a message in a folder: red' {
+        & $script:Wiped
+        & $script:AddMail 'c@x.test' 'x9'
+        & $script:Click 'BtnVerify'
+        & $script:DoVerify
+        $script:Tab.StateBar.Tag | Should -Be 'Error'
+        $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 3 of 3*The deletion before it: *'
+    }
+
+    It 'Partly erased: yellow, the reason in the list, and Retry failed asks for that one only' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoErase
+        $script:Hook.Clear()
+        & $script:Look | Should -Be 'Partly erased: 2 of 3, 1 not erased|Warning|Check again,Retry failed...,Back to the search,New search'
+        $script:OpLog[-1] | Should -BeLike 'Erase|*|INCOMPLETE|erased 2 of 3*failed 1*'
+        & $script:Choose 'BtnContinueErase'
+        $script:Tab.LblState.Text | Should -Be 'Choose the messages to erase for good: 1 of 1'
+        & $script:Agree; & $script:DoErase
+        $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 3 of 3*'
+        & $script:Kinds | Should -Match 'RESUMED, CONFIRMED Erase'
+        & $script:Wipes | Should -Be 3
+    }
+
+    It 'a lost answer: unknown, Check unknown looks without a question, and nothing is sent twice' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { 'lost' }
+        & $script:DoErase
+        $script:Hook.Clear()
+        & $script:Look | Should -BeLike 'Not known whether 2 messages are erased: 0 of 3 erased, 2 unknown, 1 not started|Warning|Check unknown,*'
+        & $script:Ends | Should -Be 'True False True True'
+        Open-RestoreChoice
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was restored. *Press Check unknown first*'
+        Get-CloseBar | Should -BeLike '*Press Check unknown first*'
+        $script:Asked = @()
+        & $script:Click 'BtnCheckErased'
+        & $script:DoErase
+        $script:Asked.Count | Should -Be 0
+        & $script:Wipes | Should -Be 1
+        $script:Tab.LblState.Text | Should -BeLike 'Erasing interrupted: 0 of 3 erased, 1 not started, 2 gone without an answer of the server'
+        & $script:Choose 'BtnContinueErase'; & $script:Agree; & $script:DoErase
+        $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 1 of 3, 2 gone without an answer of the server*'
+        $script:Tab.StateBar.Tag | Should -Not -Be 'Ok'
+        & $script:Wipes | Should -Be 2
+    }
+
+    It 'Stop, and a window that closes, let the batch at hand end: <Name>' -TestCases @(@{ Name = 'Stop' }, @{ Name = 'the window' }) {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        if ($Name -eq 'Stop') { $script:Hook.DeleteItem = { & $script:Click 'BtnStopErase'; '' } }
+        else {
+            Test-CopyHold | Should -BeTrue
+            & $script:Later
+            $script:Asked[-1].Title | Should -Be 'Messages are being erased'
+            $script:App.Incident.Record.Erase.Control.Stop = $false
+            $script:Hook.DeleteItem = { $script:App.Incident.Record.Erase.Control.Stop = $true; '' }
+        }
+        & $script:DoErase
+        $script:Tab.LblState.Text | Should -Be 'Erasing interrupted: 2 of 3 erased, 1 not started'
+        & $script:Wipes | Should -Be 1
+        if ($Name -eq 'Stop') { $script:OpLog[-1] | Should -BeLike 'Erase|*|STOPPED|*stopped by the operator*' } else { & $script:App.Tabs[0].Tick; $script:Closes | Should -Be 1 }
+    }
+
+    It 'some were restored: only the others can be erased, and the other way round' {
+        & $script:Gone3; & $script:Choose 'BtnRestore' -Not 2, 3
+        & $script:AgreeBack; & $script:DoRestore
+        $script:Tab.BtnErase.IsEnabled | Should -BeTrue
+        & $script:Choose
+        $script:App.Incident.Record.Choice.Table.Rows.Count | Should -Be 2
+        & $script:Agree; & $script:DoErase
+        $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 2 of 2*1 message is in the mailboxes again*'
+        $script:Tab.StateBar.Tag | Should -Not -Be 'Ok'
+        & $script:LetGo
+        & $script:Gone3; & $script:Choose -Not 2, 3; & $script:Agree; & $script:DoErase
+        & $script:Choose 'BtnRestore'
+        $script:App.Incident.Record.Choice.Table.Rows.Count | Should -Be 2
+        & $script:AgreeBack
+        ($script:Asked[-1].Rows | Where-Object Name -EQ 'Erased for good').Text | Should -BeLike '1 message was erased and cannot be restored. Its copy is in quar@x.test*'
+        & $script:DoRestore
+        $script:Tab.LblState.Text | Should -BeLike 'Restored: 2 of 2*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*1 message was erased for good*'
+    }
+
+    It 'a file that changed during the run is named in the operator log, and the page is yellow' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($script:App.Incident.Record.Folder.Path, 'copies-*'))[0], ' '); '' }
+        & $script:DoErase
+        $script:OpLog[-1] | Should -BeLike 'Erase|*|*not proven: *the list of the copies cannot be used*'
+        $script:OpLog[-1] | Should -Not -BeLike 'Erase|*|OK|*'
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        $script:Tab.LblState.Text | Should -BeLike 'Not proven*'
+    }
+
+    It 'the exported list has every message of the plan with its erasing' {
+        & $script:Gone3; & $script:Choose -Not 3; & $script:Agree; & $script:DoErase
+        $script:Csv = Join-Path $TestDrive 'erase.csv'
+        Mock Get-SavePath { $script:Csv }
+        & $script:Click 'BtnExportPlan'
+        $with = (& $script:LastJob 'EraseExport').Request.Parameters.With
+        (@(ConvertTo-EraseExport @with | ForEach-Object { "$($_.Deleted) $($_.Erased) $($_.LeftAfterErasing)".Trim() }) -join ',') | Should -Be 'OK OK administrator only,OK OK administrator only,OK NOT CHOSEN'
+    }
+}
+
+Describe 'The next start after an erasing' {
+    AfterEach { & $script:LetGo }
+
+    It 'killed during it: unknown, the same incident, and nothing is sent twice' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Copy = $null
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { $script:Copy = [System.IO.File]::ReadAllBytes((Join-Path $script:App.Incident.Record.Folder.Path 'journal.jsonl')) }; '' }
+        & $script:DoErase
+        $script:Hook.Clear()
+        $path = $script:App.Incident.Record.Folder.Path
+        $mail = $script:Mail; $quar = $script:Quar; $places = $script:Places
+        $script:App.Incident.Record.Folder.Lock.Dispose()
+        [System.IO.File]::WriteAllBytes((Join-Path $path 'journal.jsonl'), $script:Copy)
+        & $script:Window $script:AppDataPath
+        & $script:ReadList
+        "$($script:Tab.GridUnfinished.Items[0]['State'])" | Should -BeLike 'Not known whether 1 message is erased: 2 of 3 erased, 1 unknown*'
+        & $script:Open
+        & $script:Look | Should -BeLike 'Not known whether 1 message is erased*|Warning|Check unknown,*'
+        & $script:Online
+        & $script:NewCopyBox; $script:Mail = $mail; $script:Quar = $quar; $script:Places = $places; & $script:WithWindow
+        $script:Calls.Clear()
+        & $script:Click 'BtnCheckErased'
+        & $script:DoErase
+        $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 2 of 3, 1 gone without an answer of the server*'
+        & $script:Wipes | Should -Be 0
+    }
+
+    It 'the page and the list say the same after the next start' {
+        & $script:Wiped
+        $was = "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)"
+        $detail = $script:Tab.LblDetail.Text
+        & $script:Restart
+        & $script:Bring 'IncidentList' (Read-IncidentList -Root (Get-IncidentRoot) -All)
+        "$($script:Tab.GridUnfinished.Items[0]['State'])" | Should -Be ($was -split '\|')[0]
+        & $script:Open
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be $was
+        $script:Tab.LblDetail.Text | Should -Be $detail
+    }
+
+    It 'a changed plan: yellow, closed with a reason, and never green or proven again' {
+        & $script:Wiped
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:LetGo
+        [System.IO.File]::AppendAllText((Join-Path $path 'plan-001.jsonl'), ' ')
+        & $script:Restart; & $script:Open
+        $script:Tab.LblState.Text | Should -BeLike 'Not proven, the plan cannot be used. Erased for good: 3 of 3*'
+        $script:Tab.StateBar.Tag | Should -Be 'Warning'
+        $script:Tab.BtnErase.IsEnabled | Should -BeFalse
+        $script:Tab.LblDetail.Text | Should -Not -BeLike '*Press Check*'
+    }
+
+    It 'a closed incident erases nothing any more' {
+        & $script:Gone3
+        $script:App.Incident.Record.Closed = @{ x = 1 }
+        { Assert-EraseStart } | Should -Throw '*closed*'
+        $script:App.Incident.Record.Closed = $null
+    }
+}

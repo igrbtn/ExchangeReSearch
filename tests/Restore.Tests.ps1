@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns', 'RestoreStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -516,6 +516,29 @@ Describe 'A restore' {
         if ($Began) { [System.IO.File]::WriteAllText((Join-Path $o 'scope-001.jsonl'), 'x') }
         $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
         @($a.Rows | Where-Object Name -eq 'Other incidents').Count | Should -Be ([int]$Began)
+    }
+
+    It 'the entry of the plan is damaged and its file is gone, but the deletion can be read: the incident is named' {
+        $o = & $script:OtherDeletion
+        [System.IO.File]::Delete((Join-Path $o 'plan-001.jsonl'))
+        $p = Join-Path $o 'journal.jsonl'
+        [System.IO.File]::WriteAllText($p, ((@([System.IO.File]::ReadAllText($p) -split "`n") | ForEach-Object { if ($_ -match '"type":"PLAN"') { 'xx' } else { $_ } }) -join "`n"))
+        [System.IO.File]::ReadAllText($p) | Should -Not -Match 'plan-001'
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        ($a.Rows | Where-Object Name -EQ 'Other incidents').Text | Should -BeLike "$(Split-Path $o -Leaf): a plan is missing*"
+    }
+
+    It 'a journal with nothing but a first entry that was cut off has begun nothing, after a whole incident too' {
+        $first = & $script:OtherDeletion -Before
+        $o = New-Incident -With @{ operator = 'op' }; Close-Incident -Incident $o
+        (Split-Path $o.Path -Leaf) | Should -BeGreaterThan (Split-Path $first -Leaf)
+        [System.IO.File]::WriteAllText((Join-Path $o.Path 'journal.jsonl'), '{"n":1,"at":"2026-01-01T00:0')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        @($a.Rows | Where-Object Name -EQ 'Other incidents').Count | Should -Be 0
+        # With a file of a later step beside it, it is no beginning
+        [System.IO.File]::WriteAllText((Join-Path $o.Path 'scope-001.jsonl'), 'x')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        ($a.Rows | Where-Object Name -EQ 'Other incidents').Text | Should -BeLike "$(Split-Path $o.Path -Leaf): *"
     }
 
     It 'a later incident whose folder was <Name> still counts' -TestCases @(

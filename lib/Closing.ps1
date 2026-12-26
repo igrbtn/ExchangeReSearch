@@ -27,21 +27,22 @@ function Get-CloseOpen {
     <#
     .SYNOPSIS
         What is open in an incident now, as numbers: of the deletion, of the last check and of the
-        restore. checked: the mailboxes were checked again after the last deletion and no restore came after it.
+        restore and the erasing. checked: the mailboxes were checked again after the last deletion and no restore came after it.
     .PARAMETER Copy
         Get-CopyCount, when nothing was deleted yet. Delete: Get-DeleteCount. Verify: numbers of the last
-        check. Restore: Get-RestoreCount. Held: messages that the plan held back. Unusable: which file of
+        check. Restore: Get-RestoreCount. Erase: Get-EraseCount. Held: messages that the plan held back. Unusable: which file of
         the incident cannot be used.
     #>
     [CmdletBinding()]
-    param($Copy, $Delete, $Verify, $Restore, [int]$Held, [string]$Unusable)
-    $d = $Delete; $v = $Verify; $r = $Restore
+    param($Copy, $Delete, $Verify, $Restore, $Erase, [int]$Held, [string]$Unusable)
+    $d = $Delete; $v = $Verify; $r = $Restore; $e = $Erase
     [ordered]@{
         deletion = [bool]$d; checked = [bool]$v -and -not $r; restored = [bool]$r
         copyUnknown = [int]$(if (-not $d) { $Copy.unknown }); copied = [int]$(if (-not $d) { $Copy.ok })
         deleted = [int]$d.ok - [int]$d.onlyFound; onlyFound = [int]$d.onlyFound; unknown = [int]$d.unknown; failed = [int]$d.failed; notStarted = [int]$d.notStarted; gone = [int]$d.gone; noCopy = [int]$d.noCopy
         left = [int]$v.left; leftIn = [int]$v.leftIn; notRead = [int]$v.notRead; leftOut = [int]$v.leftOut; notSought = [int]$v.notSought; similar = [int]$v.similar; copies = [int]$v.copies; doubt = [bool]$v.doubt
         restoredOk = [int]$r.ok; restoreUnknown = [int]$r.unknown; restoreNotRead = [int]$r.notRead; restoreFailed = [int]$r.failed + [int]$r.gone; restoreNotStarted = [int]$r.notStarted; restoreThere = [int]$r.there; restoreOdd = [int]$r.odd
+        erased = [int]$e.ok; eraseUnknown = [int]$e.unknown; eraseNotRead = [int]$e.notRead; eraseFailed = [int]$e.failed; eraseNotStarted = [int]$e.notStarted; eraseElse = [int]$e.purged + [int]$e.back + [int]$e.gone; eraseSeen = [int]$e.seen; eraseKept = [int]$e.kept; eraseTwin = [int]$e.twin
         held = $Held; unusable = $Unusable
     }
 }
@@ -76,6 +77,15 @@ function Get-CloseText {
         if ($o.restoreNotRead) { "$(Format-Count $o.restoreNotRead 'restored message') not read again" }
         if ($o.restoreFailed) { "$(Format-Count $o.restoreFailed message) not restored" }
         if ($o.restoreNotStarted) { "$(Format-Count $o.restoreNotStarted message) not started to be restored" }
+        if ($o.erased) { "$(Format-Count $o.erased message) erased for good" }
+        if ($o.eraseUnknown) { "whether $(Format-Count $o.eraseUnknown message) $(& $is $o.eraseUnknown 'was' 'were') erased is not known" }
+        if ($o.eraseNotRead) { "$(Format-Count $o.eraseNotRead 'erased message') not read again" }
+        if ($o.eraseSeen) { "$(Format-Count $o.eraseSeen 'erased message') seen again" }
+        if ($o.eraseElse) { "$(Format-Count $o.eraseElse message) purged, put back or gone before the erasing" }
+        if ($o.eraseFailed) { "$(Format-Count $o.eraseFailed message) not erased" }
+        if ($o.eraseNotStarted) { "$(Format-Count $o.eraseNotStarted message) not started to be erased" }
+        if ($o.eraseKept) { "copies of $(Format-Count $o.eraseKept message) stay for an administrator" }
+        if ($o.eraseTwin) { "of $(Format-Count $o.eraseTwin message) users can recover one from before the incident" }
         if ($o.deletion -and -not $o.checked) { if ($o.restored) { 'the mailboxes were not checked after the restore' } else { 'the mailboxes were not checked again' } }
     )
     if ($all) { $all -join ', ' } else { 'nothing was open' }
@@ -88,7 +98,7 @@ function Get-CloseReason {
     if ($Damage) { return "it can only be looked at: $Damage" }
     if ($Running) { return 'something is still running. Press Stop first, and wait for its end' }
     if ($Unlooked) { return "what became of $(Format-Count $Unlooked message) is not known. Press Check unknown first. What is still not known after that does not keep it from being closed" }
-    if ($State -in 'Done', 'Restored', 'Closed') { return 'it is finished already' }
+    if ($State -in 'Done', 'Restored', 'Closed' -or $State -cin $script:EraseDone) { return 'it is finished already' }
 }
 
 function Test-CloseText {
