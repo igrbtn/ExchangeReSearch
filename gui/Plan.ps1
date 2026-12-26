@@ -30,7 +30,8 @@ function New-IncidentRecord {
         # gui/Restore.ps1: the restore, and the list with the ticks before it. gui/Report.ps1: the entry CONCLUDED
         Restore = $null; Choice = $null; Closed = $null
         # gui/Erase.ps1: the erasing. Turn: Restore or Erase, whichever was confirmed last
-        Erase = $null; Turn = ''
+        # Held: Get-PageHeld, the mailboxes that nothing is erased from now
+        Erase = $null; Turn = ''; Held = $null
         # Get-StoryFault: a file of it was changed, so nothing on the page is proven. Stamp: how the files
         # looked when that was found out (Update-PageFault)
         Fault = $null; Stamp = $null
@@ -655,10 +656,10 @@ function Show-IncidentArea {
     $ui.GridPlan.Visibility = if ($r.Copy) { 'Collapsed' } else { 'Visible' }
     $ui.GridCopies.Visibility = if ($r.Copy -and -not $r.Delete) { 'Visible' } else { 'Collapsed' }
     $step = Get-PageStep
-    if ($step -cne 'Delete') { foreach ($name in 'GridDeletions', 'GridVerify', 'BtnSwitch') { $ui[$name].Visibility = 'Collapsed' } }
+    if ($step -cne 'Delete') { foreach ($name in @('GridDeletions'; if ($step -cne 'Erase') { 'GridVerify', 'BtnSwitch' })) { $ui[$name].Visibility = 'Collapsed' } }
     $ui.GridChoice.Visibility = if ($r.Choice) { 'Visible' } else { 'Collapsed' }
     $ui.GridRestore.Visibility = if ($step -ceq 'Restore') { 'Visible' } else { 'Collapsed' }
-    $ui.GridErase.Visibility = if ($step -ceq 'Erase') { 'Visible' } else { 'Collapsed' }
+    if ($step -cne 'Erase') { $ui.GridErase.Visibility = 'Collapsed' }
     # The numbers beside the list with the ticks are those of the step before it
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }

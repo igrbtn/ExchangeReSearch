@@ -288,6 +288,8 @@ function Invoke-ShellDue {
     [CmdletBinding()]
     param()
     if (-not $script:App.Due -or -not $script:App.Due.Count) { return $false }
+    # Another Connect is on its way: a read that fails now would draw the old connection over it
+    if (-not $script:App.Ui.Shell.BtnConnect.IsEnabled) { return $false }
     $next = $script:App.Due.Dequeue()
     # Another server meanwhile, or none
     if ($next.Generation -ne $script:AppState.Generation) { return $true }

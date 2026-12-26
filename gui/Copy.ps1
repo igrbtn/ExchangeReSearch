@@ -95,11 +95,15 @@ function Get-PageFault {
     "$(ConvertTo-Sentence $r.Fault.Broken). Nothing here is proven any more$(if ($r.Closed) { '' } elseif ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' })"
 }
 
+# What Test-IncidentFile says of a file that is held, or away, at this moment
+$script:FileBusy = '* cannot be read: *'
+
 function Update-PageFault {
     <#
     .SYNOPSIS
         Look again at the files the page stands for: the plan, the list of the copies and that of the last
-        check. Returns whether that has changed. Their SHA-256 is only computed when one looks different.
+        check. Returns whether that has changed. Their SHA-256 is only computed when one looks different, or
+        when one could not be read the last time: another program may have held it for a moment.
     .PARAMETER Now
         Do not wait for the next turn of the clock.
     #>
@@ -113,27 +117,33 @@ function Update-PageFault {
     }
     $files = @(
         @{ Path = $r.Plan.Path; Sha256 = $r.Plan.Sha256 }
-        foreach ($x in $r.Copy.Control, $r.Delete.Verify) { if ($x -and "$($x.File)") { @{ Path = (Join-Path $r.Folder.Path (Split-Path "$($x.File)" -Leaf)); Sha256 = "$($x.Sha256)" } } else { $null } }
+        foreach ($x in $r.Copy.Control, $(if ($r.Delete.Verify) { $r.Delete.Verify } else { $r.Delete.Kept })) { if ($x -and "$($x.File)") { @{ Path = (Join-Path $r.Folder.Path (Split-Path "$($x.File)" -Leaf)); Sha256 = "$($x.Sha256)" } } else { $null } }
     )
     $stamp = @(foreach ($f in $files) { if ($f) { "$($f.Path) $($f.Sha256) $(Get-FileStamp -Path $f.Path)" } else { '-' } }) -join '|'
     if ($stamp -ceq $r.Stamp) { return $false }
     $first = $null -eq $r.Stamp
     $r.Stamp = $stamp
     # The job that has opened it has just compared them
-    if ($first -and -not $Now -and $r.Fault) { return $false }
+    if ($first -and -not $Now -and $r.Fault -and ($r.Fault.Plan -or $r.Fault.Broken -notlike $script:FileBusy)) { return $false }
     $why = @(foreach ($f in $files) { if ($f) { "$(Test-IncidentFile -Path $f.Path -Sha256 $f.Sha256)" } else { '' } })
     $was = "$($r.Fault.Broken)|$($r.Fault.Lost)"
     $new = [PSCustomObject]@{ Broken = ''; Plan = $false; Lost = '' }
     if ($why[0]) { $new.Broken = "the plan cannot be used: $($why[0])"; $new.Plan = $true } elseif ($why[1]) { $new.Broken = "the list of the copies cannot be used: $($why[1])" }
     if ($why[2]) {
         # Without its list the check proves nothing any more: the mailboxes can be checked again
-        $r.Delete.Verify = $null
-        $r.Delete.Reason = "the list of the last check cannot be used: $($why[2])"
+        $new.Lost = "the list of the last check cannot be used: $($why[2])"
+        if ($r.Delete.Verify) { $r.Delete.Kept = $r.Delete.Verify; $r.Delete.Kept.Reason = $r.Delete.Reason; $r.Delete.Verify = $null }
+        $r.Delete.Reason = $new.Lost
         $r.Delete.Drawn = ''
-        $new.Lost = $r.Delete.Reason
+    }
+    elseif ($r.Delete.Kept) {
+        # It can be read again, and is the one of the journal
+        $r.Delete.Verify = $r.Delete.Kept; $r.Delete.Reason = "$($r.Delete.Kept.Reason)"; $r.Delete.Kept = $null
+        $r.Delete.Drawn = ''
     }
     elseif ($r.Fault.Lost -and -not $r.Delete.Verify) { $new.Lost = $r.Fault.Lost }
     $r.Fault = $new
+    if (@($why | Where-Object { $_ -like $script:FileBusy })) { $r.Stamp = 'again' }
     "$($new.Broken)|$($new.Lost)" -cne $was
 }
 

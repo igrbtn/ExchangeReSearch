@@ -17,8 +17,9 @@ function New-DeleteRecord {
         # Deleting, Looking (Check unknown) or Verifying
         Kind = 'Deleting'
         Target = ''; Reason = ''; Note = ''
-        # The last check: Read-VerifyFile. Look: Control, Progress and Answer of the one that runs or has just run
-        Verify = $null; Look = $null
+        # The last check: Read-VerifyFile. Look: Control, Progress and Answer of the one that runs or has just run.
+        # Kept: the last check while its list cannot be used (Update-PageFault)
+        Verify = $null; Look = $null; Kept = $null
         # Messages or Mailboxes: which table is shown
         Show = 'Messages'
         # What the tables show already, and when they may be filled again
@@ -322,7 +323,7 @@ function Start-PlanVerify {
         Write-ShellLog -Action 'Check again' -Target $target -Result STARTED -Details "$(Format-SearchCondition $s.Condition); $(Format-Count $pending.Count mailbox) of $($boxes.Count); left out $($out.Count); $atOnce at once"
         $said = $target
         $entry = Add-IncidentEntry -Incident $r.Folder -Type INTENT -With @{ action = 'Verify'; plan = $r.Plan.Number; run = $run; mailboxes = $boxes.Count; pending = $pending.Count; leftOut = $out.Count }
-        $answer = [hashtable]::Synchronized(@{ Count = $null; Table = $null; File = ''; Sha256 = ''; Reason = '' })
+        $answer = [hashtable]::Synchronized(@{ Count = $null; Table = $null; File = ''; Sha256 = ''; Reason = ''; Unread = $null })
         $look = @{ Control = $control; Progress = $progress; Answer = $answer; Total = $boxes.Count }
         $request = New-VerifyRequest -Name "Check again $target" -With @{
             Connection = $connection; Condition = $condition; Progress = $progress; Control = $control; Answer = $answer; AtOnce = $atOnce; Most = $script:CopyMostRows
@@ -332,7 +333,7 @@ function Start-PlanVerify {
         $d.Look = $look
         $d.Kind = 'Verifying'
         $d.Phase = 'Running'
-        $d.Verify = $null
+        $d.Verify = $d.Kept = $null
         $look.Job = Start-Request -Request $request -Stamp $stamp -State @{ Delete = $d; Look = $look } -OnComplete {
             param($result, $state)
             Complete-PlanVerify -Delete $state.Delete -Look $state.Look
@@ -361,7 +362,7 @@ function Complete-PlanVerify {
     # Count comes last: without it the check is not in the journal
     if (-not $Failure -and -not $a.Count) { $Failure = 'the job gave no answer' }
     if ($Failure) { $d.Look = $null; $d.Reason = "The mailboxes were not checked again: $Failure" }
-    else { $d.Verify = @{ Count = $a.Count; Table = $a.Table; File = $a.File; Sha256 = $a.Sha256 }; $d.Reason = $a.Reason; $d.Show = 'Mailboxes' }
+    else { $d.Verify = @{ Count = $a.Count; Table = $a.Table; File = $a.File; Sha256 = $a.Sha256; Unread = $a.Unread }; $d.Reason = $a.Reason; $d.Show = 'Mailboxes' }
     $here = [object]::ReferenceEquals($script:App.Incident.Record.Delete, $d)
     $fault = if ($here) { Get-RunFault }
     $view = Get-DeleteState -Count (Get-DeleteCount -Control $d.Control) -Verify $d.Verify.Count
@@ -375,7 +376,7 @@ function Complete-PlanVerify {
     $d.NextDraw = [datetime]::MinValue
     # The check has put its numbers into the table that the page of an erasing uses too
     $e = $script:App.Incident.Record.Erase
-    if ($e) { $e.Drawn = '' }
+    if ($e) { $e.Drawn = ''; $e.NextDraw = [datetime]::MinValue; $e.Show = if ($v.left) { 'Mailboxes' } else { 'Messages' } }
     Set-ShellReadStatus -Text "Incident: $($view.Text)" -Tab 'Incident'
     Show-Incident
 }
@@ -492,7 +493,8 @@ function Get-FormerText {
     }
     if ($Erase) {
         $c = Get-EraseCount -Control $Erase.Control
-        "$(Format-Count $c.ok message) $(if ($c.ok -eq 1) { 'was' } else { 'were' }) erased for good$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
+        $not = $c.total - $c.sure
+        "$(Format-Count $c.sure message) $(if ($c.sure -eq 1) { 'was' } else { 'were' }) erased for good$(if ($not) { ", and of $not chosen to be erased that is not proven" })"
     }
     if ($Closed) { "The incident was closed by $($Closed.operator). Reason: $($Closed.reason)" }
 }
@@ -501,8 +503,9 @@ function Switch-DeleteTable {
     # The messages of the plan, or the mailboxes of the last check
     [CmdletBinding()]
     param()
-    $d = $script:App.Incident.Record.Delete
-    if (-not $d -or -not $d.Verify) { return }
+    $r = $script:App.Incident.Record
+    if (-not $r.Delete -or -not $r.Delete.Verify) { return }
+    $d = if ((Get-PageStep) -ceq 'Erase') { $r.Erase } else { $r.Delete }
     $d.Show = if ($d.Show -eq 'Mailboxes') { 'Messages' } else { 'Mailboxes' }
     $d.NextDraw = [datetime]::MinValue
     Show-Incident
@@ -515,7 +518,7 @@ function Export-PlanDeletion {
     $r = $script:App.Incident.Record
     $d = $r.Delete
     try {
-        $verify = $d.Show -eq 'Mailboxes' -and $d.Verify
+        $verify = ($d.Show -eq 'Mailboxes' -or (Get-PageStep) -ceq 'Erase') -and $d.Verify
         $path = Get-SavePath -DefaultName "$($r.Plan.Fact.incident)-plan-$($r.Plan.Number)-$(if ($verify) { 'check' } else { 'deletion' })"
         if (-not $path) { return }
         $state = (Get-DeleteView).Text

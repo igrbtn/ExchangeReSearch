@@ -139,7 +139,7 @@ function Get-IncidentReport {
     # What the restore has done, in the words of its counts
     $back = if ($story.Restore) { Get-RestoreCount -Control (New-RestoreControl -Chosen $story.Restore.Chosen -Outcome $story.Restore.Outcome) }
     $after = if ($dark) { 'a restore was confirmed after that' } elseif ($back.ok) { 'messages were restored after that' } elseif ($back.unknown) { 'whether messages were restored after that is not known' } else { 'a restore after that has moved no message' }
-    $wiped = if ($story.Erase) { Get-EraseCount -Control (New-EraseControl -Chosen $story.Erase.Chosen -Outcome $story.Erase.Outcome) }
+    $wiped = Get-StoryEraseCount -Story $story
     if (-not $story.Restore -and $story.Erase) { $after = if ($dark) { 'an erasing was confirmed after that' } else { 'messages were erased or looked for after that' } }
     $fact = New-Object System.Collections.ArrayList
     $say = { param($Name, $Value) $null = $fact.Add([PSCustomObject]@{ Name = $Name; Value = "$Value" }) }
@@ -211,10 +211,12 @@ function Get-IncidentReport {
     }
     if ($story.Erase) {
         $c = $wiped
-        foreach ($x in @('Chosen to be erased', 'total'), @('Erased for good', 'ok'), @('Of them gone without an answer of the server', 'notSaid'), @('Of them not read again yet', 'notRead'), @('Of them seen again', 'seen'), @('Users can no longer recover, by the reading after it', 'cannot'), @('A copy stays for an administrator', 'kept'), @('Users can recover the same message from before the incident', 'twin'), @('Purged by others before', 'purged'), @('Put back by others, not erased', 'back'), @('Not found anywhere', 'gone'), @('Not erased', 'failed'), @('Not known whether erased', 'unknown'), @('Not started', 'notStarted')) { & $count 'Erasing' $x[0] $(if (-not $dark) { [int]$c.($x[1]) }) }
-        foreach ($x in @('Mailboxes on hold, when it was confirmed', 'hold'), @('Mailboxes with single item recovery', 'single'), @('Mailboxes whose hold or recovery is not known', 'notKnown')) { & $count 'Erasing' $x[0] $(if ($null -ne $story.Erase.Fact) { [int]$story.Erase.Fact.($x[1]) }) }
-        if (-not $dark -and $c.ok) { $null = $notes.Add("$(Format-Count $c.ok message) $(if ($c.ok -eq 1) { 'was' } else { 'were' }) erased for good and cannot be restored. What stays on hold, with single item recovery or in backups is not erased. The copies are in $($story.Plan.quarantine)") }
-        elseif ($dark) { $null = $notes.Add('An erasing was confirmed. What became of it is not known') }
+        foreach ($x in @('Chosen to be erased', 'total'), @('Erased for good', 'sure'), @('Gone without an answer of the server', 'notSaid'), @('Confirmed, not read again yet', 'notRead'), @('Confirmed, seen again', 'seen'), @('Users can no longer recover, by the reading after it', 'cannot'), @('A copy stays for an administrator', 'kept'), @('Users can recover the same message from before the incident', 'twin'), @('Purged by others before', 'purged'), @('Put back by others, not erased', 'back'), @('Not found anywhere', 'gone'), @('Not erased', 'failed'), @('Not known whether erased', 'unknown'), @('Not started', 'notStarted'), @('Deleted and not chosen', 'stay'), @('Put back by the restore', 'restored')) { & $count 'Erasing' $x[0] $(if (-not $dark) { [int]$c.($x[1]) }) }
+        foreach ($x in @('Mailboxes on hold, when it was confirmed', 'hold'), @('Mailboxes with single item recovery', 'single'), @('Mailboxes whose hold or recovery is not known', 'notKnown')) { & $count 'Erasing' $x[0] (Get-FactCount $story.Erase.Fact)[$x[1]] }
+        $not = $c.total - $c.sure
+        if (-not $dark -and $not) { $null = $notes.Add("Of $(Format-Count $c.total message) chosen to be erased $not $(if ($not -eq 1) { 'is' } else { 'are' }) not proven to be erased by this program$(Get-EraseTail -Count $c)$(if ($c.unknown) { ", $($c.unknown) not known" })$(if ($c.notRead) { ", $($c.notRead) confirmed and not read again" })$(if ($c.notStarted) { ", $($c.notStarted) not started" })") }
+        if (-not $dark -and $c.sure) { $null = $notes.Add("$(Format-Count $c.sure message) $(if ($c.sure -eq 1) { 'was' } else { 'were' }) erased for good and cannot be restored. What stays on hold, with single item recovery or in backups is not erased. The copies are in $($story.Plan.quarantine)") }
+        if ($dark) { $null = $notes.Add('An erasing was confirmed. What became of it is not known') }
     }
     $r.Numbers = @($number)
 

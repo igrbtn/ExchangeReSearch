@@ -422,6 +422,16 @@ function Send-Deletion {
     }
 }
 
+function Get-BatchError {
+    # The error of a batch that a message which is still there is judged by: Code and Text. An answer does not
+    # say which message it is about, so one that is no refusal (Refused) may be the answer for any of them
+    [CmdletBinding()]
+    param([AllowNull()]$Failure, [array]$Answer = @(), [Parameter(Mandatory)][string]$Refused)
+    if ($Failure) { return [PSCustomObject]@{ Code = $Failure.Code; Text = $Failure.Text } }
+    $bad = @($Answer | Where-Object { $_.Code -cne 'NoError' })
+    @(@($bad | Where-Object { $_.Code -cnotmatch $Refused }) + $bad)[0]
+}
+
 function Remove-Batch {
     <#
     .SYNOPSIS
@@ -473,12 +483,10 @@ function Remove-Batch {
     elseif (-not $f -and @($answers | Where-Object { $_.Code -cne 'NoError' }).Count -eq 0) { $new = @(foreach ($i in $go) { & $outcome $i 'OK' '' '' }) }
     else {
         # An answer does not say which message it is about: with an error among them each one is looked for
-        $first = if ($f) { [PSCustomObject]@{ Code = $f.Code; Text = $f.Text } } else { @($answers | Where-Object { $_.Code -cne 'NoError' })[0] }
+        $e = Get-BatchError -Failure $f -Answer $answers -Refused $script:DeleteRefused
         $where = Find-PlannedItem -Run $Run -Mailbox $Mailbox -Item $go
-        $new = @(for ($n = 0; $n -lt $go.Count; $n++) {
-            $i = $go[$n]
+        $new = @(foreach ($i in $go) {
             $p = $where[[int]$i.no]
-            $e = if (-not $f -and $answers[$n].Code -cne 'NoError') { $answers[$n] } else { $first }
             if ($p.Place -eq 'Unread') { & $outcome $i 'UNKNOWN' 'NotFound' "the server reported $($e.Code), and the mailbox could not be looked into: $($p.Text)"; $lost = "after an error in a deletion the mailbox $Mailbox could not be read" }
             elseif ($p.Place -eq 'There' -and $e.Code -cnotmatch $script:DeleteRefused) { $o = & $outcome $i 'UNKNOWN' $e.Code "it is still at its place, but the server may still be working on it: $($e.Text)"; $o.at = Format-UtcTime ([datetime]::UtcNow); $o }
             elseif ($p.Place -eq 'There') { & $outcome $i 'FAILED' $e.Code "the server did not delete it: $($e.Text)" }
@@ -764,8 +772,8 @@ function Add-DeleteStory {
     }
     if (-not $Story.Delete) { return "entry $($e.n) of the journal belongs to a deletion that nobody has confirmed" }
     if ($what -ceq 'RESUMED') { return }
-    # After an erasing a check has the number of the last run
-    $after = $Story.Erase -and $what -cin 'INTENT Verify', 'RESULT Verify', 'VERIFY'
+    # After an erasing a check has the number of the last run, and so has what it finds out on its way
+    $after = $Story.Erase -and ($what -cin 'INTENT Verify', 'RESULT Verify', 'VERIFY' -or ($Story.Checking -and $what -cin 'INTENT Check', 'RESULT Check'))
     if ($e.run -ne $Story.Copy.Run -or ($e.run -ne $Story.Delete.Run -and -not $after)) { return "entry $($e.n) of the journal belongs to a deletion that nobody has confirmed" }
     $by = $Story.Delete.Outcome
     switch -CaseSensitive ($what) {

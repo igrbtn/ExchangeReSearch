@@ -686,6 +686,13 @@ Describe 'Where a message is now' {
         & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK:OnlyFound'
     }
 
+    It 'two different errors in one answer, one is no refusal: no message is called refused' {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2', @{ Key = 'U0sy' }))
+        Mock Send-Deletion { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no' }; [PSCustomObject]@{ Code = 'ErrorTimeoutExpired'; Text = 'slow' } }
+        & $script:Delete
+        & $script:Fate | Should -Be 'UNKNOWN:ErrorTimeoutExpired UNKNOWN:ErrorTimeoutExpired'
+    }
+
     It 'a calendar entry is found by its meeting' {
         & $script:NewDeleteCase -Of @(, @('a@x.test', 'i1', @{ Class = 'IPM.Appointment'; Mid = ''; Meet = 'TUs=' }))
         $script:Hook.DeleteItem = { 'lost' }

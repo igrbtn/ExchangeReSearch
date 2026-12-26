@@ -743,7 +743,7 @@ function Register-EwsErase {
     .PARAMETER Refused
         Filled with the mailboxes that nothing is erased from, and why.
     .PARAMETER Barred
-        Filled with the messages that are not allowed, by number (Get-RestoreBar).
+        Filled with the messages that are not allowed, by number (Get-RestoreBar, Get-EraseHeld).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{}, [hashtable]$Barred = @{})
@@ -756,9 +756,11 @@ function Register-EwsErase {
     if ($story.Damage) { & $deny $story.Damage }
     if ("$($story.Plan.sha256)" -cne $Sha256) { & $deny 'the journal of the incident goes on with another plan' }
     if (-not $story.Delete -or -not $story.Erase -or $story.Turn -cne 'Erase') { & $deny 'the journal has no confirmed erasing of its messages' }
-    $why = Get-EraseStop -Story $story
+    $unread = Read-UnreadMailbox -Story $story
+    $why = Get-EraseStop -Story $story -Unread $unread
     if ($why) { & $deny $why }
     $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256
+    $held = Get-EraseHeld -Story $story -Item $file.Rows -Unread $unread
     try { $bar = Get-RestoreBar -PlanPath $PlanPath -File $file -Erase } catch { & $deny "$_" }
     $rows = @{}
     $never = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
@@ -776,6 +778,7 @@ function Register-EwsErase {
         if ("$($c.outcome)" -cne 'OK' -or -not $c.searchKey -or $c.searchKey -cne "$($r.searchKey)") { & $deny "message $n has no proven copy" }
         if ($bar[$n]) { $Barred[$n] = $bar[$n]; continue }
         $box = "$($r.mailbox)"
+        if ($held[$box]) { $Barred[$n] = [PSCustomObject]@{ Code = 'NotChecked'; Text = "nothing is erased from this mailbox now: $($held[$box].Text)" }; continue }
         if (-not $may.Refused.ContainsKey($box)) { $new[$n] = @{ Mailbox = $box.ToLowerInvariant(); Archive = [bool]$r.archive; SearchKey = $c.searchKey; MessageId = "$($c.messageId)" } }
     }
     foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }

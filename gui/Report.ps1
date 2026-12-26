@@ -28,7 +28,7 @@ function Get-EndReason {
         if (-not $r.Delete -or -not $r.Delete.Control.Ok) { return 'Nothing was deleted by this incident' }
         $why = Get-EraseBar
         if ($why) { return ConvertTo-Sentence $why }
-        if (-not (Get-EraseOpen)) { return 'No deleted message is left that could be erased' }
+        if (-not (Get-EraseOpen)) { $held = Get-HeldText -Held (Get-PageHeld); return $(if ($held) { $held } else { 'No deleted message is left that could be erased' }) }
         return
     }
     if (-not $r.Copy) { return 'Nothing was copied or deleted: the incident can be taken off the list' }
@@ -51,7 +51,7 @@ function Get-RestoreOpen {
 }
 
 function Get-EraseOpen {
-    # How many deleted messages can still be erased
+    # How many deleted messages can be erased now: without those in mailboxes that are left out
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
@@ -62,6 +62,7 @@ function Get-EraseOpen {
         foreach ($x in $r.Restore, $r.Erase) { if ($x -and "$($x.Control.Outcome[[int]$o.no].outcome)" -cnotin '', 'NOT STARTED', 'FAILED') { $open = $false } }
         if ($open) { $n++ }
     }
+    foreach ($h in (Get-PageHeld).Values) { $n -= $h.Messages }
     $n
 }
 
@@ -125,7 +126,7 @@ function Get-OpenNow {
     $of = @{ Copy = (Get-CopyCount -Control $r.Copy.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Unusable = "$($r.Fault.Broken -replace ':.*')" }
     if ($r.Delete) { $of.Delete = Get-DeleteCount -Control $r.Delete.Control; $of.Verify = $r.Delete.Verify.Count }
     if ($r.Restore) { $of.Restore = Get-RestoreCount -Control $r.Restore.Control }
-    if ($r.Erase) { $of.Erase = Get-EraseCount -Control $r.Erase.Control }
+    if ($r.Erase) { $of.Erase = Get-EraseNow }
     Get-CloseOpen @of
 }
 

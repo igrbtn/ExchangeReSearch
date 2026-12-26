@@ -718,7 +718,7 @@ function Get-IncidentStory {
         What the journal of an incident tells: Search (the last one with its outcome), Plan (the
         last one, when no search came after it), Copy (Add-CopyStory), Delete and Verify (Add-DeleteStory),
         Restore (Add-RestoreStory), Erase (Add-EraseStory), Turn (Delete, Restore or Erase: what was confirmed
-        last), Closed (the entry CONCLUDED, and ClosedNow while nothing came after it),
+        last), Checking (a check of all mailboxes has begun, and its end is not written), Closed (the entry CONCLUDED, and ClosedNow while nothing came after it),
         Ended, Damage and Torn.
         Reads the journal only.
     .PARAMETER Journal
@@ -727,7 +727,7 @@ function Get-IncidentStory {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, $Journal)
     $journal = if ($Journal) { $Journal } else { Read-IncidentJournal -Path $Path }
-    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Erase = $null; Turn = ''; Closed = $null; ClosedNow = $false; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
+    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Erase = $null; Turn = ''; Checking = $false; Closed = $null; ClosedNow = $false; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
     $results = @{}
     foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
     # Searches with an outcome, by the number of that entry
@@ -735,7 +735,10 @@ function Get-IncidentStory {
     foreach ($e in $journal.Entries) {
         $story.Changed = $e.Time
         $wrong = ''
-        switch -CaseSensitive ("$($e.type) $($e.action)".Trim()) {
+        $what = "$($e.type) $($e.action)".Trim()
+        # What a check of all mailboxes finds out on its way belongs to the deletion, also after an erasing
+        if ($what -ceq 'INTENT Verify') { $story.Checking = $true } elseif ($e.type -cin 'CONFIRMED', 'VERIFY' -or $what -ceq 'RESULT Verify') { $story.Checking = $false }
+        switch -CaseSensitive ($what) {
             'INCIDENT' {
                 $story.Operator = "$($e.operator)"
                 if ("$($e.incident)" -ne $story.Number) { $wrong = "this is a copy of the folder of $($e.incident)" }
@@ -770,7 +773,7 @@ function Get-IncidentStory {
             { $story.ClosedNow -and $_ -cin 'CONFIRMED', 'CONFIRMED Delete', 'STOPPED', 'INTENT Restore', 'RESULT Restore', 'INTENT Erase', 'RESULT Erase', 'INTENT Copy', 'INTENT Delete', 'INTENT Check', 'RESULT Check', 'INTENT Verify', 'VERIFY' } { $wrong = "entry $($e.n) of the journal goes on with an incident that was closed"; break }
             # After an erasing, what follows a confirmation belongs to that one. Only a check of all mailboxes
             # is still one of the deletion, as long as nothing was put back
-            { $_ -cin 'CONFIRMED Erase', 'INTENT Erase', 'RESULT Erase' -or ($story.Turn -ceq 'Erase' -and $_ -cin 'CONFIRMED Delete', 'CONFIRMED', 'RESUMED', 'STOPPED', 'INTENT Check', 'RESULT Check', 'INTENT Delete', 'RESULT Delete') } {
+            { $_ -cin 'CONFIRMED Erase', 'INTENT Erase', 'RESULT Erase' -or ($story.Turn -ceq 'Erase' -and -not ($story.Checking -and $_ -cin 'INTENT Check', 'RESULT Check') -and $_ -cin 'CONFIRMED Delete', 'CONFIRMED', 'RESUMED', 'STOPPED', 'INTENT Check', 'RESULT Check', 'INTENT Delete', 'RESULT Delete') } {
                 $wrong = "$(Add-EraseStory -Story $story -Entry $e)"
                 if ($e.type -ceq 'CONFIRMED') { $story.Turn = 'Erase'; $story.Ended = $story.ClosedNow = $false }
                 break
@@ -861,17 +864,15 @@ function Get-StoryView {
     } elseif ($Story.Turn -ceq 'Erase') {
         $control = New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome
         $deleted = Get-DeleteCount -Control $control
-        $of = @{ Count = (Get-EraseCount -Control (New-EraseControl -Chosen $Story.Erase.Chosen -Outcome $Story.Erase.Outcome)); Deleted = $deleted.ok; Before = [int]$Story.Plan.counts.recoverable; Damage = $Story.Damage }
+        $of = @{ Count = (Get-StoryEraseCount -Story $Story); Before = [int]$Story.Plan.counts.recoverable; Damage = $Story.Damage }
         $of.After = Get-DeleteState -Count $deleted -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $seen.counts
-        if ($Story.Restore) { $of.Restored = Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome) }
         $state = Get-EraseState @of
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = if ($lost) { $lost } else { $Story.Erase.Reason } }
         if ($state.State -cin $script:EraseDone) { $view.Open = [bool]$Story.Damage }
     } elseif ($Story.Restore) {
-        $gone = if ($Story.Erase) { Get-EraseCount -Control (New-EraseControl -Chosen $Story.Erase.Chosen -Outcome $Story.Erase.Outcome) }
         $deleted = Get-DeleteCount -Control (New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome)
-        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Held (Get-HeldCount -Counts $Story.Plan.counts) -Verify $seen.counts -Erased ([int]$gone.ok) -ErasedUnknown ([int]$gone.unknown + [int]$gone.notRead) -Damage $Story.Damage
+        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Held (Get-HeldCount -Counts $Story.Plan.counts) -Verify $seen.counts -Erased (Get-StoryEraseCount -Story $Story) -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = if ($lost) { $lost } else { $Story.Restore.Reason } }
         if ($state.State -eq 'Restored') { $view.Open = [bool]$Story.Damage }
@@ -1064,7 +1065,7 @@ function Read-Incident {
         $r.Erase = New-EraseControl -Chosen $story.Erase.Chosen -Outcome $story.Erase.Outcome
         if ($r.Plan) { $r.Erase.Rows = $r.Plan.Items }
         $r.Erase.Reason = $story.Erase.Reason
-        $rows = Get-EraseRow -Control $r.Erase -Most $MostCopies
+        $rows = Get-EraseRow -Control $r.Erase -Restored $(if ($r.Restore) { $r.Restore.Outcome }) -Most $MostCopies
         $r.Erase.Ready = @{ Changes = $r.Erase.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
     }
     $r

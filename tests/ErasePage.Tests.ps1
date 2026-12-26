@@ -8,51 +8,8 @@ BeforeAll {
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Erase', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
-    foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns', 'DeletePageStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
+    foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns', 'DeletePageStandIns', 'ErasePageStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
 
-    # Three messages in a (on hold) and b, deleted and checked. Hook: how the server answers the deletion
-    $script:Gone3 = {
-        param([scriptblock]$Hook, [switch]$NoCheck)
-        & $script:Ready -Apart
-        & $script:Ask
-        if ($Hook) { $script:Hook.DeleteItem = $Hook }
-        & $script:DoDelete
-        $script:Hook.Clear()
-        if ($NoCheck) { if (& $script:Job 'Check again') { Stop-VerifyNow -Reason 'x' } } else { & $script:DoVerify }
-        $script:Asked = @(); $script:Calls.Clear(); $script:Deleted.Clear(); $script:Order = @()
-    }
-    # The list with the ticks: its job, here
-    $script:Choose = {
-        param([string]$Button = 'BtnErase', [int[]]$Not = @())
-        & $script:Click $Button
-        $kind = if ($Button -like '*Erase*') { 'Erase' } else { 'Restore' }
-        $j = & $script:LastJob "${kind}Choice"
-        $with = $j.Request.Parameters.With
-        $rows = @(& "Get-${kind}Choice" @with)
-        & $j.OnComplete ([PSCustomObject]@{ Total = $rows.Count; Table = (ConvertTo-DataTable $rows) }) $j.State
-        foreach ($row in $script:App.Incident.Record.Choice.Table.Rows) { if ([int]$row['No'] -in $Not) { $row['Include'] = $false } }
-        & $script:App.Tabs[0].Tick
-    }
-    $script:Do = {
-        param([string]$Name, [string]$Function)
-        $j = & $script:Job $Name
-        $with = $j.Request.Parameters
-        if ($Function -in 'Invoke-PlanVerify', 'Test-Restore', 'Test-Erase') { $with = $with.With.Clone() }
-        if ($Function -eq 'Invoke-PlanVerify') { $with.AtOnce = 1 }
-        try { $a = & $Function @with } catch { & $j.OnError "$_" $j.State; return }
-        & $j.OnComplete $(if ($Function -like 'Test-*') { $a }) $j.State
-    }
-    # From the ticks to the answer of the operator. The check before it is the real one
-    $script:Agree = { & $script:Click 'BtnEraseChosen'; & $script:Do 'Look at the plan,' 'Test-Erase'; & $script:Later }
-    $script:DoErase = { & $script:Do 'Erase|Check erased' 'Invoke-PlanErase' }
-    $script:AgreeBack = { & $script:Click 'BtnRestoreChosen'; & $script:Do 'Look at the plan' 'Test-Restore'; & $script:Later }
-    $script:DoRestore = { & $script:Do 'Restore|Check restored' 'Invoke-PlanRestore' }
-    $script:Buttons = 'BtnDelete', 'BtnCheckDeleted', 'BtnContinueDelete', 'BtnVerify', 'BtnStopErase', 'BtnCheckErased', 'BtnContinueErase', 'BtnEraseChosen', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnRestoreChosen', 'BtnTickAll', 'BtnRestoreCancel', 'BtnSwitch', 'BtnBack', 'BtnNew'
-    # How often the server was asked to erase
-    $script:Wipes = { @($script:Calls | Where-Object { $_ -like 'DeleteItem*' }).Count }
-    $script:Ends = { "$($script:Tab.BtnRestore.IsEnabled) $($script:Tab.BtnErase.IsEnabled) $($script:Tab.BtnReport.IsEnabled) $($script:Tab.BtnCloseIncident.IsEnabled)" }
-    # All of them erased
-    $script:Wiped = { & $script:Gone3; & $script:Choose; & $script:Agree; & $script:DoErase }
 }
 
 AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
@@ -141,7 +98,7 @@ Describe 'Before the erasing' {
         if ($Name -eq 'in this order') {
             (@($script:Order | Select-Object -Last 2) -join ', ') | Should -BeLike 'log Erase INC-* plan 1 STARTED, Erase INC-* plan 1'
             $e = @(& $script:Journal)[-1]
-            "$($e.type) $($e.action) $($e.plan) $($e.messages) $($e.check) $($e.items -join ',') $($e.facts.hold)" | Should -Be 'CONFIRMED Erase 1 3 False 1,2,3 1'
+            "$($e.type) $($e.action) $($e.plan) $($e.messages) $($e.check) $($e.items -join ',') $($e.facts.hold)" | Should -Be 'CONFIRMED Erase 1 3 False 1,2,3 a@x.test'
             $script:OpLog[-1] | Should -BeLike 'Erase|*|STARTED|3 messages in 2 mailboxes out of Recoverable Items for good; the number was typed*SHA-256*'
             $script:Events[-1] | Should -BeLike 'CONFIRMED INC-* has confirmed that 3 messages in 2 mailboxes are erased for good*'
             & $script:Wipes | Should -Be 0
@@ -181,6 +138,15 @@ Describe 'Before the erasing' {
         & $script:Runs 'Erase' | Should -Be 0
     }
 
+    It 'the question belongs to nothing any more when it is answered: yes starts nothing' {
+        & $script:Gone3; & $script:Choose
+        $script:Yes = { $script:App.Incident.Record.Asking = @{ Other = $true }; $true }
+        & $script:Agree
+        $script:Asked.Count | Should -Be 1
+        & $script:Runs 'Erase' | Should -Be 0
+        & $script:Kinds | Should -Not -Match 'CONFIRMED Erase'
+    }
+
     It 'pressed twice: one question, one run, and nothing else begins meanwhile' {
         & $script:Gone3; & $script:Choose
         & $script:Click 'BtnEraseChosen'; Request-PlanErase; Request-PlanRestore; Close-RestoreChoice
@@ -209,7 +175,7 @@ Describe 'While it erases and after it' {
         & $script:Choose; & $script:Agree
         & $script:Look | Should -Be 'Erased 0 of 3|Working|Stop'
         & $script:DoErase
-        & $script:Look | Should -Be 'Erased for good: 3 of 3. Copies of 2 stay for an administrator||Check again,Back to the search,New search'
+        & $script:Look | Should -Be 'Erased for good: 3 of 3. Copies of 2 stay for an administrator||Check again,Show mailboxes,Back to the search,New search'
         $script:Tab.LblDetail.Text | Should -BeLike '*Users can no longer recover 3 of 3 messages*Of 2 messages a copy lies*1 mailbox was on hold*cannot be restored. Their copies are in quar@x.test, folder INC-*'
         (@($script:Tab.GridErase.Items | Sort-Object { [int]$_['No'] } | ForEach-Object { "$($_['Outcome']): $($_['Left'])" }) -join ',') | Should -Be 'erased: administrator only,erased: administrator only,erased: nothing found'
         "$($script:Tab.GridErase.Visibility) $($script:Tab.GridDeletions.Visibility) $($script:Tab.GridRestore.Visibility)" | Should -Be 'Visible Collapsed Collapsed'
@@ -269,7 +235,7 @@ Describe 'While it erases and after it' {
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
         & $script:DoErase
         $script:Hook.Clear()
-        & $script:Look | Should -Be 'Partly erased: 2 of 3, 1 not erased|Warning|Check again,Retry failed...,Back to the search,New search'
+        & $script:Look | Should -Be 'Partly erased: 2 of 3, 1 not erased|Warning|Check again,Retry failed...,Show mailboxes,Back to the search,New search'
         $script:OpLog[-1] | Should -BeLike 'Erase|*|INCOMPLETE|erased 2 of 3*failed 1*'
         & $script:Choose 'BtnContinueErase'
         $script:Tab.LblState.Text | Should -Be 'Choose the messages to erase for good: 1 of 1'

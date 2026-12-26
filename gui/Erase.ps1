@@ -15,9 +15,11 @@ function New-EraseRecord {
     param([Parameter(Mandatory)][hashtable]$Control, [int]$Run, $Fact)
     @{
         Control = $Control; Run = $Run; Phase = 'Ended'; Kind = 'Erasing'
-        # Mailboxes on hold and with single item recovery, as the operator was told
+        # Join-EraseFact: mailboxes on hold and with single item recovery, as the operator was told
         Fact = $Fact
         Target = ''; Reason = ''; Note = ''
+        # Messages, or Mailboxes: those of the last check
+        Show = 'Messages'
         Drawn = ''; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
     }
 }
@@ -29,11 +31,20 @@ function Get-EraseWith {
     $r = $Record
     $deleted = Get-DeleteCount -Control $r.Delete.Control
     @{
-        Deleted = $deleted.ok
         After = Get-DeleteState -Count $deleted -Unlooked (Get-DeleteUnlooked -Control $r.Delete.Control) -Verify $r.Delete.Verify.Count
-        Restored = $(if ($r.Restore) { Get-RestoreCount -Control $r.Restore.Control })
         Before = [int]$r.Plan.Fact.counts.recoverable
     }
+}
+
+function Get-EraseNow {
+    # Get-EraseCount of the page: every step takes its numbers of the erasing from here. Nothing without one
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    if (-not $r.Erase) { return }
+    $of = @{ Control = $r.Erase.Control; Deleted = (Get-CopyOutcome -Control $r.Delete.Control) }
+    if ($r.Restore) { $of.Restored = $r.Restore.Control }
+    Get-EraseCount @of
 }
 
 function Get-EraseView {
@@ -44,9 +55,21 @@ function Get-EraseView {
     $e = $r.Erase
     $of = Get-EraseWith -Record $r
     if ($e.Phase -eq 'Running') { $of.Phase = $e.Kind; $of.Stopping = $e.Control.Stop }
-    $view = Get-EraseState @of -Count (Get-EraseCount -Control $e.Control) -Damage $r.Folder.Damage
+    $view = Get-EraseState @of -Count (Get-EraseNow) -Damage $r.Folder.Damage
     if ($e.Phase -ne 'Running') { Set-PageFault -View $view }
     $view
+}
+
+function Get-PageStory {
+    # What Get-EraseStop and Get-EraseHeld need, as the page knows it
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    $of = { param($Step) if ($Step) { @{ Outcome = (Get-CopyOutcome -Control $Step.Control) } } }
+    [PSCustomObject]@{
+        Delete = (& $of $r.Delete); Restore = (& $of $r.Restore); Erase = (& $of $r.Erase); ClosedNow = [bool]$r.Closed
+        Verify = $(if ($r.Delete.Verify) { @{ counts = $r.Delete.Verify.Count } })
+    }
 }
 
 function Get-EraseBar {
@@ -54,12 +77,19 @@ function Get-EraseBar {
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    $of = { param($Step) if ($Step) { @{ Outcome = (Get-CopyOutcome -Control $Step.Control) } } }
-    $story = [PSCustomObject]@{
-        Delete = (& $of $r.Delete); Restore = (& $of $r.Restore); Erase = (& $of $r.Erase); ClosedNow = [bool]$r.Closed
-        Verify = $(if ($r.Delete.Verify) { @{ counts = $r.Delete.Verify.Count } })
-    }
-    Get-EraseStop -Story $story -Fault $(if ($r.Fault) { $r.Fault } else { [PSCustomObject]@{ Broken = ''; Lost = '' } })
+    Get-EraseStop -Story (Get-PageStory) -Unread $r.Delete.Verify.Unread -Fault $(if ($r.Fault) { $r.Fault } else { [PSCustomObject]@{ Broken = ''; Lost = '' } })
+}
+
+function Get-PageHeld {
+    # Get-EraseHeld with what the page knows. Again only when an outcome or the check is another one
+    [CmdletBinding()]
+    param()
+    $r = $script:App.Incident.Record
+    # Its file cannot be used
+    if (-not $r.Plan.Items) { return @{} }
+    $key = @($r.Plan.Sha256, $r.Delete.Verify.File; foreach ($x in $r.Delete, $r.Restore, $r.Erase) { if ($x) { $x.Control.Changes } else { '-' } }) -join '|'
+    if (-not $r.Held -or $r.Held.Key -cne $key) { $r.Held = @{ Key = $key; By = (Get-EraseHeld -Story (Get-PageStory) -Item $r.Plan.Items -Unread $r.Delete.Verify.Unread) } }
+    $r.Held.By
 }
 
 # --- Which messages ----------------------------------------------------------
@@ -88,8 +118,8 @@ function Open-EraseChoice {
     try {
         $null = Get-SearchConnection
         Assert-EraseStart
-        $choice = @{ Kind = 'Erase'; Table = $null; Changed = $false; Drawn = $false; Total = 0; Count = 0; Found = 0 }
-        $with = @{ Item = $r.Plan.Items; Deleted = (Get-CopyOutcome -Control $r.Delete.Control) }
+        $choice = @{ Kind = 'Erase'; Table = $null; Changed = $false; Drawn = $false; Total = 0; Count = 0; Found = 0; Held = "$(Get-HeldText -Held (Get-PageHeld))" }
+        $with = @{ Item = $r.Plan.Items; Deleted = (Get-CopyOutcome -Control $r.Delete.Control); Held = (Get-PageHeld) }
         if ($r.Restore) { $with.Restored = Get-CopyOutcome -Control $r.Restore.Control }
         if ($r.Erase) { $with.Erased = Get-CopyOutcome -Control $r.Erase.Control; $with.Chosen = $r.Erase.Control.Chosen.Clone() }
         $null = Start-Request -Request (New-EraseChoiceRequest -With $with) -State @{ Choice = $choice } -OnComplete {
@@ -228,7 +258,7 @@ function Start-PlanErase {
         $before = Get-EraseCount -Control $control
         Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check) { "looking for $(Format-Count ($before.unknown + $before.notRead) message) without a known outcome or not read again" } else { "$(Format-Count $Messages message) in $(Format-Count $Mailboxes mailbox) out of Recoverable Items for good; the number was typed; $($Found.Count) of them only found there, the deletion is not confirmed" }); SHA-256 of the plan $($r.Plan.Sha256)"
         $said = $target
-        $new = New-EraseRecord -Control $control -Run $run -Fact $(if ($Fact) { $Fact } else { $r.Erase.Fact })
+        $new = New-EraseRecord -Control $control -Run $run -Fact (Join-EraseFact -Former $r.Erase.Fact -Fact $Fact)
         $new.Phase = 'Running'; $new.Target = $target
         if ($Check) { $new.Kind = 'Looking' }
         $by = @{ plan = $r.Plan.Number; run = $run; operator = (Get-OperatorName); computer = [Environment]::MachineName }
@@ -265,11 +295,11 @@ function Start-PlanErase {
 }
 
 function Start-EraseCheck {
-    # Check unknown: it only reads, so there is nothing to confirm
+    # Check unknown: it only reads, so there is nothing to confirm. After a restore too
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    if ($r.Making -or -not $r.Erase -or $r.Turn -cne 'Erase' -or $r.Choice -or (Test-CopyRunning)) { return }
+    if ($r.Making -or -not $r.Erase -or $r.Choice -or (Test-CopyRunning)) { return }
     Show-SearchHint -Tab 'Incident'
     try { $connection = Get-SearchConnection; $quarantine = Get-SetQuarantine } catch { Show-SearchHint -Tab 'Incident' -Text "Nothing was checked. $_"; return }
     Start-PlanErase -Connection $connection -Quarantine $quarantine -Check
@@ -293,13 +323,13 @@ function Complete-EraseRun {
     $e = $Erase
     $c = $e.Control
     $e.Phase = 'Ended'
-    $e.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
+    $e.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } else { $c.Reason }) | Where-Object { $_ }) -join '. '
     $here = [object]::ReferenceEquals($script:App.Incident.Record.Erase, $e)
     $n = Get-EraseCount -Control $c
     $fault = if ($here) { Get-RunFault }
-    $whole = $n.cannot -eq $n.total -and -not $n.notSaid
+    $whole = $n.sure -eq $n.total -and $n.cannot -eq $n.total -and -not $n.notSaid
     $result = if ($Failure) { 'FAILED' } elseif ($whole -and -not $fault) { 'OK' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } else { 'INCOMPLETE' }
-    try { Write-ShellLog -Action $(if ($e.Kind -eq 'Looking') { 'Check erased' } else { 'Erase' }) -Target $e.Target -Result $result -Details "erased $($n.ok - $n.notSaid) of $($n.total), gone without an answer of the server $($n.notSaid), not read again $($n.notRead), seen again $($n.seen); users can no longer recover $($n.cannot); a copy stays for an administrator of $($n.kept); purged by others $($n.purged), put back or gone $($n.back + $n.gone), failed $($n.failed), unknown $($n.unknown), not started $($n.notStarted)$(if ($e.Reason) { "; $($e.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
+    try { Write-ShellLog -Action $(if ($e.Kind -eq 'Looking') { 'Check erased' } else { 'Erase' }) -Target $e.Target -Result $result -Details "erased $($n.sure) of $($n.total), gone without an answer of the server $($n.notSaid), not read again $($n.notRead), seen again $($n.seen); users can no longer recover $($n.cannot); a copy stays for an administrator of $($n.kept); purged by others $($n.purged), put back or gone $($n.back + $n.gone), failed $($n.failed), unknown $($n.unknown), not started $($n.notStarted)$(if ($e.Reason) { "; $($e.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
     catch { $e.Note = "The outcome of the erasing is not in the operator log. $_" }
     if (-not $here) { return }
     $e.Drawn = ''
@@ -319,17 +349,21 @@ function Show-PlanErase {
     $e = $r.Erase
     $runs = $e.Phase -eq 'Running'
     $view = Get-EraseView
-    $count = Get-EraseCount -Control $e.Control
+    $count = Get-EraseNow
     $of = Get-EraseWith -Record $r
     $bar = if ($view.CanContinue) { Get-EraseBar }
+    $held = if (-not $runs) { Get-HeldText -Held (Get-PageHeld) }
     $ui.StateBar.Tag = $view.Level
     $ui.LblState.Text = $view.Text
     $ui.LblDetail.Text = @(
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { "Now: $($e.Control.Now)" }
-        elseif (-not $r.Folder.Damage) { Get-EraseDetail -Count $count -Fact $e.Fact -Deleted $of.Deleted -Restored $of.Restored -Before $of.Before -Off:([bool]$r.Fault.Plan) -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) }
+        elseif (-not $r.Folder.Damage) { Get-EraseDetail -Count $count -Fact $e.Fact -Before $of.Before -Off:([bool]$r.Fault.Plan) -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) }
         if (-not $runs) { Get-PageFault }
         if ($bar -and -not $r.Fault.Broken) { "Nothing more is erased now: $bar" }
+        elseif ($held -and -not $r.Folder.Damage -and -not $r.Fault.Broken) { $held }
+        # Why the last check did not come to its end, or did not begin
+        if (-not $runs -and $r.Delete.Reason) { ConvertTo-Sentence $r.Delete.Reason }
         if ($e.Control.EventLog) { "Windows Event Log: not written: $($e.Control.EventLog)" }
         if ($e.Reason) { "$($e.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
@@ -342,22 +376,27 @@ function Show-PlanErase {
     & $show 'BtnStopErase' $runs
     $ui.BtnStopErase.IsEnabled = $view.CanStop
     & $show 'BtnCheckErased' ($may -and $view.CanCheck)
-    & $show 'BtnContinueErase' ($may -and $view.CanContinue -and -not $bar)
+    & $show 'BtnContinueErase' ($may -and $view.CanContinue -and -not $bar -and (Get-EraseOpen))
     $ui.BtnContinueErase.Content = "$($view.ContinueText)..."
     # What was erased does not keep the mailboxes from being checked. After a restore they are not
-    & $show 'BtnVerify' ($may -and -not $r.Restore -and -not $view.CanCheck -and -not $r.Fault.Plan)
+    & $show 'BtnVerify' ($may -and -not $r.Restore -and -not $count.unlooked -and -not $r.Fault.Plan)
     $ui.BtnVerify.Content = 'Check again'
     & $show 'BtnNew' (-not $runs)
     & $show 'BtnBack' (-not $runs)
-    $ui.LblPlan.Text = "Erasing of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
+    & $show 'BtnSwitch' (-not $runs -and $r.Delete.Verify)
+    $boxes = -not $runs -and $e.Show -eq 'Mailboxes' -and $r.Delete.Verify
+    $ui.BtnSwitch.Content = if ($boxes) { 'Show messages' } else { 'Show mailboxes' }
+    & $show 'GridVerify' $boxes
+    & $show 'GridErase' (-not $boxes)
+    $ui.LblPlan.Text = "$(if ($boxes) { 'Mailboxes checked again after the erasing' } else { 'Erasing' }) of plan $($r.Plan.Number) of $($r.Plan.Fact.incident)"
     $changes = $e.Control.Changes
-    $now = "$($r.Plan.Sha256) $($e.Phase) $($e.Kind) $changes"
+    $now = "$($r.Plan.Sha256) $boxes $($r.Delete.Verify.File) $($e.Phase) $($e.Kind) $changes"
     if ($e.Drawn -ceq $now -or [datetime]::UtcNow -lt $e.NextDraw) { return }
     # As for the deletion: not together with what has just been pressed or has just ended
     if (-not $e.Later -and $count.total -gt $script:CopyAtOnce) {
         $e.Later = $true; $e.NextDraw = [datetime]::UtcNow.AddMilliseconds(400)
         if ($script:App.Incident.ErasedOf -cne $r.Plan.Sha256) {
-            foreach ($grid in 'GridErase', 'GridNumbers') { Set-GridTable -Grid $ui[$grid] }
+            foreach ($grid in 'GridErase', 'GridVerify', 'GridNumbers') { Set-GridTable -Grid $ui[$grid] }
             $ui.LblPlanInfo.Text = ''
             $script:App.Incident.ErasedOf = ''
         }
@@ -365,21 +404,27 @@ function Show-PlanErase {
     }
     $e.Later = $false
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    # An incident that was just opened brings its table along
-    $ready = $e.Control.Ready
-    if (-not $ready -or $ready.Changes -ne $changes) {
-        $answer = Get-EraseRow -Control $e.Control -Most $(if ($runs) { $script:CopyMostRunning } else { $script:CopyMostRows })
-        $ready = @{ Total = $answer.Total; Count = $answer.Rows.Count; Rows = $answer.Rows }
+    if ($boxes) {
+        $ready = @{ Total = $r.Delete.Verify.Table.Total; Count = $r.Delete.Verify.Table.Shown }
+        Set-GridTable -Grid $ui.GridVerify -Table $r.Delete.Verify.Table.Table
+        $e.Same = ''
+    } else {
+        # An incident that was just opened brings its table along
+        $ready = $e.Control.Ready
+        if (-not $ready -or $ready.Changes -ne $changes) {
+            $answer = Get-EraseRow -Control $e.Control -Restored $(if ($r.Restore) { Get-CopyOutcome -Control $r.Restore.Control }) -Most $(if ($runs) { $script:CopyMostRunning } else { $script:CopyMostRows })
+            $ready = @{ Total = $answer.Total; Count = $answer.Rows.Count; Rows = $answer.Rows }
+        }
+        $same = if ($runs -and $ready.Rows) { @(foreach ($x in $ready.Rows) { "$($x.No)|$($x.Outcome)|$($x.Left)|$($x.Reason)" }) -join "`n" } else { '' }
+        if (-not $same -or $same -cne $e.Same) {
+            $table = $ready.Table
+            if ($null -eq $table) { $table = ConvertTo-DataTable @($ready.Rows) }
+            Set-GridTable -Grid $ui.GridErase -Table $table
+        }
+        $e.Same = $same
     }
-    $same = if ($runs -and $ready.Rows) { @(foreach ($x in $ready.Rows) { "$($x.No)|$($x.Outcome)|$($x.Left)|$($x.Reason)" }) -join "`n" } else { '' }
-    if (-not $same -or $same -cne $e.Same) {
-        $table = $ready.Table
-        if ($null -eq $table) { $table = ConvertTo-DataTable @($ready.Rows) }
-        Set-GridTable -Grid $ui.GridErase -Table $table
-    }
-    $e.Same = $same
     $ui.LblPlanInfo.Text = if ($ready.Total -gt $ready.Count) { "Only $($ready.Count) of $($ready.Total) are shown, the exported list has all" } else { '' }
-    Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-EraseNumber -Count $count -Deleted $of.Deleted -Restored $of.Restored -EraseFact $e.Fact -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))
+    Set-GridTable -Grid $ui.GridNumbers -Table (ConvertTo-DataTable @(Get-EraseNumber -Count $count -Deleted $r.Delete.Control.Ok -EraseFact $e.Fact -Fact $r.Plan.Fact -Sha256 $r.Plan.Sha256))
     $e.Drawn = $now
     $script:App.Incident.ErasedOf = $r.Plan.Sha256
     if ($runs) { $e.NextDraw = [datetime]::UtcNow.AddMilliseconds([math]::Max(2000, 20 * $watch.ElapsedMilliseconds)) }
@@ -390,6 +435,8 @@ function Export-PlanErase {
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
+    # The mailboxes of the last check are those of the deletion
+    if ($r.Erase.Show -eq 'Mailboxes' -and $r.Delete.Verify) { Export-PlanDeletion; return }
     try {
         $path = Get-SavePath -DefaultName "$($r.Plan.Fact.incident)-plan-$($r.Plan.Number)-erased"
         if (-not $path) { return }

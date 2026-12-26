@@ -369,6 +369,24 @@ Describe 'An erasing' {
         & $script:Wipes | Should -Be 0
     }
 
+    It 'a later incident has deleted it and could not erase it (<Erased>): it is not erased from here' -TestCases @(@{ Erased = 'FAILED' }, @{ Erased = 'NOT STARTED' }, @{ Erased = 'MOVED OR GONE' }) {
+        $null = & $script:OtherDeletion -Erased $Erased
+        & $script:Erase -No 1
+        "$(& $script:Fell)|$(& $script:Wipes)" | Should -Be 'FAILED:DeletedLater - -|0'
+    }
+
+    It 'what a check of all mailboxes finds out after an erasing is still about the deletion' {
+        $e = { param($N, $Type, $Action, $Items) [PSCustomObject]@{ n = $N; type = $Type; action = $Action; plan = 1; items = $Items; Time = [datetime]'2026-01-01' } }
+        $out = { param($Outcome) , [PSCustomObject]@{ no = 1; outcome = $Outcome } }
+        $start = @((& $e 1 'INTENT' 'Delete' @(1)), (& $e 2 'RESULT' 'Delete' (& $out 'UNKNOWN')), (& $e 3 'CONFIRMED' 'Erase' @(2)))
+        $of = { param($More) (Get-DeletionTime -Journal @{ Entries = @($start) + @($More) }).Outcome }
+        & $of @(& $e 4 'RESULT' 'Check' (& $out 'FAILED')) | Should -Be 'UNKNOWN'
+        & $of @((& $e 4 'INTENT' 'Verify' @()), (& $e 5 'RESULT' 'Check' (& $out 'OK'))) | Should -Be 'OK'
+        & $of @((& $e 4 'INTENT' 'Verify' @()), (& $e 5 'VERIFY' '' @()), (& $e 6 'RESULT' 'Check' (& $out 'OK'))) | Should -Be 'UNKNOWN'
+        & $of @((& $e 4 'INTENT' 'Verify' @()), (& $e 5 'RESULT' 'Verify' @()), (& $e 6 'RESULT' 'Check' (& $out 'OK'))) | Should -Be 'UNKNOWN'
+        & $of @((& $e 4 'INTENT' 'Verify' @()), (& $e 5 'CONFIRMED' 'Erase' @()), (& $e 6 'RESULT' 'Check' (& $out 'OK'))) | Should -Be 'UNKNOWN'
+    }
+
     It 'neighbours stay: <Name>' -TestCases @(
         @{ Name = 'the same MessageId with another SearchKey'; With = @{ Folder = 'R1'; Key = 'T1RIRVI='; Mime = 'other' } }
         @{ Name = 'the same subject'; With = @{ Folder = 'R1'; Key = 'T1RIRVI='; Mid = '<z@x.test>' } }
@@ -389,6 +407,21 @@ Describe 'An erasing' {
             $s.Text | Should -BeLike '*of 1 the same message lay there before the incident and users can recover it*'
             (Get-EraseCount -Control $script:Case.Wipe).cannot | Should -Be 0
         } else { & $script:Fell | Should -BeLike 'FAILED:Several' }
+    }
+
+    It 'ours was purged and the one from before the plan is there: that one is never asked for' {
+        & $script:Again @{ Of = @(, @('b@x.test', 'i1')); More = @(, @('b@x.test', 'old', @{ Folder = 'R1' })); Skip = @('{"t":"skipped","mailbox":"b@x.test","itemId":"old","messageId":"<a@x.test>","searchKey":"U0s=","skip":"in Recoverable Items"}') }
+        @($script:Mail | Where-Object { $_.Id -clike 'i1*' }) | ForEach-Object { $script:Mail.Remove($_) }
+        & $script:Erase
+        "$(& $script:Fell)|$(& $script:Lies)|$(& $script:Wipes)" | Should -Be 'MOVED OR GONE:Nowhere|b:old@R1|0'
+    }
+
+    It 'the client knows the ones from before the plan by the file, and refuses them' {
+        & $script:Again @{ Of = @(, @('b@x.test', 'i1')); More = @(, @('b@x.test', 'old', @{ Folder = 'R1' })); Skip = @('{"t":"skipped","mailbox":"b@x.test","itemId":"old","messageId":"<a@x.test>","searchKey":"U0s=","skip":"in Recoverable Items"}') }
+        & $script:Pick -No 1
+        $null = & $script:Allow 1
+        $w = & $script:Look @(& $script:Row 1 'old' 'CK-old') 'b@x.test'
+        "$($w[1].Code) $($w[1].Text)" | Should -BeLike 'NotAllowed it was there before the plan was made*'
     }
 
     It 'a message of the archive is erased from Recoverable Items of the archive' {
@@ -480,7 +513,11 @@ Describe 'An erasing whose answer is lost or says no' {
         $script:Hook.Clear()
         & $script:Erase -Check
         & $script:Fell | Should -Be '- UNKNOWN:StillThere -'
-        (& $script:StateWipe).CanContinue | Should -BeFalse
+        # A second look right away says no more than the first: the server may still be working on it
+        & $script:Erase -Check
+        & $script:Fell | Should -Be '- UNKNOWN:StillThere -'
+        { & $script:Erase -No 2 } | Should -Throw
+        & $script:Wipes | Should -Be 1
         $script:Case.Wipe.Outcome[2].at = Format-UtcTime ([datetime]::UtcNow.AddSeconds(-301))
         & $script:Erase -Check
         & $script:Fell | Should -Be '- NOT STARTED:StillThere -'
@@ -501,6 +538,17 @@ Describe 'An erasing whose answer is lost or says no' {
         $script:Hook.DeleteItem = { 'odd:ErrorAccessDenied' }
         & $script:Erase
         & $script:Fell | Should -Be 'FAILED:ErrorAccessDenied OK:NotConfirmed'
+    }
+
+    It 'one that the server may still be working on, among refusals: nobody knows whose answer it is, so none is called refused' {
+        & $script:Again @{ Of = @(@('b@x.test', 'i1'), @('b@x.test', 'i2', @{ Key = 'U0sy' })) }
+        Mock Send-Erasing { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'refused' }; [PSCustomObject]@{ Code = 'ErrorTimeoutExpired'; Text = 'slow' } }
+        & $script:Erase
+        & $script:Fell | Should -Be 'UNKNOWN:ErrorTimeoutExpired UNKNOWN:ErrorTimeoutExpired'
+        # It is carried out late: then the program did it, not the owner
+        @($script:Mail | Where-Object { $_.Id -clike 'i1*' }) | ForEach-Object { $script:Mail.Remove($_) }
+        & $script:Erase -Check
+        & $script:Fell | Should -Be 'OK:NotConfirmed UNKNOWN:StillThere'
     }
 
     It 'an error, and then the mailbox cannot be read: UNKNOWN, and nothing more is erased' {
@@ -571,9 +619,9 @@ Describe 'An erasing whose answer is lost or says no' {
 
 Describe 'What is said of an erasing' {
     BeforeAll {
-        $script:C = { param([hashtable]$With = @{}) $n = [ordered]@{ total = 3; ok = 3; notSaid = 0; notRead = 0; seen = 0; purged = 0; back = 0; gone = 0; failed = 0; unknown = 0; unlooked = 0; notStarted = 0; kept = 0; twin = 0; cannot = 3 }; foreach ($k in $With.Keys) { $n[$k] = $With[$k] }; $n }
+        $script:C = { param([hashtable]$With = @{}) $n = [ordered]@{ total = 3; ok = 3; notSaid = 0; notRead = 0; seen = 0; purged = 0; back = 0; gone = 0; failed = 0; unknown = 0; unlooked = 0; notStarted = 0; kept = 0; twin = 0; cannot = 3 }; foreach ($k in $With.Keys) { $n[$k] = $With[$k] }; $n.sure = $n.ok - $n.notSaid - $n.notRead - $n.seen; $n.empty = [math]::Max(0, $n.cannot - $n.kept); $n }
         $script:Green = [PSCustomObject]@{ Level = 'Ok'; Text = 'Removed: 3 messages from 3 mailboxes, 0 left' }
-        $script:Say = { param([hashtable]$Of = @{}, [hashtable]$With = @{}) $w = @{ After = $script:Green; Deleted = 3 }; foreach ($k in $With.Keys) { $w[$k] = $With[$k] }; Get-EraseState -Count (& $script:C $Of) @w }
+        $script:Say = { param([hashtable]$Of = @{}, [hashtable]$With = @{}) $w = @{ After = $script:Green }; foreach ($k in $With.Keys) { $w[$k] = $With[$k] }; Get-EraseState -Count (& $script:C $Of) @w }
     }
 
     It '<State>: <Text>' -TestCases @(
@@ -581,13 +629,13 @@ Describe 'What is said of an erasing' {
         @{ State = 'Erased, copies stay'; Level = ''; Of = @{ kept = 2 }; Text = 'Erased for good: 3 of 3. Copies of 2 stay for an administrator' }
         @{ State = 'Partly erased'; Level = 'Warning'; Of = @{ ok = 2; failed = 1; cannot = 2 }; Text = 'Partly erased: 2 of 3, 1 not erased' }
         @{ State = 'Partly erased'; Level = 'Warning'; Of = @{ ok = 2; back = 1; cannot = 2 }; Text = 'Partly erased: 2 of 3, 1 put back by somebody' }
-        @{ State = 'Partly erased'; Level = 'Warning'; Of = @{ seen = 1; cannot = 2 }; Text = 'Partly erased: 3 of 3, 1 seen in the mailbox again' }
+        @{ State = 'Partly erased'; Level = 'Warning'; Of = @{ seen = 1; cannot = 2 }; Text = 'Partly erased: 2 of 3, 1 seen in the mailbox again' }
         @{ State = 'Partly erased'; Level = 'Warning'; Of = @{ twin = 1; cannot = 2 }; Text = 'Partly erased: 3 of 3, of 1 the same message lay there before the incident and users can recover it' }
         @{ State = 'Erasing not known'; Level = 'Warning'; Of = @{ ok = 2; unknown = 1; cannot = 2 }; Text = 'Not known whether 1 message is erased: 2 of 3 erased, 1 unknown' }
         @{ State = 'Erasing not known'; Level = 'Warning'; Of = @{ notRead = 2; cannot = 1 }; Text = 'Not known whether 2 messages are erased: 1 of 3 erased, 2 confirmed and not read again' }
         @{ State = 'Erasing interrupted'; Level = 'Warning'; Of = @{ ok = 1; notStarted = 2; cannot = 1 }; Text = 'Erasing interrupted: 1 of 3 erased, 2 not started' }
         @{ State = 'Erased'; Level = ''; Of = @{ notSaid = 1 }; Text = 'Erased for good: 2 of 3, 1 gone without an answer of the server' }
-        @{ State = 'Erased'; Level = ''; Of = @{ total = 2; ok = 2; cannot = 2 }; Text = 'Erased for good: 2 of 2. 1 other deleted message was not erased' }
+        @{ State = 'Erased'; Level = ''; Of = @{ total = 2; ok = 2; cannot = 2; stay = 1 }; Text = 'Erased for good: 2 of 2. 1 other deleted message was not erased' }
         @{ State = 'Erased'; Level = ''; Of = @{}; With = @{ Before = 1 }; Text = 'Erased for good: 3 of 3. 1 message from before the incident lies in Recoverable Items' }
         @{ State = 'Erased, still open'; Level = 'Warning'; Of = @{}; With = @{ After = [PSCustomObject]@{ Level = 'Warning'; Text = 'Partly deleted' } }; Text = 'Erased for good: 3 of 3. The deletion before it: Partly deleted' }
         @{ State = 'Erased, still open'; Level = 'Error'; Of = @{}; With = @{ After = [PSCustomObject]@{ Level = 'Error'; Text = 'Still in mailboxes' } }; Text = 'Erased for good: 3 of 3. The deletion before it: Still in mailboxes' }
@@ -606,14 +654,16 @@ Describe 'What is said of an erasing' {
 
     It 'green only when the deletion before is green, and nothing was put back' {
         (& $script:Say @{} @{ After = [PSCustomObject]@{ Level = ''; Text = 'x' } }).Level | Should -Be ''
-        (& $script:Say @{ total = 2; ok = 2; cannot = 2 } @{ Restored = [PSCustomObject]@{ ok = 1; there = 0; unknown = 0; notRead = 0; notStarted = 0; failed = 0 } }).Level | Should -Be ''
+        (& $script:Say @{ total = 2; ok = 2; cannot = 2; restored = 1 }).Level | Should -Be ''
+        (& $script:Say @{ total = 2; ok = 2; cannot = 2; lost = 1 }).Level | Should -Be ''
+        (& $script:Say @{ total = 2; ok = 2; cannot = 2; restoreOpen = 1 }).State | Should -Be 'Erased, still open'
         (& $script:Say @{ purged = 1; ok = 2 }).Level | Should -Be ''
     }
 
     It 'who can bring back what: only what the reading has seen' {
-        $of = @{ Deleted = 3; Quarantine = 'quar@x.test'; Folder = 'INC-1 plan 001 AB' }
-        $t = (Get-EraseDetail @of -Count (& $script:C @{ kept = 1 }) -Fact ([PSCustomObject]@{ hold = 1; single = 0; notKnown = 2 })) -join "`n"
-        $t | Should -BeLike '*Users can no longer recover 3 of 3 messages: read after the erasing*'
+        $of = @{ Quarantine = 'quar@x.test'; Folder = 'INC-1 plan 001 AB' }
+        $t = (Get-EraseDetail @of -Count (& $script:C @{ kept = 1 }) -Fact @{ hold = @('a@x.test'); single = @(); notKnown = @('b@x.test', 'c@x.test') }) -join "`n"
+        $t | Should -BeLike '*Users can no longer recover 3 of 3 messages from Recoverable Items of the mailbox they were deleted from, by the reading after the erasing*'
         $t | Should -BeLike '*Of 1 message a copy lies in the part of Recoverable Items that users do not see: an administrator can bring it back*'
         $t | Should -BeLike '*Of 2 messages the reading found nothing*'
         $t | Should -BeLike '*1 mailbox was on hold*Whether 2 mailboxes are on hold or have single item recovery is not known*'
@@ -638,8 +688,8 @@ Describe 'What is said of an erasing' {
     }
 
     It 'closing names what is open after an erasing' {
-        $o = Get-CloseOpen -Delete (@{ ok = 3 }) -Verify @{ left = 0 } -Erase (& $script:C @{ total = 9; unknown = 1; notRead = 1; seen = 1; failed = 1; notStarted = 1; purged = 1; kept = 1; twin = 1 })
-        (Get-CloseText -Open $o) | Should -BeLike '*3 messages erased for good, whether 1 message was erased is not known, 1 erased message not read again, 1 erased message seen again, 1 message purged, put back or gone before the erasing, 1 message not erased, 1 message not started to be erased, copies of 1 message stay for an administrator, of 1 message users can recover one*'
+        $o = Get-CloseOpen -Delete (@{ ok = 3 }) -Verify @{ left = 0 } -Erase (& $script:C @{ total = 9; ok = 6; notSaid = 1; unknown = 1; notRead = 1; seen = 1; failed = 1; notStarted = 1; purged = 1; kept = 1; twin = 1 })
+        (Get-CloseText -Open $o) | Should -BeLike '*3 messages erased for good, 1 message gone without an answer of the server to the erasing, whether 1 message was erased is not known, 1 erased message not read again, 1 erased message seen again, 1 message purged, put back or gone before the erasing, 1 message not erased, 1 message not started to be erased, copies of 1 message stay for an administrator, of 1 message users can recover one*'
         foreach ($s in $script:EraseDone) { Get-CloseReason -State $s | Should -BeLike '*finished already*' }
         Get-CloseReason -State 'Partly erased' | Should -BeNullOrEmpty
     }
@@ -687,7 +737,7 @@ Describe 'What the journal tells of an erasing' {
         & $script:Erase -No 2, 3
         $story = Get-IncidentStory -Path $script:Case.Incident.Path
         "$($story.Damage)|$($story.Turn)|$($story.Restore.Outcome[1].outcome) $($story.Erase.Outcome[2].outcome)" | Should -Be '|Erase|OK OK'
-        (& $script:StateWipe @{ Restored = (Get-RestoreCount -Control $script:Case.Back) }).Text | Should -BeLike '*1 message is in the mailboxes again*'
+        (& $script:StateWipe ).Text | Should -BeLike '*1 message is in the mailboxes again*'
         & $script:Again
         & $script:Erase -No 2
         & $script:Restore -No 1
@@ -735,7 +785,7 @@ Describe 'What the operator is asked before an erasing' {
         $by['A copy stays'] | Should -BeLike 'in 2 mailboxes: 1 on hold, 1 with single item recovery*'
         $by['Without a hold'] | Should -BeLike '1 mailbox*'
         $by['Last check'] | Should -BeLike 'all 3 mailboxes read*'
-        "$($a.Fact.hold) $($a.Fact.single) $($a.Fact.notKnown)" | Should -Be '1 1 0'
+        "$($a.Fact.hold)|$($a.Fact.single)|$($a.Fact.notKnown)" | Should -Be 'a@x.test|b@x.test|'
         & $script:Wipes | Should -Be 0
     }
 

@@ -529,6 +529,7 @@ function Invoke-PlanVerify {
     $rows = Get-VerifyRow -Row $r.Rows -Most $Most
     $Answer.Table = @{ Table = (ConvertTo-DataTable @($rows.Rows)); Total = $rows.Total; Shown = $rows.Rows.Count }
     $Answer.File = Split-Path $path -Leaf
+    $Answer.Unread = Get-UnreadMailbox -Row $r.Rows -Count $r.Count.notRead
     $Answer.Sha256 = $sha
     $Answer.Reason = $reason
     # Last: with it the check is there
@@ -542,7 +543,7 @@ function Read-VerifyFile {
     $file = Read-IncidentFile -Path $Path -Kind 'verify' -Sha256 $Sha256
     Assert-RowKind -Name (Split-Path $Path -Leaf) -Row $file.Rows -Kind 'mailbox'
     $rows = Get-VerifyRow -Row $file.Rows -Most $Most
-    @{ Count = $file.Fact.counts; Table = @{ Table = (ConvertTo-DataTable @($rows.Rows)); Total = $rows.Total; Shown = $rows.Rows.Count }; File = (Split-Path $Path -Leaf); Sha256 = $Sha256; Reason = '' }
+    @{ Count = $file.Fact.counts; Table = @{ Table = (ConvertTo-DataTable @($rows.Rows)); Total = $rows.Total; Shown = $rows.Rows.Count }; File = (Split-Path $Path -Leaf); Sha256 = $Sha256; Reason = ''; Unread = (Get-UnreadMailbox -Row $file.Rows -Count $file.Fact.counts.notRead) }
 }
 
 function ConvertTo-VerifyExport {

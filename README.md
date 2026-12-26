@@ -145,8 +145,9 @@ It is a second step. A message goes to Recoverable Items first, and only from th
 
 When it is offered:
 
-- After a check that has read every mailbox, and that is not older than a search may be (Settings, 4 hours). Otherwise the button is off and says why, mostly "Press Check again first".
-- Not while the outcome of any message is unknown, not in a closed incident, and not when the plan, the list of the copies or that of the last check was changed.
+- After a check of all mailboxes that is not older than a search may be (Settings, 4 hours). Otherwise the button is off and says why, mostly "Press Check again first".
+- A mailbox that this check could not read, or with a message of which nobody knows what became of it, is left out and named. The others are not held up.
+- Not before **Check unknown** has looked for every message whose outcome is unknown, not in a closed incident, and not when the plan, the list of the copies or that of the last check was changed.
 - Not for messages that were restored. After a restore the mailboxes cannot be checked again with this plan: the others can be erased only as long as the last check is fresh.
 - A message only "found in Recoverable Items" is listed apart and has no tick: the server has not confirmed that this program deleted it.
 
@@ -156,7 +157,7 @@ What it does:
 - Right before a message is erased it is found by its MessageId and search key, its content is compared with its copy, and the copy is read from the quarantine and compared again. Directly before the request the whole batch is looked at once more. Two that look the same, another content, a copy that is gone, changed or cannot be read, or a message that somebody has touched: it stays, with the reason.
 - A message that a later incident on this computer has deleted is not erased here: it belongs to that one.
 - A request is sent once. After a lost answer, a killed program or **Stop**, **Check unknown** looks and erases nothing, **Continue** asks for the rest.
-- Afterwards each mailbox is read again. "Users can no longer recover 11 of 11 messages" is only said of what that reading has seen.
+- Afterwards each mailbox is read again. "Users can no longer recover 11 of 11 messages" is only said of what that reading has seen, and only of the mailbox the message was deleted from. A message counts as erased when the server has confirmed it and the reading does not find it. One that is gone without an answer of the server is counted apart.
 - The messages that are left can still be restored, and all mailboxes can be checked again. This plan deletes nothing any more.
 
 What stays:
@@ -164,7 +165,7 @@ What stays:
 - **A mailbox on hold or with single item recovery keeps a copy** where users do not see it, in `Purges` or `DiscoveryHolds`. Users cannot recover it, an administrator can, until the hold or the retention time ends. The program cannot take it away. The page says of how many messages, and is grey then: "Erased for good: 11 of 11. Copies of 4 stay for an administrator".
 - **An invitation or an entry of a calendar may leave a copy also without a hold**: Exchange keeps versions of them in `Calendar Logging`. Users do not see it, an administrator does. The page counts it among the copies that stay.
 - What Exchange did not say about a mailbox is "not known". A hold of the whole organization is never shown to the role of an operator. Backups and copies outside of Exchange are not known to this program either.
-- A message that its owner deleted before the incident is not touched, even when it is the same one. The page says that users can recover it.
+- A message that lay in Recoverable Items when the plan was made is not touched, even when it is the same one. The page says that users can recover it. **An identical message that the owner deleted after that counts as the same message**: the program cannot tell them apart. One such message is erased, of two none is.
 - The quarantine. This version never cleans it.
 
 The page is green, "Erased for good: 11 of 11", only when the deletion before it was green, all deleted messages were erased with an answer of the server, and nothing of them was found anywhere.

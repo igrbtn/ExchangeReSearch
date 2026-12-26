@@ -412,6 +412,12 @@ Describe 'A restore' {
         & $script:Lies | Should -Be 'a:i1-r@R1 b:i2-r-m@F1 c:i3-r-m@F1'
     }
 
+    It 'another incident has deleted it later and could not erase it (<Erased>): it is still that one''s' -TestCases @(@{ Erased = 'FAILED' }, @{ Erased = 'NOT STARTED' }, @{ Erased = 'MOVED OR GONE' }) {
+        $null = & $script:OtherDeletion -Erased $Erased
+        & $script:Restore
+        "$(& $script:Came)|$(& $script:Lies)" | Should -Be 'FAILED:DeletedLater OK OK|a:i1-r@R1 b:i2-r-m@F1 c:i3-r-m@F1'
+    }
+
     It 'another incident <Name>: that says nothing about this message' -TestCases @(
         @{ Name = 'had deleted it before'; With = @{ Before = $true } }
         @{ Name = 'has deleted it in another mailbox'; With = @{ Guid = 'g-other' } }
@@ -996,12 +1002,12 @@ Describe 'An answer that is lost or says no' {
         & $script:Lies | Should -Be 'a:i1-r@R1 a:i2-r-m@F1'
     }
 
-    It 'two different errors in one answer: each message has the one of its own' {
+    It 'two different errors in one answer, one is no refusal: no message is called refused' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewRestoreCase -Of @(@('a@x.test', 'i1', @{ Key = 'S0E='; Mid = '<1@x>' }), @('a@x.test', 'i2', @{ Key = 'S0I='; Mid = '<2@x>' }))
         Mock Send-Restore { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no' }; [PSCustomObject]@{ Code = 'ErrorInternalServerError'; Text = 'broken' } }
         & $script:Restore
-        & $script:Came | Should -Be 'FAILED:ErrorAccessDenied UNKNOWN:ErrorInternalServerError'
+        & $script:Came | Should -Be 'UNKNOWN:ErrorInternalServerError UNKNOWN:ErrorInternalServerError'
     }
 
     It 'an answer without a code says nothing: UNKNOWN' {

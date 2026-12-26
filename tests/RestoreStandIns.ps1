@@ -58,9 +58,10 @@ $script:Came = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Ba
 $script:WhyBack = { param([int]$No = 1) $script:Case.Back.Outcome[$No].reason }
 $script:StateBack = { (Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control) -Held 0 -Verify $script:Case.Seen) }
 $script:Moves = { @($script:Calls | Where-Object { $_ -like 'MoveItem*' }).Count }
-# Another incident of this computer that has message 1 in its plan and has deleted it, by default later. Its folder
+# Another incident of this computer that has message 1 in its plan and has deleted it, by default later. Its folder.
+# Erased: it has tried to erase it after that, with this outcome
 $script:OtherDeletion = {
-    param([string]$Outcome = 'OK', [switch]$Before, [string]$Guid, [string]$MessageId)
+    param([string]$Outcome = 'OK', [switch]$Before, [string]$Guid, [string]$MessageId, [string]$Erased)
     $file = Read-IncidentFile -Path $script:Case.Path -Kind 'plan' -Sha256 $script:Case.Sha
     $rows = foreach ($r in $file.Rows) {
         if ($r.t -ceq 'mailbox' -and $Guid) { $r.guid = $Guid }
@@ -72,6 +73,11 @@ $script:OtherDeletion = {
     $null = Add-IncidentEntry -Incident $o -Type PLAN -With @{ plan = 1; file = 'plan-001.jsonl'; sha256 = $sha; quarantine = 'quar@x.test' }
     $entry = Add-IncidentEntry -Incident $o -Type INTENT -With @{ action = 'Delete'; plan = 1; run = 1; items = @(1) }
     $null = Add-IncidentEntry -Incident $o -Type RESULT -With @{ of = $entry; action = 'Delete'; plan = 1; run = 1; items = @(@{ no = 1; outcome = $Outcome; code = ''; reason = '' }) }
+    if ($Erased) {
+        $null = Add-IncidentEntry -Incident $o -Type CONFIRMED -With @{ action = 'Erase'; plan = 1; run = 2; items = @(1) }
+        $entry = Add-IncidentEntry -Incident $o -Type INTENT -With @{ action = 'Check'; plan = 1; run = 2; items = @(1) }
+        $null = Add-IncidentEntry -Incident $o -Type RESULT -With @{ of = $entry; action = 'Check'; plan = 1; run = 2; items = @(@{ no = 1; outcome = $Erased; code = 'Changed'; reason = '' }) }
+    }
     Close-Incident -Incident $o
     if ($Before) { $p = Join-Path $o.Path 'journal.jsonl'; $t = [System.IO.File]::ReadAllText($p); [System.IO.File]::WriteAllText($p, ($t -replace '"at":"\d{4}', '"at":"2020')) }
     $o.Path

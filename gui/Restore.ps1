@@ -14,7 +14,7 @@ function New-RestoreRecord {
     param([Parameter(Mandatory)][hashtable]$Control, [int]$Run)
     @{
         Control = $Control; Run = $Run; Phase = 'Ended'; Kind = 'Restoring'
-        Target = ''; Reason = ''; Note = ''; Deleted = $null; Held = 0; Seen = $null
+        Target = ''; Reason = ''; Note = ''; Deleted = $null; Held = 0; Seen = $null; Erase = $null
         Drawn = ''; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
     }
 }
@@ -26,7 +26,7 @@ function Get-RestoreView {
     $r = $script:App.Incident.Record
     $b = $r.Restore
     $of = @{ Count = (Get-RestoreCount -Control $b.Control); Deleted = (Get-DeleteCount -Control $r.Delete.Control); Held = (Get-HeldCount -Counts $r.Plan.Fact.counts); Verify = $r.Delete.Verify.Count; Damage = $r.Folder.Damage }
-    if ($r.Erase) { $e = Get-EraseCount -Control $r.Erase.Control; $of.Erased = $e.ok; $of.ErasedUnknown = $e.unknown + $e.notRead }
+    $of.Erased = Get-EraseNow
     if ($b.Phase -eq 'Running') { $of.Phase = $b.Kind; $of.Stopping = $b.Control.Stop }
     $view = Get-RestoreState @of
     if ($b.Phase -ne 'Running') { Set-PageFault -View $view }
@@ -168,7 +168,7 @@ function Request-PlanRestore {
         foreach ($no in $all) { if (-not $before[$no]) { $fresh++ } }
         $request = New-RestoreCheckRequest -With @{
             PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; No = $all; Found = $found; Again = [bool]$r.Restore
-            Stay = [math]::Max(0, (Get-RestoreStay) - $fresh); Erased = $(if ($r.Erase) { (Get-EraseCount -Control $r.Erase.Control).ok } else { 0 }); Open = [int]$r.Plan.Fact.counts.messages - $r.Delete.Control.Ok
+            Stay = [math]::Max(0, (Get-RestoreStay) - $fresh); Erased = [int](Get-EraseNow).sure; Open = [int]$r.Plan.Fact.counts.messages - $r.Delete.Control.Ok
         }
         $null = Start-Request -Request $request -State @{ Asking = $asking } -OnComplete {
             param($result, $state)
@@ -277,6 +277,7 @@ function Start-PlanRestore {
         $new.Deleted = Get-DeleteCount -Control $r.Delete.Control
         $new.Held = Get-HeldCount -Counts $r.Plan.Fact.counts
         $new.Seen = $r.Delete.Verify.Count
+        $new.Erase = $r.Erase
         if ($Check) { $new.Kind = 'Looking' }
         $by = @{ plan = $r.Plan.Number; run = $run; operator = (Get-OperatorName); computer = [Environment]::MachineName }
         if ($r.Restore) { $null = Add-IncidentEntry -Incident $r.Folder -Type RESUMED -With ($by + @{ check = [bool]$Check; counts = $before }) }
@@ -344,7 +345,8 @@ function Complete-RestoreRun {
     $b.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } elseif ($c.Stop) { $c.Reason }) | Where-Object { $_ }) -join '. '
     $n = Get-RestoreCount -Control $c
     $fault = if ([object]::ReferenceEquals($script:App.Incident.Record.Restore, $b)) { Get-RunFault }
-    $view = Get-RestoreState -Count $n -Deleted $b.Deleted -Held $b.Held -Verify $b.Seen
+    $wiped = if ($b.Erase) { Get-EraseCount -Control $b.Erase.Control -Restored $c }
+    $view = Get-RestoreState -Count $n -Deleted $b.Deleted -Held $b.Held -Verify $b.Seen -Erased $wiped
     $result = if ($Failure) { 'FAILED' } elseif ($view.State -ceq 'Restored' -and -not $fault) { 'OK' } elseif ($c.Stop -or $c.Lost) { 'STOPPED' } else { 'INCOMPLETE' }
     try { Write-ShellLog -Action $(if ($b.Kind -eq 'Looking') { 'Check restored' } else { 'Restore' }) -Target $b.Target -Result $result -Details "restored $($n.ok) of $($n.total), of them to the Inbox $($n.inbox), not read again $($n.notRead); there already $($n.there), failed $($n.failed), purged or gone $($n.gone), unknown $($n.unknown), not started $($n.notStarted)$(if ($b.Reason) { "; $($b.Reason)" })$(if ($fault) { "; not proven: $fault" })" }
     catch { $b.Note = "The outcome of the restore is not in the operator log. $_" }
@@ -373,6 +375,7 @@ function Show-RestoreChoice {
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($erase) { 'What is erased cannot be restored. The only copy is then in the quarantine' } else { 'Dangerous mail goes back: its users see these messages again and can open them' }
         if ($odd) { "$(Format-Count $odd message) $(if ($odd -eq 1) { 'was' } else { 'were' }) only found in Recoverable Items, and the server did not confirm that this program deleted $(if ($odd -eq 1) { 'it. It is' } else { 'them. They are' }) not ticked by itself" }
+        if ($c.Held) { $c.Held }
         if ($erase -and -not $r.Erase) { 'After an erasing this plan deletes nothing any more' }
         if (-not $erase -and -not $r.Restore) { 'After a restore this plan deletes nothing any more, and the incident is never green' }
     ) -join "`n"
@@ -406,7 +409,7 @@ function Show-PlanRestore {
     $count = Get-RestoreCount -Control $b.Control
     $deleted = Get-DeleteCount -Control $r.Delete.Control
     $stay = Get-RestoreStay
-    $erased = if ($r.Erase) { Get-EraseCount -Control $r.Erase.Control }
+    $erased = Get-EraseNow
     $folder = Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256
     $ui.StateBar.Tag = $view.Level
     $ui.LblState.Text = $view.Text
@@ -427,6 +430,8 @@ function Show-PlanRestore {
     & $show 'BtnStopRestore' $runs
     $ui.BtnStopRestore.IsEnabled = $view.CanStop
     & $show 'BtnCheckRestored' ($may -and $view.CanCheck)
+    # Whether something was erased can still be found out. One button of this name at a time
+    & $show 'BtnCheckErased' ($may -and -not $view.CanCheck -and $erased -and $erased.unknown + $erased.notRead -and -not $r.Fault.Plan)
     & $show 'BtnContinueRestore' ($may -and $view.CanContinue)
     $ui.BtnContinueRestore.Content = "$($view.ContinueText)..."
     & $show 'BtnNew' (-not $runs)

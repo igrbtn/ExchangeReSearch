@@ -311,7 +311,7 @@ Describe 'While it restores and after it' {
         & $script:Gone3 -Checked; & $script:Choose -Not 2, 3
         & $script:Agree; & $script:DoRestore
         $script:Tab.LblState.Text | Should -Be 'Restored: 1 of 1'
-        $script:Tab.LblDetail.Text | Should -BeLike '*2 deleted messages were not chosen and stay deleted*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*2 deleted messages were not chosen to be restored and stay deleted*'
         & $script:Ends | Should -Be 'True True False'
         & $script:Choose
         # They were left out on purpose

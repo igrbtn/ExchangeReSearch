@@ -31,15 +31,20 @@ function Get-DeletionTime {
     .SYNOPSIS
         Messages of an incident that it has deleted, or may have, whatever came later in its journal:
         plan, no and time (of the last request). Journal: Read-IncidentJournal.
+    .DESCRIPTION
+        RESULT Check is written by every step. After the confirmation of a restore or an erasing it says what
+        became of that, and only one within a check of all mailboxes still speaks of the deletion.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Journal)
     $by = [ordered]@{}
+    $over = @{}; $checking = $false
     foreach ($e in $Journal.Entries) {
+        $what = "$($e.type) $($e.action)".Trim()
+        if ($what -ceq 'INTENT Verify') { $checking = $true } elseif ($e.type -cin 'CONFIRMED', 'VERIFY' -or $what -ceq 'RESULT Verify') { $checking = $false }
         if ($e.type -ceq 'INTENT' -and $e.action -ceq 'Delete') { foreach ($no in $e.items) { $by["$($e.plan)|$no"] = [PSCustomObject]@{ Plan = [int]$e.plan; No = [int]$no; Time = $e.Time; Outcome = 'UNKNOWN' } } }
-        elseif ($e.type -ceq 'RESULT' -and $e.action -cin 'Delete', 'Check') { foreach ($i in $e.items) { $is = $by["$($e.plan)|$($i.no)"]; if ($is) { $is.Outcome = "$($i.outcome)" } } }
-        # From here on the outcomes are those of the restore
-        elseif ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore') { foreach ($is in @($by.Values)) { if ($is.Plan -eq $e.plan) { $by.Remove("$($is.Plan)|$($is.No)"); $is; } } }
+        elseif ($what -ceq 'RESULT Delete' -or ($what -ceq 'RESULT Check' -and ($checking -or -not $over["$($e.plan)"]))) { foreach ($i in $e.items) { $is = $by["$($e.plan)|$($i.no)"]; if ($is) { $is.Outcome = "$($i.outcome)" } } }
+        elseif ($what -cin 'CONFIRMED Restore', 'CONFIRMED Erase') { $over["$($e.plan)"] = $true }
     }
     @($by.Values)
 }
@@ -438,12 +443,10 @@ function Move-Batch {
     elseif (-not $f -and @($answers | Where-Object { $_.Code -cne 'NoError' }).Count -eq 0) { $new = @(foreach ($x in $go) { & $outcome $x 'OK' $script:RestoreNotRead 'moved, and not read again yet' }) }
     else {
         # An answer does not say which message it is about: with an error among them each one is looked for
-        $first = if ($f) { [PSCustomObject]@{ Code = $f.Code; Text = $f.Text } } else { @($answers | Where-Object { $_.Code -cne 'NoError' })[0] }
+        $e = Get-BatchError -Failure $f -Answer $answers -Refused $script:RestoreRefused
         $where = Find-DeletedItem -Run $Run -Mailbox $Mailbox -Item @($go | ForEach-Object { $_.Item })
-        $new = @(for ($n = 0; $n -lt $go.Count; $n++) {
-            $x = $go[$n]
+        $new = @(foreach ($x in $go) {
             $p = $where[[int]$x.no]
-            $e = if (-not $f -and $answers[$n].Code -cne 'NoError') { $answers[$n] } else { $first }
             if ($p.Error) { & $outcome $x 'UNKNOWN' 'NotFound' "the server reported $($e.Code), and the mailbox could not be looked into: $($p.Error)"; $lost = "after an error in a move the mailbox $Mailbox could not be read"; continue }
             $o = Get-RestoreAnswer -No $x.no -Place $p -Former $c.Outcome[[int]$x.no] -Target $to
             if ($o) { $o }
@@ -816,11 +819,11 @@ function Get-RestoreState {
         Get-DeleteCount of the deletion before it: what it has left in the mailboxes keeps the incident open.
     .PARAMETER Held
         How many messages the plan has held back (Get-HeldCount). Verify: the numbers of the last check
-        after the deletion, nothing when there was none. Erased: how many were erased for good,
-        ErasedUnknown: of how many that is not known.
+        after the deletion, nothing when there was none. Erased: Get-EraseCount, when something was
+        chosen to be erased before.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, [ValidateSet('Restoring', 'Looking', 'Ended')][string]$Phase = 'Ended', [switch]$Stopping, [int]$Erased, [int]$ErasedUnknown, [string]$Damage)
+    param([Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Deleted, [Parameter(Mandatory)][int]$Held, [Parameter(Mandatory)][AllowNull()]$Verify, [ValidateSet('Restoring', 'Looking', 'Ended')][string]$Phase = 'Ended', [switch]$Stopping, $Erased, [string]$Damage)
     $r = [PSCustomObject]@{ State = ''; Text = ''; Level = 'Warning'; CanStop = $false; CanCheck = $false; CanContinue = $false; ContinueText = 'Continue'; CanChoose = $false }
     $c = $Count
     if ($Phase -ne 'Ended') {
@@ -861,8 +864,10 @@ function Get-RestoreState {
         )
         if ($open) { $r.State = 'Restored, still open'; $r.Level = 'Warning'; $r.Text += ". $($open -join '. ')" }
     }
-    if ($ErasedUnknown) { $r.State = 'Restored, still open'; $r.Level = 'Warning'; $r.Text += ". It is not known whether $(Format-Count $ErasedUnknown 'other message') $(if ($ErasedUnknown -eq 1) { 'was' } else { 'were' }) erased" }
-    if ($Erased) { $r.Text += ". $(Format-Count $Erased message) erased for good" }
+    $dark = $Erased.unknown + $Erased.notRead
+    if ($dark) { $r.Text += ". It is not known whether $(Format-Count $dark 'other message') $(if ($dark -eq 1) { 'was' } else { 'were' }) erased" }
+    if ($Erased.total) { $r.Text += ". $(Format-Count $Erased.sure message) erased for good$(Get-EraseTail -Count $Erased)$(if ($Erased.notStarted) { ", $($Erased.notStarted) not started to be erased" })" }
+    if ($dark -or $Erased.back -or $Erased.gone -or $Erased.seen -or $Erased.twin -or $Erased.failed -or $Erased.notStarted) { $r.State = 'Restored, still open'; $r.Level = 'Warning' }
     if ($v.similar) { $r.Text += ". $(Format-Count $v.similar message) with a similar MessageId $(if ($v.similar -eq 1) { 'was' } else { 'were' }) not touched" }
     if ($v.notSought) { $r.Text += ". $(Format-Count $v.notSought 'deleted message') could not be looked for in other mailboxes" }
     $r
@@ -889,9 +894,9 @@ function Get-RestoreDetail {
     if ($c.failed) { "$(Format-Count $c.failed message) $(& $many $c.failed 'was' 'were') not moved, the reason is in the list" }
     if ($c.notRead) { "$(Format-Count $c.notRead message) $(& $many $c.notRead 'was' 'were') moved and not read again yet$(if (-not $Off) { ': press Check unknown' })" }
     if ($c.unknown) { "What became of $(Format-Count $c.unknown message) is not known$(if (-not $Off) { ': press Check unknown' })" }
-    if ($Erased.ok) { "$(Format-Count $Erased.ok message) $(& $many $Erased.ok 'was' 'were') erased for good and cannot be restored: $(& $many $Erased.ok 'its copy is' 'their copies are') in the quarantine" }
-    if ($Erased.unknown) { "Whether $(Format-Count $Erased.unknown message) $(& $many $Erased.unknown 'was' 'were') erased is not known" }
-    if ($Stay) { "$(Format-Count $Stay 'deleted message') $(& $many $Stay 'was' 'were') not chosen and $(& $many $Stay 'stays' 'stay') deleted" }
+    if ($Erased.sure) { "$(Format-Count $Erased.sure message) $(& $many $Erased.sure 'was' 'were') erased for good and cannot be restored: $(& $many $Erased.sure 'its copy is' 'their copies are') in the quarantine" }
+    if ($Erased) { Get-EraseFate -Count $Erased -Off:$Off }
+    if ($Stay) { "$(Format-Count $Stay 'deleted message') $(& $many $Stay 'was' 'were') not chosen to be restored and $(& $many $Stay 'stays' 'stay') deleted" }
     $open = $d.failed + $d.notStarted + $d.noCopy + $d.gone + $Held
     if ($open) { "$(Format-Count $open message) $(& $many $open 'was' 'were') not deleted by this program$(if ($d.gone -or $Held) { ": $(@(if ($d.gone) { "$($d.gone) moved or deleted by others" }; if ($Held) { "$Held held back by the plan" }) -join ', ')" })" }
     if ($Verify.left) { "The last check, before the restore, found $(Format-Count $Verify.left message) left in the mailboxes" }
@@ -947,7 +952,11 @@ function Get-RestoreNumber {
     & $row 'Moved, not read again' $c.notRead (& $warn $c.notRead)
     & $row 'Not started' $c.notStarted (& $warn $c.notStarted)
     & $row 'Not chosen, stay deleted' $Stay
-    if ($Erased) { & $row 'Erased for good' $Erased.ok }
+    if ($Erased) {
+        $not = $Erased.total - $Erased.sure
+        & $row 'Erased for good' $Erased.sure
+        if ($not) { & $row 'Chosen to be erased, not proven' $not 'Warning' }
+    }
     & $row 'Quarantine' $Fact.quarantine
     & $row 'Folder of the copies' (Get-CopyFolderName -Incident $Fact.incident -Plan $Fact.plan -Sha256 $Sha256)
 }

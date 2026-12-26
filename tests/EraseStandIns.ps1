@@ -1,18 +1,18 @@
 # Stand-ins for an erasing: a case whose messages are deleted and whose mailboxes were checked, and a run
 # as the window starts it. Dot-source it in BeforeAll after RestoreStandIns.ps1.
 
-# As $script:NewRestoreCase, then the check. Checked: numbers of it that differ. NoCheck: none was made
+# As $script:NewRestoreCase, then the check. Checked: numbers of it that differ, Rows: lines of its file. NoCheck: none was made
 $script:NewEraseCase = {
-    param([array]$Of = @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3')), [array]$More = @(), [string[]]$Skip = @(), [int[]]$Unsure = @(), [array]$NoCopy = @(), [hashtable]$Checked = @{}, [switch]$NoCheck)
+    param([array]$Of = @(@('a@x.test', 'i1'), @('b@x.test', 'i2'), @('c@x.test', 'i3')), [array]$More = @(), [string[]]$Skip = @(), [int[]]$Unsure = @(), [array]$NoCopy = @(), [hashtable]$Checked = @{}, [string[]]$Rows = @(), [switch]$NoCheck)
     & $script:NewRestoreCase -Of $Of -More $More -Skip $Skip -Unsure $Unsure -NoCopy $NoCopy
     $script:EwsMayErase = @{}; $script:EwsMayEraseNow.Clear(); $script:EwsNeverErase.Clear()
     $script:Case.Wipe = $null; $script:Case.Picked = @{}
-    if (-not $NoCheck) { & $script:Checked2 -With $Checked }
+    if (-not $NoCheck) { & $script:Checked2 -With $Checked -Rows $Rows }
     $script:Hook.Clear(); $script:Calls.Clear(); $script:Deleted.Clear()
 }
 # A complete check of all mailboxes, just now, with its file. With: numbers that differ
 $script:Checked2 = {
-    param([hashtable]$With = @{})
+    param([hashtable]$With = @{}, [string[]]$Rows = @())
     $c = $script:Case
     $now = Format-UtcTime ([datetime]::UtcNow)
     $c.Seen = @{ from = $now; to = $now; read = 3; scope = 3; notRead = 0; doubt = 0; left = 0; removed = 3; removedIn = 3 }
@@ -20,7 +20,7 @@ $script:Checked2 = {
     $e = Add-IncidentEntry -Incident $c.Incident -Type INTENT -With @{ action = 'Verify'; plan = 1; run = $c.Run }
     $no = Get-NextFileNumber -Path $c.Incident.Path -Kind 'verify'
     $path = Get-IncidentFilePath -Path $c.Incident.Path -Kind 'verify' -Number $no
-    $sha = Write-IncidentFile -Path $path -Kind 'verify' -Fact @{ plan = 1; counts = $c.Seen } -Line @()
+    $sha = Write-IncidentFile -Path $path -Kind 'verify' -Fact @{ plan = 1; counts = $c.Seen } -Line $Rows
     $null = Add-IncidentEntry -Incident $c.Incident -Type VERIFY -With @{ of = $e; plan = 1; run = $c.Run; result = 'OK'; counts = $c.Seen; file = (Split-Path $path -Leaf); sha256 = $sha }
 }
 # Confirmed first, as the window does it
@@ -58,6 +58,9 @@ $script:ReopenWipe = {
 $script:Fell = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Wipe.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
 $script:WhyWipe = { param([int]$No = 1) $script:Case.Wipe.Outcome[$No].reason }
 $script:After = { Get-DeleteState -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $script:Case.Seen }
-$script:StateWipe = { param([hashtable]$With = @{}) Get-EraseState -Count (Get-EraseCount -Control $script:Case.Wipe) -After (& $script:After) -Deleted (Get-DeleteCount -Control $script:Case.Control).ok @With }
+$script:Sum = { $of = @{ Control = $script:Case.Wipe; Deleted = $script:Case.Control.Outcome }; if ($script:Case.Back) { $of.Restored = $script:Case.Back }; Get-EraseCount @of }
+$script:StateWipe = { param([hashtable]$With = @{}) Get-EraseState -Count (& $script:Sum) -After (& $script:After) @With }
 # How often the server was asked to erase something
 $script:Wipes = { @($script:Calls | Where-Object { $_ -like 'DeleteItem*' }).Count }
+# Numbers of an erasing, with those that are not 0
+$script:Zero = { param([hashtable]$With = @{}) $n = [ordered]@{ total = 9; ok = 0; notSaid = 0; notRead = 0; seen = 0; purged = 0; back = 0; gone = 0; failed = 0; unknown = 0; unlooked = 0; notStarted = 0; kept = 0; twin = 0; cannot = 0 }; foreach ($k in $With.Keys) { $n[$k] = $With[$k] }; $n.sure = $n.ok - $n.notSaid - $n.notRead - $n.seen; $n }

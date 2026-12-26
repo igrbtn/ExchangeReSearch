@@ -215,6 +215,21 @@ Describe 'Connect and Disconnect' {
         $script:Ticks | Should -Be 3
     }
 
+    It 'a first read that is still due waits for a second Connect, and does not draw over it' {
+        $script:Read = 0
+        $script:App.Tabs.Add(@{ Connected = { $script:Read++; throw 'no runspace' } })
+        & $script:Click 'BtnConnect'; & $script:Answer
+        $script:Ui.CmbServer.Text = 'EX2'
+        & $script:Click 'BtnConnect'
+        $was = & $script:Shown
+        Invoke-ShellDue | Should -BeFalse
+        "$(& $script:Shown)|$($script:Ui.CmbServer.Text)|$script:Read" | Should -Be "$was|EX2|0"
+        # The second one is refused: the first connection is still there, and so is what it has to read
+        & $script:Started[-1].OnError 'no answer' $script:Started[-1].State
+        Invoke-ShellDue | Should -BeTrue
+        $script:Read | Should -Be 1
+    }
+
     It 'an unread server list is said on the label and in Jobs, the badge tells it' {
         & $script:Click 'BtnConnect'
         $script:Reply.Servers = @(); $script:Reply.ServersError = 'denied'

@@ -557,7 +557,7 @@ Describe 'Closing an incident' {
             '7 messages were not moved, the reason is in the list'
             '8 messages were moved and not read again yet: press Check unknown'
             'What became of 10 messages is not known: press Check unknown'
-            '9 deleted messages were not chosen and stay deleted'
+            '9 deleted messages were not chosen to be restored and stay deleted'
             'This plan deletes nothing any more. To delete again press New search'
             'The copies are in q@x, folder f'
         )

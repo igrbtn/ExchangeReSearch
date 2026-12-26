@@ -42,7 +42,7 @@ function Get-CloseOpen {
         deleted = [int]$d.ok - [int]$d.onlyFound; onlyFound = [int]$d.onlyFound; unknown = [int]$d.unknown; failed = [int]$d.failed; notStarted = [int]$d.notStarted; gone = [int]$d.gone; noCopy = [int]$d.noCopy
         left = [int]$v.left; leftIn = [int]$v.leftIn; notRead = [int]$v.notRead; leftOut = [int]$v.leftOut; notSought = [int]$v.notSought; similar = [int]$v.similar; copies = [int]$v.copies; doubt = [bool]$v.doubt
         restoredOk = [int]$r.ok; restoreUnknown = [int]$r.unknown; restoreNotRead = [int]$r.notRead; restoreFailed = [int]$r.failed + [int]$r.gone; restoreNotStarted = [int]$r.notStarted; restoreThere = [int]$r.there; restoreOdd = [int]$r.odd
-        erased = [int]$e.ok; eraseUnknown = [int]$e.unknown; eraseNotRead = [int]$e.notRead; eraseFailed = [int]$e.failed; eraseNotStarted = [int]$e.notStarted; eraseElse = [int]$e.purged + [int]$e.back + [int]$e.gone; eraseSeen = [int]$e.seen; eraseKept = [int]$e.kept; eraseTwin = [int]$e.twin
+        erased = [int]$e.sure; eraseNotSaid = [int]$e.notSaid; eraseUnknown = [int]$e.unknown; eraseNotRead = [int]$e.notRead; eraseFailed = [int]$e.failed; eraseNotStarted = [int]$e.notStarted; eraseElse = [int]$e.purged + [int]$e.back + [int]$e.gone; eraseSeen = [int]$e.seen; eraseKept = [int]$e.kept; eraseTwin = [int]$e.twin
         held = $Held; unusable = $Unusable
     }
 }
@@ -78,6 +78,7 @@ function Get-CloseText {
         if ($o.restoreFailed) { "$(Format-Count $o.restoreFailed message) not restored" }
         if ($o.restoreNotStarted) { "$(Format-Count $o.restoreNotStarted message) not started to be restored" }
         if ($o.erased) { "$(Format-Count $o.erased message) erased for good" }
+        if ($o.eraseNotSaid) { "$(Format-Count $o.eraseNotSaid message) gone without an answer of the server to the erasing" }
         if ($o.eraseUnknown) { "whether $(Format-Count $o.eraseUnknown message) $(& $is $o.eraseUnknown 'was' 'were') erased is not known" }
         if ($o.eraseNotRead) { "$(Format-Count $o.eraseNotRead 'erased message') not read again" }
         if ($o.eraseSeen) { "$(Format-Count $o.eraseSeen 'erased message') seen again" }
