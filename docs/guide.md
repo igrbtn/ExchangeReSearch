@@ -38,7 +38,7 @@ What has to be there:
 
 ### 1.1 Put the program in its place
 
-Put it into a folder that operators can read but not change, so that nobody can give them another program. Download the ZIP of version 2.0.0 from the page of this project on GitHub (**Releases**, or **Code**, **Download ZIP**), then start Windows PowerShell **as administrator**. The folder `C:\Program Files\ExchangeReSearch` must not exist yet; for an update see 5.4.
+Put it into a folder that operators can read but not change, so that nobody can give them another program. Download the ZIP of version 2.0.0 from the page of this project on GitHub (**Releases**, version 2.0.0, **Source code (zip)**), then start Windows PowerShell **as administrator**. The folder `C:\Program Files\ExchangeReSearch` must not exist yet; for an update see 5.4.
 
 ```powershell
 $zip = 'C:\Temp\ExchangeReSearch.zip'
@@ -240,6 +240,7 @@ A long text is folded: **Show details** opens it. Everything that warns or names
 | `Interrupted: 4 copied, 5 not started, 2 unknown` | Stopped, closed, or the connection was lost | **Continue**. It looks into the quarantine first, so nothing is copied twice. **Check unknown** only looks |
 | `2 messages have no proven copy and will not be deleted` | They could not be copied, or the copy is not the same. The list has the reason | **Retry copy**. Two copies of a message at the most are tried. Or delete the others with **Delete the other 9...**. After that this plan makes no more copies: the 2 messages stay in the mailboxes and need a new search. When a message is too large, the administrator raises the limits of the quarantine mailbox (1.2) |
 | `11 messages copied and checked...` in yellow | Some messages were moved or are gone since the search, or the quarantine folder has another number of messages than expected | **Retry copy** or **Check copies**, whichever is offered. What was moved needs a new search |
+| `Nothing was copied: 2 messages not at their place any more` | All messages of the plan were moved or deleted since the search | **New search** |
 | `Nothing was copied. ...` in a line below the fields | The step did not begin | Do what the line says, mostly enter the quarantine mailbox in Settings and search again |
 
 ### Deleting and checking
@@ -406,7 +407,7 @@ The settings, logs and incidents are not in this folder and stay. The new versio
 
 First finish the incidents. After this nothing can be restored or erased with the program.
 
-1. **The role group.** In the Exchange Management Shell. When the group was made with `-WholeOrganization`, there is no scope: leave out the second line. The way back is the script of 1.3.
+1. **The role group.** In the Exchange Management Shell. When the group was made with `-WholeOrganization`, there is no scope: leave out the second line. The way back is the script of 1.3 with all operators in `-Member`.
 
 ```powershell
 Remove-RoleGroup 'ExchangeReSearch Operators' -Confirm:$false
@@ -465,6 +466,7 @@ Look at the first answer: it must be the quarantine mailbox. The second command 
 | Copies in backups and outside of Exchange, for example on phones or in exported files | Not known to the program |
 | How long Exchange keeps deleted messages | It is set on the database, and the role does not show it |
 | An incident closed while the file of its plan was damaged and messages were unknown | Its messages cannot be restored with the program any more, not even when the file comes back. An administrator can still look into Recoverable Items and the quarantine |
+| An incident closed while its plan was damaged and the outcome of a restore was unknown | The same: nothing more can be restored with the program. The messages stay in Recoverable Items and the copies in the quarantine, and an administrator goes on from there |
 | Free disk space of the quarantine database | Not known. The program checks only the quota of the mailbox |
 | Incidents of other operators and other computers | Not known. Two operators can work on the same message without hearing of each other |
 | A forged invitation with the address of the real organizer | Cannot be told from a real one. Look at calendar entries in the plan |

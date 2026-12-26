@@ -134,9 +134,9 @@ BeforeAll {
         }
         # What is folded is one of these and nothing else: written down here, not taken from the page
         if ($script:Tab.LblBrief.Visibility -eq 'Visible') {
-            $seen = @("$($script:Tab.LblBrief.Text)" -split "`n")
+            $seen = @("$($script:Tab.LblBrief.Text)" -split "`n|\.  " | ForEach-Object { $_.TrimEnd('.') })
             foreach ($l in "$($script:Tab.LblDetail.Text)" -split "`n") {
-                if ($l -cin $seen -or $l.StartsWith('Search begun at ') -or $l.StartsWith('The copies are in ') -or $l.StartsWith('To bring messages back press Restore. The copies are in ')) { continue }
+                if ($l.TrimEnd('.') -cin $seen -or $l.StartsWith('Search begun at ') -or $l.StartsWith('The copies are in ') -or $l.StartsWith('To bring messages back press Restore. The copies are in ')) { continue }
                 if ($l.StartsWith('Erased messages cannot be restored. Their copies are in ') -or $l -ceq 'This plan deletes nothing any more. To delete again press New search') { continue }
                 if ($l -cmatch '^\d+ cop(y|ies) of an invitation or an answer to one: Exchange has added a known header, all the rest is the same\z' -or $l -cmatch '^Of \d+ messages? the reading found nothing in any part of Recoverable Items either\z') { continue }
                 & $script:Bad "HIDDEN $l"
@@ -144,7 +144,7 @@ BeforeAll {
         }
         if ("$($script:Tab.LblDetail.Text)" -like '*press Check unknown*' -and -not @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored' | Where-Object { & $script:Vis $_ }).Count) { & $script:Bad "ADVICE detail, no button [$(& $script:Look)]" }
         # What is not known of the other step can still be found out from the page of this one
-        if (-not $r.Closed -and -not $r.Fault.Broken -and -not $r.Choice -and $r.Turn -cin 'Restore', 'Erase') {
+        if (-not $r.Closed -and -not $r.Fault.Plan -and -not $r.Choice -and $r.Turn -cin 'Restore', 'Erase') {
             foreach ($q in @('BtnCheckErased', $e), @('BtnCheckRestored', $b)) {
                 $odd = @($q[1].Values | Where-Object { $_.outcome -ceq 'UNKNOWN' -or ($_.outcome -ceq 'OK' -and $_.code -ceq 'NotRead') }).Count
                 if ([bool]$odd -ne [bool](& $script:Vis $q[0])) { & $script:Bad "BUTTON $($q[0]) with $odd not known, turn $($r.Turn) [$(& $script:Look)]" }

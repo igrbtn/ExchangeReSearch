@@ -598,11 +598,33 @@ Describe 'Closing the window and the next start' {
         & $script:App.Tabs[0].Tick
         $script:Tab[$button].Visibility | Should -Be 'Collapsed'
         $script:Tab.LblDetail.Text | Should -BeLike '*nothing is deleted or erased for good with it*'
+        # And it is no line that has to be opened first
+        $seen = if ($script:Tab.LblBrief.Visibility -eq 'Visible') { $script:Tab.LblBrief.Text } else { $script:Tab.LblDetail.Text }
+        $seen | Should -BeLike '*the list of the copies cannot be used*'
+        if ($r.Delete) { $script:Tab.LblBrief.Visibility | Should -Be 'Visible' }
         # A button that was drawn a moment ago
         $asked = & $script:JobCount 'DeleteCheck'
         & $script:Click $button
         & $script:JobCount 'DeleteCheck' | Should -Be $asked
         $script:Tab.LblHint.Text | Should -BeLike 'Nothing was deleted. The list of the copies cannot be used*'
+    }
+
+    It 'no deletion while <Name>' -TestCases @(
+        @{ Name = 'the journal has no list of the copies any more'; Hint = 'Nothing was deleted. The journal has no list of the copies. Press Retry copy if it is there, otherwise Close incident and search again*' }
+        @{ Name = 'another program holds the list'; Hint = 'Nothing was deleted. The list of the copies cannot be used: copies-001.jsonl cannot be read: *Close the program that holds the file and try again*' }
+    ) {
+        & $script:Ready
+        $path = $script:App.Incident.Record.Folder.Path
+        if ($Name -like '*journal*') {
+            $j = Join-Path $path 'journal.jsonl'
+            $lines = @([System.IO.File]::ReadAllText($j) -split "`n" | Where-Object { $_ -and $_ -notmatch '"type":"COPIES"' })
+            [System.IO.File]::WriteAllText($j, "$($lines -join "`n")`n")
+        }
+        else { Mock Test-IncidentFile { 'copies-001.jsonl cannot be read: it is in use' } -ParameterFilter { $Path -like '*copies-001.jsonl' } }
+        & $script:Click 'BtnDelete'
+        & $script:JobCount 'DeleteCheck' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike $Hint
+        & $script:Sent | Should -Be 0
     }
 
     It 'Take off the list is refused while a deletion is not finished: <Name>' -TestCases @(
@@ -622,7 +644,7 @@ Describe 'Closing the window and the next start' {
         $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
         & $script:Click 'BtnTakeOff'
         $ended = [bool](Get-IncidentStory -Path $path).Ended
-        "$ended $($script:Tab.LblHint.Text)" | Should -BeLike $(if ($May) { 'True *' } else { 'False INC-* was not taken off the list: messages of it were deleted, or may have been, and it is not finished (*). Open it and press Close incident*' })
+        "$ended $($script:Tab.LblHint.Text)" | Should -BeLike $(if ($May) { 'True *' } else { 'False INC-* was not taken off the list: a deletion was begun and is not finished (*). Open it and press Close incident*' })
     }
 
     It 'a finished incident is not among the unfinished ones, one with something left is' {

@@ -72,7 +72,7 @@ What protects you: only messages of the plan are deleted, each by its own id, on
 
 ## Start
 
-Download the ZIP, unpack the whole folder, and let an administrator prepare Exchange once, as in [part 1 of the guide](docs/guide.md#1-preparing-by-the-administrator). Then:
+Download version 2.0.0 under **Releases** (**Source code (zip)**), unpack the whole folder, and let an administrator prepare Exchange once, as in [part 1 of the guide](docs/guide.md#1-preparing-by-the-administrator). Then:
 
 ```powershell
 powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1

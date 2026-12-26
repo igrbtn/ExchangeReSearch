@@ -30,7 +30,7 @@ function Get-TakeOffBar {
     param([Parameter(Mandatory)]$Story)
     if (-not $Story.Delete -or $Story.ClosedNow) { return }
     $view = Get-StoryView -Story $Story -Check
-    if ($view.Open) { "messages of it were deleted, or may have been, and it is not finished ($($view.Text)). Open it and press Close incident" }
+    if ($view.Open) { "a deletion was begun and is not finished ($($view.Text)). Open it and press Close incident" }
 }
 
 function Get-RestoreWait {

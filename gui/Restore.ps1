@@ -421,7 +421,7 @@ function Show-PlanRestore {
         if ($runs) { "Now: $($b.Control.Now)" }
         elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Held (Get-HeldCount -Counts $r.Plan.Fact.counts) -Verify $r.Delete.Verify.Count -Erased $erased -Off:([bool]$r.Fault.Plan) -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
         if (-not $runs) { Get-PageFault }
-        if (-not $runs -and $erased -and -not $r.Folder.Damage -and -not $r.Fault.Broken) { Get-HeldText -Held (Get-PageHeld) }
+        if (-not $runs -and $erased -and -not $r.Folder.Damage) { Get-HeldText -Held (Get-PageHeld) }
         if ($b.Control.EventLog) { "Windows Event Log: not written: $($b.Control.EventLog)" }
         if ($b.Reason) { "$($b.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }

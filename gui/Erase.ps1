@@ -362,7 +362,7 @@ function Show-PlanErase {
         elseif (-not $r.Folder.Damage) { Get-EraseDetail -Count $count -Fact $e.Fact -Before $of.Before -Off:([bool]$r.Fault.Plan) -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) }
         if (-not $runs) { Get-PageFault }
         if ($bar -and -not $r.Fault.Broken) { "Nothing more is erased now: $bar" }
-        if ($held -and -not $r.Folder.Damage -and -not $r.Fault.Broken) { $held }
+        if ($held -and -not $r.Folder.Damage) { $held }
         # Why the last check did not come to its end, or did not begin
         if (-not $runs -and $r.Delete.Reason) { ConvertTo-Sentence $r.Delete.Reason }
         if ($e.Control.EventLog) { "Windows Event Log: not written: $($e.Control.EventLog)" }

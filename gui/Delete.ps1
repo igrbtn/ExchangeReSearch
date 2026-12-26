@@ -77,7 +77,9 @@ function Assert-DeleteStart {
     if ($Check -or $Verify) { return }
     # From the disk and not from the last look of the page
     $why = Get-CopiesFault -Path $r.Folder.Path
-    if ($why) { throw "$(ConvertTo-Sentence $why). Press Close incident, then search again" }
+    # Gone is not busy
+    $busy = $why -match '(copies-\d+\.jsonl) cannot be read: ' -and [System.IO.File]::Exists((Join-Path $r.Folder.Path $matches[1]))
+    if ($why) { throw "$(ConvertTo-Sentence $why). $(if ($busy) { 'Close the program that holds the file and try again' } else { 'Press Retry copy if it is there, otherwise Close incident and search again' })" }
     if (-not $r.Delete -and -not (Get-CopyView).CanDelete) { throw 'The copies are not finished' }
     if ($r.Delete -and (Get-DeleteUnlooked -Control $r.Delete.Control)) { throw 'What became of some messages is not known. Press Check unknown first' }
     $old = @(Get-DeletionAge -Fact $r.Plan.Fact -Copied $r.Copy.At -Hours ([int](Get-AppSettings).SearchValidHours) -Begun:(Test-DeleteBegun) | Where-Object { $_.State -eq 'Stop' })
