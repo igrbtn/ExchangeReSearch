@@ -339,9 +339,9 @@ function Resume-Incident {
 }
 
 function Clear-Incident {
-    # New search
+    # New search. KeepList: the incidents of this computer were read already, and nothing was added to them since
     [CmdletBinding()]
-    param()
+    param([switch]$KeepList)
     if (Test-CopyRunning) { return }
     Stop-Incident
     Close-IncidentRecord
@@ -351,7 +351,7 @@ function Clear-Incident {
     Show-Incident
     Show-IncidentTables
     Show-IncidentScope
-    Update-UnfinishedList
+    if (-not $KeepList) { Update-UnfinishedList }
 }
 
 function Reset-IncidentServer {
@@ -377,7 +377,8 @@ function Reset-IncidentServer {
         $script:App.Incident.Record.View = 'Plan'
         Show-IncidentTables
     }
-    elseif ($server -and $s.Server -ne $server) { Clear-Incident } else { Set-TabSearchServer -Tab 'Incident'; Show-IncidentTables }
+    # Reading dozens of incidents takes seconds, and beside the first jobs of a connection it holds up the window
+    elseif ($server -and $s.Server -ne $server) { Clear-Incident -KeepList:($s.Phase -ceq 'Draft' -and -not $script:App.Incident.Record.Folder) } else { Set-TabSearchServer -Tab 'Incident'; Show-IncidentTables }
     Show-IncidentScope
 }
 
