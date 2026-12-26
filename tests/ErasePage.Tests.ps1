@@ -415,3 +415,216 @@ Describe 'The next start after an erasing' {
         $script:App.Incident.Record.Closed = $null
     }
 }
+
+Describe 'The page of an erasing, line by line' {
+    BeforeAll {
+        $script:Now = { $script:App.Incident.Record.Erase.NextDraw = [datetime]::MinValue; Show-Incident }
+        $script:Say2 = { "$($script:Tab.LblDetail.Text)" -split "`n" }
+    }
+    AfterEach { & $script:LetGo }
+
+    It 'the start has its own look at what is not possible: <Name>' -TestCases @(
+        @{ Name = 'no plan'; Do = { $script:App.Incident.Record.Plan = $null }; Say = 'No message of a plan was deleted' }
+        @{ Name = 'nothing was deleted'; Do = { $script:App.Incident.Record.Delete = $null }; Say = 'No message of a plan was deleted' }
+        @{ Name = 'closed, also for a look'; Do = { $script:App.Incident.Record.Closed = @{ at = 'x' } }; Say = 'The incident is closed' }
+        @{ Name = 'mailboxes are being checked'; Do = { $script:App.Incident.Record.Delete.Phase = 'Running' }; Say = 'Messages are being deleted or mailboxes are being checked' }
+    ) {
+        & $script:Gone3
+        $keep = $script:App.Incident.Record.Clone()
+        Mock Assert-CopyStart {}
+        & $Do
+        try { { Assert-EraseStart -Check } | Should -Throw $Say } finally { foreach ($k in 'Plan', 'Delete', 'Closed') { $script:App.Incident.Record[$k] = $keep[$k] }; $script:App.Incident.Record.Delete.Phase = 'Ended' }
+    }
+
+    It 'without a tick nothing is asked' {
+        & $script:Gone3; & $script:Choose -Not 1, 2, 3
+        Request-PlanErase
+        & $script:JobCount 'EraseCheck' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -Be 'Nothing was erased. No message has a tick'
+    }
+
+    It 'the look before the question: <Name>' -TestCases @(
+        @{ Name = 'it failed'; Do = { param($J) & $J.OnError 'no server' $J.State }; Say = 'Nothing was erased. no server'; Asks = 0 }
+        @{ Name = 'it gave no answer'; Do = { param($J) & $J.OnComplete $null $J.State }; Say = 'Nothing was erased. the job gave no answer'; Asks = 0 }
+        @{ Name = 'it belongs to another question'; Do = { param($J) $script:App.Incident.Record.Asking = @{ Other = 1 }; & $J.OnError 'late' $J.State }; Say = 'Looking at the plan*'; Asks = 0 }
+        @{ Name = 'the window closes'; Do = { param($J) & $J.OnComplete (& $script:Answer) $J.State; $script:App.Closing = $true }; Say = '*'; Asks = 0 }
+        @{ Name = 'it says that nothing can start'; Do = { param($J) & $J.OnComplete (& $script:Answer -Ok $false) $J.State }; Say = '*'; Asks = 1 }
+    ) {
+        & $script:Gone3; & $script:Choose
+        & $script:Click 'BtnEraseChosen'
+        & $Do (& $script:Job 'Look at the plan,')
+        & $script:Later
+        $script:App.Closing = $false
+        $script:Asked.Count | Should -Be $Asks
+        $script:Tab.LblHint.Text | Should -BeLike $Say
+        & $script:Runs 'Erase' | Should -Be 0
+        if ($Asks) { "$($script:Asked[0].Yes)|$($script:Asked[0].Number)|$($script:Asked[0].No)|$($script:Asked[0].Heading)" | Should -Be '||Close|The erasing cannot be started' }
+    }
+
+    It 'the page shows another incident when the answer comes: nothing starts' {
+        & $script:Gone3; & $script:Choose
+        $script:Yes = { $script:App.Incident.Record.Asking = @{ Other = 1 }; $true }
+        & $script:Agree
+        & $script:Runs 'Erase' | Should -Be 0
+        $script:App.Incident.Record.Asking = $null
+    }
+
+    It 'the start checks again what was confirmed: <Name>' -TestCases @(
+        @{ Name = 'another quarantine'; With = @{ Quarantine = 'other@x.test'; Messages = 1 }; Say = 'Nothing was erased. The quarantine mailbox was changed in Settings meanwhile' }
+        @{ Name = 'another number'; With = @{ Quarantine = 'quar@x.test'; Messages = 2 }; Say = 'Nothing was erased. The number of messages has changed meanwhile' }
+    ) {
+        & $script:Gone3
+        Start-PlanErase -Connection (Get-SearchConnection) -No 1 -Mailboxes 1 @With
+        $script:Tab.LblHint.Text | Should -Be $Say
+        & $script:Runs 'Erase' | Should -Be 0
+        @($script:OpLog | Where-Object { $_ -like 'Erase|*' }).Count | Should -Be 0 -Because 'nothing had begun'
+    }
+
+    It 'Check unknown has its own name in the log, in the state and when it cannot start' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { 'lost' }
+        & $script:DoErase
+        $script:Hook.Clear()
+        & $script:Click 'BtnCheckErased'
+        $script:Tab.LblState.Text | Should -Be 'Looking for 2 messages in the mailboxes'
+        $script:OpLog[-1] | Should -BeLike 'Check erased|*|STARTED|looking for 2 messages*'
+        $e = @(& $script:Journal | Where-Object { $_.type -ceq 'CONFIRMED' -and $_.action -ceq 'Erase' })
+        "$($e[-1].check) $($e[-1].messages)" | Should -Be 'True 0'
+        & $script:DoErase
+        $script:OpLog[-1] | Should -BeLike 'Check erased|*'
+        @($script:Events | Where-Object { $_ -like 'CONFIRMED*erased for good*' }).Count | Should -Be 1 -Because 'only the erasing is confirmed'
+        $script:App.Incident.Record.Erase.Control.Outcome[3] = New-EraseOutcome -No 3 -Outcome UNKNOWN
+        $script:LogFails = @('STARTED')
+        try { Start-EraseCheck } finally { $script:LogFails = $null }
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was checked. *'
+    }
+
+    It 'the journal fails when it starts: FAILED in the operator log, and the run is over' {
+        & $script:Gone3; & $script:Choose
+        Mock Add-IncidentEntry { throw 'the journal is locked' } -ParameterFilter { $Type -ceq 'CONFIRMED' }
+        & $script:Agree
+        $script:OpLog[-1] | Should -BeLike 'Erase|*|FAILED|*the journal is locked*'
+        & $script:Runs 'Erase' | Should -Be 0
+        $script:App.Incident.Record.Erase | Should -BeNullOrEmpty
+    }
+
+    It 'Stop twice: the first reason stays, and after the end there is nothing to stop' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        Stop-PlanErase -Reason 'first'; Stop-PlanErase -Reason 'second'
+        $script:App.Incident.Record.Erase.Control.Reason | Should -Be 'first'
+        & $script:DoErase
+        $script:App.Incident.Record.Erase.Control.Stop = $false
+        Stop-PlanErase -Reason 'late'
+        $script:App.Incident.Record.Erase.Control.Stop | Should -BeFalse
+        & $script:Say2 | Should -Contain 'first'
+    }
+
+    It 'the end of a run: <Name>' -TestCases @(
+        @{ Name = 'the job broke off'; Do = { param($J) & $J.OnError 'the job died' $J.State }; Log = 'Erase|*|FAILED|*the job died*'; Say = 'the job died' }
+        @{ Name = 'the connection was lost'; Do = { param($J) $script:App.Incident.Record.Erase.Control.Lost = 'the server did not answer'; & $J.OnComplete $null $J.State }; Log = 'Erase|*|STOPPED|*the server did not answer*'; Say = 'the server did not answer' }
+    ) {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        & $Do (& $script:Job 'Erase')
+        $script:OpLog[-1] | Should -BeLike $Log
+        & $script:Say2 | Should -Contain $Say
+    }
+
+    It 'a run that ends after another incident was opened: only the log hears of it' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $j = & $script:Job 'Erase'
+        $mine = $script:App.Incident.Record.Erase
+        $script:App.Incident.Record.Erase = $null
+        Mock Set-ShellReadStatus {}
+        & $j.OnComplete $null $j.State
+        Should -Invoke Set-ShellReadStatus -Times 0 -Exactly
+        $script:OpLog[-1] | Should -BeLike 'Erase|*'
+        $script:App.Incident.Record.Erase = $mine
+    }
+
+    It 'below the state: each of these only when there is something to say' {
+        & $script:Wiped
+        $r = $script:App.Incident.Record
+        $all = & $script:Say2
+        $all[0] | Should -Match '\ASearched for: .*[^,]\.\z'
+        $all[0] | Should -Not -BeLike '*only in*'
+        $all | Should -Contain 'This plan deletes nothing any more. To delete again press New search'
+        @($all | Where-Object { $_ -like 'Now:*' -or $_ -like 'Windows Event Log*' -or $_ -like 'It can only*' -or $_ -like 'Nothing more is erased now*' }).Count | Should -Be 0
+        @($all | Where-Object { -not $_ }).Count | Should -Be 0
+        $r.Plan.Fact.condition | Add-Member NoteProperty unit 'x.test/Sales' -Force
+        $r.Erase.Control.EventLog = 'no source'; $r.Erase.Reason = 'why it ended'; $r.Erase.Note = 'a note'; $r.Warning = 'a warning'
+        & $script:Now
+        $all = & $script:Say2
+        $all[0] | Should -BeLike '*, only in x.test/Sales.'
+        foreach ($x in 'Windows Event Log: not written: no source', 'why it ended', 'a note', 'a warning') { $all | Should -Contain $x }
+        $r.Folder.Damage = 'a later version'
+        & $script:Now
+        $all = & $script:Say2
+        $all | Should -Contain 'It can only be looked at: a later version'
+        $all | Should -Not -Contain 'This plan deletes nothing any more. To delete again press New search'
+        $r.Folder.Damage = ''
+    }
+
+    It 'while it runs: what is at hand, and none of the lines of the end' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:App.Incident.Record.Erase.Control.Now = 'a@x.test'
+        & $script:Now
+        $all = & $script:Say2
+        $all | Should -Contain 'Now: a@x.test'
+        $all | Should -Not -Contain 'This plan deletes nothing any more. To delete again press New search'
+        $was = $script:CopyMostRunning; $script:CopyMostRunning = 1
+        try {
+            $script:App.Incident.Record.Erase.Control.Changes++
+            & $script:Now; & $script:Now
+            $script:Tab.GridErase.Items.Count | Should -Be 1
+            $script:Tab.LblPlanInfo.Text | Should -Be 'Only 1 of 3 are shown, the exported list has all'
+            $script:App.Incident.Record.Erase.NextDraw | Should -BeGreaterThan ([datetime]::UtcNow)
+        } finally { $script:CopyMostRunning = $was }
+        & $script:DoErase
+        & $script:Now
+        $script:Tab.GridErase.Items.Count | Should -Be 3
+        $script:Tab.LblPlanInfo.Text | Should -Be ''
+    }
+
+    It 'why nothing more is erased now stands there after a part of it' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoErase
+        $script:App.Incident.Record.Delete.Verify.Count.to = Format-UtcTime ([datetime]::UtcNow.AddHours(-5))
+        & $script:Now
+        @(& $script:Say2 | Where-Object { $_ -like 'Nothing more is erased now: the last check is*old*' }).Count | Should -Be 1
+        $script:Tab.BtnContinueErase.Visibility | Should -Be 'Collapsed'
+    }
+
+    It 'many messages: the page is drawn first, the tables a moment later, and not twice' {
+        $was = $script:CopyAtOnce; $script:CopyAtOnce = 0
+        try {
+            & $script:Wiped
+            $e = $script:App.Incident.Record.Erase
+            $script:App.Incident.ErasedOf = ''
+            $e.Drawn = ''; $e.Later = $false; & $script:Now
+            "$($script:Tab.GridErase.Items.Count) $($e.Later)" | Should -Be '0 True'
+            Show-Incident
+            $script:Tab.GridErase.Items.Count | Should -Be 0 -Because 'the moment is not over'
+            & $script:Now
+            "$($script:Tab.GridErase.Items.Count) $($e.Later)" | Should -Be '3 False'
+            Mock Get-EraseNumber {}
+            & $script:Now
+            Should -Invoke Get-EraseNumber -Times 0 -Exactly
+        } finally { $script:CopyAtOnce = $was }
+    }
+
+    It 'the list is not written without a name for the file, and has the restored ones' {
+        & $script:Gone3; & $script:Choose 'BtnRestore' -Not 2, 3
+        & $script:AgreeBack; & $script:DoRestore
+        & $script:Choose; & $script:Agree; & $script:DoErase
+        $n = $script:Started.Count
+        Mock Get-SavePath { '' }
+        Export-PlanErase
+        $script:Started.Count | Should -Be $n
+        Mock Get-SavePath { Join-Path $TestDrive 'list.csv' }
+        Export-PlanErase
+        $with = $script:Started[-1].Request.Parameters.With
+        "$($with.Restored[1].outcome)" | Should -Be 'OK'
+        $with.RestoreChosen.ContainsKey(1) | Should -BeTrue
+    }
+}
