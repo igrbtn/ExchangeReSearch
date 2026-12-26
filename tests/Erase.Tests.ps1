@@ -694,7 +694,7 @@ Describe 'What is said of an erasing' {
         $t | Should -BeLike '*Of 1 message a copy lies in the part of Recoverable Items that users do not see: an administrator can bring it back*'
         $t | Should -BeLike '*Of 2 messages the reading found nothing*'
         $t | Should -BeLike '*1 mailbox was on hold*Whether 2 mailboxes are on hold or have single item recovery is not known*'
-        $t | Should -BeLike '*A hold of the whole organization, backups*are not known to this program*'
+        $t | Should -BeLike '*not known to this program: the message in other mailboxes, a hold of the whole organization, backups*'
         $t | Should -BeLike '*cannot be restored. Their copies are in quar@x.test, folder INC-1 plan 001 AB*never cleans*'
         $t = (Get-EraseDetail @of -Count (& $script:C @{ notRead = 3; cannot = 0 })) -join "`n"
         $t | Should -Not -BeLike '*Users can no longer recover*'

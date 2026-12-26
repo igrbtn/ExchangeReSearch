@@ -305,15 +305,20 @@ function Get-IncidentReport {
 
 # --- The file for people -----------------------------------------------------
 
+# Where a long address, path or MessageId may go on in the next line, so that no word is broken in its middle
+$script:ReportLong = New-Object regex '[^\s&;<>]{20,}'
+$script:ReportBreak = New-Object regex '(?<=[@\\/_.=+-])(?=[^@\\/_.=+-])|(?<=\G.{24})(?=.)'
 $script:ReportStyle = @'
 body{font:14px/1.45 "Segoe UI",Arial,sans-serif;color:#1f2933;margin:24px;max-width:1500px}
 h1{font-size:22px;margin:0 0 8px}h2{font-size:16px;margin:26px 0 6px}
 .state{border-left:6px solid #8a94a0;background:#f1f3f5;padding:10px 14px;font-size:16px}
 .Ok{border-color:#2e7d32;background:#e8f5e9}.Warning{border-color:#b26a00;background:#fff4e0}.Error{border-color:#c62828;background:#fdeaea}
-table{border-collapse:collapse;margin:4px 0;width:100%}th,td{border:1px solid #cfd6dd;padding:4px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+table{border-collapse:collapse;margin:4px 0;width:100%}th,td{border:1px solid #cfd6dd;padding:4px 8px;text-align:left;vertical-align:top}
+p,.state,.pair td:last-child{overflow-wrap:break-word}
 th{background:#eef1f4;font-weight:600}table.pair{width:auto;min-width:50%}table.pair td:first-child{white-space:nowrap}
-.hash{font-family:Consolas,monospace;font-size:12px}.muted{color:#5b6670}
-@media print{body{margin:0;font-size:11px}h2{break-after:avoid}tr{break-inside:avoid}}
+.hash{font-family:Consolas,monospace;font-size:12px;word-break:break-all;min-width:9em}.sub{color:#5b6670}.muted{color:#5b6670}
+@page{size:A4 landscape;margin:10mm}
+@media print{body{margin:0;font-size:11px}.hash{font-size:9px}th,td{padding:3px 5px}h2{break-after:avoid}tr{break-inside:avoid}}
 '@
 
 function ConvertTo-ReportPage {
@@ -322,16 +327,24 @@ function ConvertTo-ReportPage {
     param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Made)
     $b = New-Object System.Text.StringBuilder
     $add = { param($Text) $null = $b.Append($Text).Append("`n") }
+    $cell = {
+        param([string]$t, $Whole)
+        if ($script:ReportOdd.IsMatch($t)) { $t = if ($script:ReportHidden.IsMatch($t)) { ConvertTo-ReportHtml $t } else { [System.Net.WebUtility]::HtmlEncode($t) } }
+        if (-not $Whole -and $t.Length -ge 20 -and $script:ReportLong.IsMatch($t)) { $t = $script:ReportLong.Replace($t, $soft) }
+        $t
+    }
+    $soft = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $script:ReportBreak.Replace($m.Value, '<wbr/>') }
     $table = {
+        # A name of a column may be a list: the others stand below the first, each with a word before it or none
         param($Row, $Columns, $Class)
         & $add "<table$(if ($Class) { " class='$Class'" })><thead><tr>$(foreach ($c in $Columns) { "<th>$($c[1])</th>" })</tr></thead><tbody>"
-        $cells = @(foreach ($c in $Columns) { [PSCustomObject]@{ Name = $c[0]; Open = $(if ($c[2]) { "<td class=`"$($c[2])`">" } else { '<td>' }) } })
+        $cells = @(foreach ($c in $Columns) { [PSCustomObject]@{ Name = @($c[0])[0]; Under = @(@($c[0]) | Select-Object -Skip 1); Open = $(if ($c[2]) { "<td class=`"$($c[2])`">" } else { '<td>' }); Hash = $c[2] -ceq 'hash' } })
         foreach ($x in $Row) {
             $null = $b.Append('<tr>')
             foreach ($c in $cells) {
-                $t = "$($x.($c.Name))"
-                if ($script:ReportOdd.IsMatch($t)) { $t = if ($script:ReportHidden.IsMatch($t)) { ConvertTo-ReportHtml $t } else { [System.Net.WebUtility]::HtmlEncode($t) } }
-                $null = $b.Append($c.Open).Append($t).Append('</td>')
+                $null = $b.Append($c.Open).Append((& $cell "$($x.($c.Name))" $c.Hash))
+                foreach ($u in $c.Under) { if ("$($x.($u[0]))") { $null = $b.Append('<div class="sub">').Append($u[1]).Append((& $cell "$($x.($u[0]))")).Append('</div>') } }
+                $null = $b.Append('</td>')
             }
             $null = $b.Append("</tr>`n")
         }
@@ -353,9 +366,10 @@ function ConvertTo-ReportPage {
     if ($Report.Mailboxes) { & $table $Report.Mailboxes @(@('Mailbox', 'Mailbox'), @('State', 'State'), @('Reason', 'Reason')) } else { & $add "<p>$(if ($Report.Clean) { 'None: the last check has read all of them.' } elseif ($Report.Doubt) { 'None of those that were checked. The list of the mailboxes may not have been complete, so there may be others.' } else { 'Not known: the files of the incident do not say that all mailboxes were checked after the last change.' })</p>" }
     & $add "<h2>Messages of the plan ($($Report.Messages.Count))</h2>"
     if ($Report.Messages) {
-        $columns = @(@('No', 'No.'), @('Mailbox', 'Mailbox'), @('Folder', 'Folder'), @('Received', 'Received'), @('Sender', 'Sender'), @('Subject', 'Subject'), @('Copy', 'Copy'), @('Deleted', 'Deletion'), @('DeletedReason', 'Reason'))
-        if (@($Report.Messages | Where-Object { $_.Restored }).Count) { $columns += @(@('Restored', 'Restore'), @('RestoredTo', 'Restored to'), @('RestoredReason', 'Reason')) }
-        if (@($Report.Messages | Where-Object { $_.Erased }).Count) { $columns += @(@('Erased', 'Erasing'), @('LeftAfterErasing', 'Left after it'), @('ErasedReason', 'Reason')) }
+        # Few and wide columns, so that they fit on a sheet of paper: what belongs together stands in one cell
+        $columns = @(@('No', 'No.'), @(@('Mailbox', @('Folder', '')), 'Mailbox and folder'), @(@('Subject', @('Sender', 'from '), @('Received', '')), 'Message'), @('Copy', 'Copy'), @(@('Deleted', @('DeletedReason', '')), 'Deletion'))
+        if (@($Report.Messages | Where-Object { $_.Restored }).Count) { $columns += , @(@('Restored', @('RestoredTo', 'to '), @('RestoredReason', '')), 'Restore') }
+        if (@($Report.Messages | Where-Object { $_.Erased }).Count) { $columns += , @(@('Erased', @('LeftAfterErasing', 'left after it: '), @('ErasedReason', '')), 'Erasing') }
         & $table $Report.Messages $columns
         & $add '<h2>Copies in the quarantine</h2>'
         & $table $Report.Messages @(@('No', 'No.'), @('Copy', 'Copy'), @('CopyReason', 'Reason'), @('CopyPlace', 'Folder below that of the copies'), @('Sha256', 'SHA-256 of the message', 'hash'), @('CopySha256', 'SHA-256 of the copy', 'hash'), @('MessageId', 'MessageId'))

@@ -212,6 +212,7 @@ Describe 'The journal' {
         @{ Name = 'closed'; After = @(); Open = $false }
         @{ Name = 'closed, and a check of the report after it'; After = @(@{ Type = 'CLOSED'; With = @{} }); Open = $false }
         @{ Name = 'a restore'; After = @(@{ Type = 'CONFIRMED'; With = @{ action = 'Restore' } }); Open = $true }
+        @{ Name = 'a look for restored messages, written by an older version'; After = @(@{ Raw = '"type":"CONFIRMED","action":"Restore","check":true' }); Open = $false }
         @{ Name = 'a restore, and closed again'; After = @(@{ Type = 'CONFIRMED'; With = @{ action = 'Restore' } }, @{ Type = 'CONCLUDED'; With = @{ reason = 'x' } }); Open = $false }
         @{ Name = 'a new plan'; After = @(@{ Type = 'PLAN'; With = @{ plan = 2 } }); Open = $true }
         @{ Name = 'a reason that looks like a plan'; After = @(@{ Type = 'STOPPED'; With = @{ reason = '","type":"PLAN","x":"' } }); Open = $false }
@@ -221,7 +222,10 @@ Describe 'The journal' {
         Test-IncidentClosed -Path $i.Path | Should -BeFalse
         $null = Add-IncidentEntry -Incident $i -Type CONFIRMED -With @{ action = 'Erase' }
         $null = Add-IncidentEntry -Incident $i -Type CONCLUDED -With @{ reason = 'done' }
-        foreach ($e in $After) { $null = Add-IncidentEntry -Incident $i @e }
+        foreach ($e in $After) {
+            if ($e.Raw) { [System.IO.File]::AppendAllText((Join-Path $i.Path 'journal.jsonl'), "{`"v`":1,`"n`":$($i.Next),`"at`":`"2026-12-26T10:00:00.000Z`",$($e.Raw)}`n"); $i.Next++ }
+            else { $null = Add-IncidentEntry -Incident $i @e }
+        }
         Test-IncidentClosed -Path $i.Path | Should -Be (-not $Open)
         $was = (& $script:Lines $i).Count
         $next = $i.Next
@@ -230,6 +234,8 @@ Describe 'The journal' {
             if ($Open) { Add-IncidentEntry -Incident $i -Type CONFIRMED -With $with | Should -Be $next; $next++ }
             else { { Add-IncidentEntry -Incident $i -Type CONFIRMED -With $with } | Should -Throw '*the incident is closed' }
         }
+        # Check unknown of a restore puts nothing back, so it opens nothing
+        if (-not $Open) { { Add-IncidentEntry -Incident $i -Type CONFIRMED -With @{ action = 'Restore'; check = $true } } | Should -Throw '*the incident is closed' }
         (& $script:Lines $i).Count | Should -Be $(if ($Open) { $was + 3 } else { $was })
         $i.Next | Should -Be $next
         Close-Incident -Incident $i

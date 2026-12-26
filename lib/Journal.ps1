@@ -184,7 +184,7 @@ function Add-IncidentEntry {
     try {
         if ($Incident.Damage) { throw $Incident.Damage }
         if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
-        if ($Type -ceq 'CONFIRMED' -and $With.action -cne 'Restore' -and (Test-IncidentClosed -Path $Incident.Path)) { throw 'the incident is closed' }
+        if ($Type -ceq 'CONFIRMED' -and ($With.action -cne 'Restore' -or $With.check) -and (Test-IncidentClosed -Path $Incident.Path)) { throw 'the incident is closed' }
         $entry = [ordered]@{ v = $script:IncidentFormat; n = $Incident.Next; at = (Format-UtcTime ([datetime]::UtcNow)); type = $Type }
         foreach ($key in $With.Keys | Sort-Object) { $entry[$key] = $With[$key] }
         $bytes = $script:IncidentUtf8.GetBytes("$(ConvertTo-Json -InputObject $entry -Compress -Depth 6)`n")
@@ -207,7 +207,7 @@ function Add-IncidentEntry {
 
 function Test-IncidentClosed {
     # Whether the journal on the disk ends closed: nothing after CONCLUDED but a restore or a new plan opens it
-    # again. Get-IncidentStory says the same, but reads every line
+    # again, and Check unknown of a restore is none. Get-IncidentStory says the same, but reads every line
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     $file = Join-Path $Path 'journal.jsonl'
@@ -219,9 +219,29 @@ function Test-IncidentClosed {
         if ($lines[$n] -cnotmatch '"type":"(CONCLUDED|PLAN|CONFIRMED)"') { continue }
         $e = try { ConvertFrom-Json -InputObject $lines[$n] -ErrorAction Stop } catch { $null }
         if ($e.type -ceq 'CONCLUDED') { return $true }
-        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore')) { return $false }
+        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore' -and $e.check -ne $true)) { return $false }
     }
     $false
+}
+
+function Get-CopiesFault {
+    # Why nothing may be deleted by the list of the copies, read from the disk, or nothing. As in Get-StoryFault,
+    # but not every line is read. A run of copies that has not ended has no list yet: nothing is deleted then
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $lines = (Read-SharedText -Path (Join-Path $Path 'journal.jsonl')).Split("`n")
+    for ($n = $lines.Count - 1; $n -ge 0; $n--) {
+        if ($lines[$n] -cnotmatch '"type":"(COPIES|PLAN|CONFIRMED)"') { continue }
+        $e = try { ConvertFrom-Json -InputObject $lines[$n] -ErrorAction Stop } catch { $null }
+        if ($e.type -ceq 'COPIES') {
+            $why = Test-IncidentFile -Path (Join-Path $Path (Split-Path "$($e.file)" -Leaf)) -Sha256 $e.sha256
+            if ($why) { return "the list of the copies cannot be used: $why" }
+            return
+        }
+        # The confirmation of a copy is the one without an action
+        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and "$($e.action)" -cin '', 'Copy')) { break }
+    }
+    'the journal has no list of the copies'
 }
 
 function Read-IncidentJournal {

@@ -632,8 +632,10 @@ function Remove-ChosenIncident {
     $folder = $null
     try {
         $folder = New-IncidentHandle -Path $path -Lock (Lock-Incident -Path $path -Tries 4)
-        Repair-Incident -Incident $folder
+        $story = Repair-Incident -Incident $folder -PassThru
         if ($folder.Damage) { throw "$($folder.Damage). It stays in the list as long as its folder is there" }
+        $bar = Get-TakeOffBar -Story $story
+        if ($bar) { throw $bar }
         Write-ShellLog -Action 'Take off the list' -Target $number -Result STARTED -Details 'The folder stays'
         try { $null = Add-IncidentEntry -Incident $folder -Type ENDED -With @{ reason = 'taken off the list by the operator' } }
         catch { $why = "$_"; Write-ShellLog -Action 'Take off the list' -Target $number -Result FAILED -Details $why; throw $why }
@@ -664,8 +666,8 @@ function Show-IncidentArea {
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }
-    # The conditions of a plan are fixed
+    # The conditions of a plan are fixed, and stand below its state
     $ui.AreaFields.IsEnabled = -not $plan
-    # It tells of the next search, and the table needs the room
-    $ui.AreaScope.Visibility = if ($plan) { 'Collapsed' } else { 'Visible' }
+    # They tell of the next search, and the table needs the room
+    $ui.AreaFields.Visibility = $ui.AreaScope.Visibility = if ($plan) { 'Collapsed' } else { 'Visible' }
 }

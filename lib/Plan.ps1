@@ -10,7 +10,7 @@
     whoever can write the folder can write a new sum too.
 #>
 
-$script:ProgramVersion = '2.0.0-alpha7'
+$script:ProgramVersion = '2.0.0'
 # Properties of this many mailboxes are read one by one, of more with the whole list
 $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid
@@ -770,7 +770,8 @@ function Get-IncidentStory {
                 if (-not $story.Copy -or $e.plan -ne $story.Plan.plan -or -not "$($e.reason)".Trim()) { $wrong = "entry $($e.n) of the journal closes an incident that has no copies, or gives no reason" }
                 $story.Closed = $e; $story.ClosedNow = $true
             }
-            { $story.ClosedNow -and $_ -cin 'CONFIRMED', 'CONFIRMED Delete', 'CONFIRMED Erase', 'STOPPED', 'INTENT Restore', 'RESULT Restore', 'INTENT Erase', 'RESULT Erase', 'INTENT Copy', 'INTENT Delete', 'INTENT Check', 'RESULT Check', 'INTENT Verify', 'VERIFY' } { $wrong = "entry $($e.n) of the journal goes on with an incident that was closed"; break }
+            # Check unknown of a restore opens nothing: only putting messages back does
+            { $story.ClosedNow -and ($_ -ceq 'CONFIRMED Restore' -and $e.check -eq $true -or $_ -cin 'CONFIRMED', 'CONFIRMED Delete', 'CONFIRMED Erase', 'STOPPED', 'INTENT Restore', 'RESULT Restore', 'INTENT Erase', 'RESULT Erase', 'INTENT Copy', 'INTENT Delete', 'INTENT Check', 'RESULT Check', 'INTENT Verify', 'VERIFY') } { $wrong = "entry $($e.n) of the journal goes on with an incident that was closed"; break }
             # After an erasing, what follows a confirmation belongs to that one. Only a check of all mailboxes
             # is still one of the deletion, as long as nothing was put back
             { $_ -cin 'CONFIRMED Erase', 'INTENT Erase', 'RESULT Erase' -or ($story.Turn -ceq 'Erase' -and -not ($story.Checking -and $_ -cin 'INTENT Check', 'RESULT Check') -and $_ -cin 'CONFIRMED Delete', 'CONFIRMED', 'RESUMED', 'STOPPED', 'INTENT Check', 'RESULT Check', 'INTENT Delete', 'RESULT Delete') } {

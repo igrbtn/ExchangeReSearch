@@ -61,43 +61,45 @@
       </StackPanel>
     </UniformGrid>
     <Border x:Name="StateBar" DockPanel.Dock="Top" Style="{DynamicResource StateBar}">
-      <DockPanel>
-        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
-          <Button x:Name="BtnPlan" Content="Make plan" Visibility="Collapsed" ToolTip="List exactly the messages that would be deleted. Nothing is copied or deleted" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnCopy" Content="Copy to quarantine..." Visibility="Collapsed" ToolTip="Copy the messages of the plan to the quarantine mailbox. They stay in the mailboxes. First it is checked and asked" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnStopCopy" Content="Stop" Visibility="Collapsed" ToolTip="The copy of the message at hand is finished, no other one is begun" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnCheckUnknown" Content="Check unknown" Visibility="Collapsed" ToolTip="Look into the quarantine: which copies are there, and how many. Nothing is copied" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnContinueCopy" Content="Continue" Visibility="Collapsed" ToolTip="Copy the messages without a proven copy. What was copied is not copied again" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnDelete" Content="Delete..." Visibility="Collapsed" ToolTip="Move the messages with a proven copy to Recoverable Items. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnStopDelete" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished, nothing else is begun" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnCheckDeleted" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes and in Recoverable Items. Nothing is deleted" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnContinueDelete" Content="Continue..." Visibility="Collapsed" ToolTip="Delete what is left of the plan. First it is checked, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnVerify" Content="Check again" Visibility="Collapsed" ToolTip="Search the mailboxes again by the same conditions. Nothing is deleted" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnStopRestore" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished and read again, nothing else is begun" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnCheckRestored" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes. Nothing is moved" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnContinueRestore" Content="Continue..." Visibility="Collapsed" ToolTip="Restore what is left. First it can be chosen, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnRestoreChosen" Content="Restore..." Visibility="Collapsed" ToolTip="Move the chosen messages back. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnStopErase" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished and read again, nothing else is begun" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnCheckErased" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes and in Recoverable Items. Nothing is erased" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnContinueErase" Content="Continue..." Visibility="Collapsed" ToolTip="Erase what is left. First it can be chosen, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnEraseChosen" Content="Erase for good..." Visibility="Collapsed" ToolTip="Take the chosen messages out of Recoverable Items for good. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
-          <Button x:Name="BtnTickAll" Content="Untick all" Visibility="Collapsed" ToolTip="Messages whose deletion is not confirmed are ticked one by one" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnRestoreCancel" Content="Cancel" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
-          <Button x:Name="BtnShowPlan" Content="Show plan" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnBack" Content="Back to the search" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnStop" Content="Stop" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnContinue" Content="Continue" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnShowSimilar" Content="Show similar" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-          <Button x:Name="BtnNew" Content="New search" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
-        </WrapPanel>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock x:Name="LblState" Text="Not searched yet" AutomationProperties.LiveSetting="Polite" Style="{DynamicResource StateTitle}"/>
-          <TextBlock x:Name="LblDetail" TextWrapping="Wrap" Visibility="Collapsed"/>
-          <TextBlock x:Name="LblForwarded" TextWrapping="Wrap" Visibility="Collapsed"/>
-        </StackPanel>
-      </DockPanel>
+      <StackPanel>
+        <DockPanel>
+          <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+            <Button x:Name="BtnPlan" Content="Make plan" Visibility="Collapsed" ToolTip="List exactly the messages that would be deleted. Nothing is copied or deleted" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnCopy" Content="Copy to quarantine..." Visibility="Collapsed" ToolTip="Copy the messages of the plan to the quarantine mailbox. They stay in the mailboxes. First it is checked and asked" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnStopCopy" Content="Stop" Visibility="Collapsed" ToolTip="The copy of the message at hand is finished, no other one is begun" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnCheckUnknown" Content="Check unknown" Visibility="Collapsed" ToolTip="Look into the quarantine: which copies are there, and how many. Nothing is copied" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnContinueCopy" Content="Continue" Visibility="Collapsed" ToolTip="Copy the messages without a proven copy. What was copied is not copied again" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnDelete" Content="Delete..." Visibility="Collapsed" ToolTip="Move the messages with a proven copy to Recoverable Items. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnStopDelete" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished, nothing else is begun" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnCheckDeleted" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes and in Recoverable Items. Nothing is deleted" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnContinueDelete" Content="Continue..." Visibility="Collapsed" ToolTip="Delete what is left of the plan. First it is checked, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnVerify" Content="Check again" Visibility="Collapsed" ToolTip="Search the mailboxes again by the same conditions. Nothing is deleted" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnStopRestore" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished and read again, nothing else is begun" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnCheckRestored" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes. Nothing is moved" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnContinueRestore" Content="Continue..." Visibility="Collapsed" ToolTip="Restore what is left. First it can be chosen, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnRestoreChosen" Content="Restore..." Visibility="Collapsed" ToolTip="Move the chosen messages back. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnStopErase" Content="Stop" Visibility="Collapsed" ToolTip="What is at hand is finished and read again, nothing else is begun" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnCheckErased" Content="Check unknown" Visibility="Collapsed" ToolTip="Look for the messages in their mailboxes and in Recoverable Items. Nothing is erased" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnContinueErase" Content="Continue..." Visibility="Collapsed" ToolTip="Erase what is left. First it can be chosen, and the number has to be typed again" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnEraseChosen" Content="Erase for good..." Visibility="Collapsed" ToolTip="Take the chosen messages out of Recoverable Items for good. First it is checked, and the number of messages has to be typed" Style="{DynamicResource BtnDanger}"/>
+            <Button x:Name="BtnTickAll" Content="Untick all" Visibility="Collapsed" ToolTip="Messages whose deletion is not confirmed are ticked one by one" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnRestoreCancel" Content="Cancel" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnNewPlan" Content="Make new plan" Visibility="Collapsed" ToolTip="A plan is never changed: the ticks make another one, this one stays in the folder" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnSearchAgain" Content="Search again" Visibility="Collapsed" Style="{DynamicResource BtnPrimary}"/>
+            <Button x:Name="BtnShowPlan" Content="Show plan" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnBack" Content="Back to the search" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnStop" Content="Stop" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnContinue" Content="Continue" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnShowSimilar" Content="Show similar" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnNew" Content="New search" Visibility="Collapsed" Style="{DynamicResource Btn}"/>
+            <Button x:Name="BtnDetail" Content="Show details" Visibility="Collapsed" ToolTip="The other lines: where the copies are and the like. What warns or was left over is always shown" Style="{DynamicResource Btn}"/>
+          </WrapPanel>
+          <TextBlock x:Name="LblState" Text="Not searched yet" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Style="{DynamicResource StateTitle}"/>
+        </DockPanel>
+        <TextBlock x:Name="LblBrief" TextWrapping="Wrap" Visibility="Collapsed"/>
+        <TextBlock x:Name="LblDetail" TextWrapping="Wrap" Visibility="Collapsed"/>
+        <TextBlock x:Name="LblForwarded" TextWrapping="Wrap" Visibility="Collapsed"/>
+      </StackPanel>
     </Border>
     <WrapPanel x:Name="AreaFields" DockPanel.Dock="Top">
       <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
@@ -122,7 +124,6 @@
       </StackPanel>
       <Button x:Name="BtnSearch" Content="Search" Style="{DynamicResource BtnPrimary}"/>
       <Button x:Name="BtnSimilar" Content="Find similar" ToolTip="Enter sender and subject of the chosen message instead of its Message-ID" Style="{DynamicResource Btn}"/>
-      <TextBlock x:Name="LblZone" Style="{DynamicResource MutedText}"/>
     </WrapPanel>
     <DockPanel x:Name="AreaScope" DockPanel.Dock="Top">
       <TextBlock Text="Only this unit (OU):" Style="{DynamicResource LabelText}"/>
@@ -131,13 +132,16 @@
       <TextBlock x:Name="LblScope" TextWrapping="Wrap" VerticalAlignment="Center" Style="{DynamicResource LevelText}"/>
     </DockPanel>
     <TextBlock x:Name="LblHint" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,2" Visibility="Collapsed" Style="{DynamicResource LevelText}"/>
-    <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-      <Button x:Name="BtnRestore" Content="Restore..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
-      <Button x:Name="BtnErase" Content="Erase for good..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
-      <Button x:Name="BtnReport" Content="Save report..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
-      <Button x:Name="BtnCloseIncident" Content="Close incident..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
-      <TextBlock x:Name="LblEnd" VerticalAlignment="Center" Style="{DynamicResource MutedText}"/>
-    </WrapPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+      <TextBlock x:Name="LblZone" DockPanel.Dock="Right" Style="{DynamicResource MutedText}"/>
+      <WrapPanel>
+        <Button x:Name="BtnRestore" Content="Restore..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+        <Button x:Name="BtnErase" Content="Erase for good..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+        <Button x:Name="BtnReport" Content="Save report..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+        <Button x:Name="BtnCloseIncident" Content="Close incident..." Style="{DynamicResource Btn}" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+        <TextBlock x:Name="LblEnd" VerticalAlignment="Center" Style="{DynamicResource MutedText}"/>
+      </WrapPanel>
+    </DockPanel>
     <Grid Margin="0,4,0,0">
     <Border x:Name="AreaUnfinished" Visibility="Collapsed" Style="{DynamicResource Panel}">
       <DockPanel>

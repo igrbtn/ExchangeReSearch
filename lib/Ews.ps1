@@ -50,6 +50,8 @@ $script:EwsDeleteBeside = ''
 $script:EwsMoves = @('MoveItem')
 # Messages the operator has confirmed, by their number in the plan (Register-EwsRestore)
 $script:EwsMayRestore = @{}
+# The folder of the incident they belong to
+$script:EwsRestoreIn = ''
 # Of them those that were just seen in Recoverable Items, by the ItemId they have there (Register-EwsMove)
 $script:EwsMayMove = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
 # The header Message-ID. FindItem cuts it after 255 characters
@@ -518,6 +520,10 @@ function Register-EwsDeletion {
     param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{})
     $script:EwsMayDelete.Clear()
     $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No
+    # Closed after it was confirmed: read from the disk, whatever the caller knows
+    if (Test-IncidentClosed -Path (Split-Path $PlanPath)) { throw (New-EwsFailure -Kind NotAllowed -Text 'Nothing of this plan may be deleted: the incident is closed') }
+    $why = Get-CopiesFault -Path (Split-Path $PlanPath)
+    if ($why) { throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $why") }
     foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
     foreach ($id in $may.Mailbox.Keys) { $box = $may.Mailbox[$id]; if (-not $may.Refused.ContainsKey($box)) { $script:EwsMayDelete[$id] = $box.ToLowerInvariant() } }
     $script:EwsDeleteBeside = $may.Quarantine
@@ -585,6 +591,8 @@ function Register-EwsRestore {
     if ($story.Damage) { & $deny $story.Damage }
     if ("$($story.Plan.sha256)" -cne $Sha256) { & $deny 'the journal of the incident goes on with another plan' }
     if (-not $story.Delete -or -not $story.Restore) { & $deny 'the journal has no confirmed restore of its messages' }
+    # A restore that is confirmed after that opens it again
+    if ($story.ClosedNow) { & $deny 'the incident is closed' }
     $rows = @{}
     $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256
     try { $bar = Get-RestoreBar -PlanPath $PlanPath -File $file } catch { & $deny "$_" }
@@ -606,6 +614,7 @@ function Register-EwsRestore {
     }
     foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
     $script:EwsDeleteBeside = $may.Quarantine
+    $script:EwsRestoreIn = Split-Path $PlanPath
     $script:EwsMayRestore = $new
     $new.Count
 }
@@ -649,6 +658,8 @@ function Register-EwsMove {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item)
     $script:EwsMayMove.Clear()
+    # The journal on the disk, before each batch
+    if ($script:EwsMayRestore.Count -and (Test-IncidentClosed -Path $script:EwsRestoreIn)) { throw (New-EwsFailure -Kind NotAllowed -Text 'Nothing more of this plan may be restored: the incident is closed') }
     $box = $Mailbox.ToLowerInvariant()
     $wrong = @{}
     $say = { param($No, $Code, $Text) $wrong[[int]$No] = [PSCustomObject]@{ Code = $Code; Text = $Text } }

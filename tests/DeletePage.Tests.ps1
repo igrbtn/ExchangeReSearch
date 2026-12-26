@@ -577,6 +577,76 @@ Describe 'Closing the window and the next start' {
         $script:Tab.LblDetail.Text | Should -BeLike '*the list of the last check cannot be used: *SHA-256*'
     }
 
+    It 'the list of the copies was changed: nothing is deleted, by the button and by a question that was open, <When>' -TestCases @(@{ When = 'before the first deletion' }, @{ When = 'after a deletion that was stopped' }) {
+        & $script:Ready
+        if ($When -like 'after*') {
+            $script:Hook.DeleteItem = { & $script:Click 'BtnStopDelete' }
+            & $script:Ask; & $script:DoDelete; $script:Hook.Clear()
+        }
+        $r = $script:App.Incident.Record
+        $sent = & $script:Sent
+        $button = if ($r.Delete) { 'BtnContinueDelete' } else { 'BtnDelete' }
+        $left = @(Get-DeleteLeft).Count
+        $left | Should -BeGreaterThan 0
+        $script:Tab[$button].Visibility | Should -Be 'Visible'
+        # The question is open while the file changes
+        $script:Yes = { [System.IO.File]::AppendAllText((Join-Path $script:App.Incident.Record.Folder.Path 'copies-001.jsonl'), ' '); $true }
+        & $script:Ask $button (& $script:Answer $left 1)
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was deleted. The list of the copies cannot be used: *SHA-256*'
+        & $script:Sent | Should -Be $sent
+        $r.NextLook = [datetime]::MinValue
+        & $script:App.Tabs[0].Tick
+        $script:Tab[$button].Visibility | Should -Be 'Collapsed'
+        $script:Tab.LblDetail.Text | Should -BeLike '*nothing is deleted or erased for good with it*'
+        # And it is no line that has to be opened first
+        $seen = if ($script:Tab.LblBrief.Visibility -eq 'Visible') { $script:Tab.LblBrief.Text } else { $script:Tab.LblDetail.Text }
+        $seen | Should -BeLike '*the list of the copies cannot be used*'
+        if ($r.Delete) { $script:Tab.LblBrief.Visibility | Should -Be 'Visible' }
+        # A button that was drawn a moment ago
+        $asked = & $script:JobCount 'DeleteCheck'
+        & $script:Click $button
+        & $script:JobCount 'DeleteCheck' | Should -Be $asked
+        $script:Tab.LblHint.Text | Should -BeLike 'Nothing was deleted. The list of the copies cannot be used*'
+    }
+
+    It 'no deletion while <Name>' -TestCases @(
+        @{ Name = 'the journal has no list of the copies any more'; Hint = 'Nothing was deleted. The journal has no list of the copies. Press Retry copy if it is there, otherwise Close incident and search again*' }
+        @{ Name = 'another program holds the list'; Hint = 'Nothing was deleted. The list of the copies cannot be used: copies-001.jsonl cannot be read: *Close the program that holds the file and try again*' }
+    ) {
+        & $script:Ready
+        $path = $script:App.Incident.Record.Folder.Path
+        if ($Name -like '*journal*') {
+            $j = Join-Path $path 'journal.jsonl'
+            $lines = @([System.IO.File]::ReadAllText($j) -split "`n" | Where-Object { $_ -and $_ -notmatch '"type":"COPIES"' })
+            [System.IO.File]::WriteAllText($j, "$($lines -join "`n")`n")
+        }
+        else { Mock Test-IncidentFile { 'copies-001.jsonl cannot be read: it is in use' } -ParameterFilter { $Path -like '*copies-001.jsonl' } }
+        & $script:Click 'BtnDelete'
+        & $script:JobCount 'DeleteCheck' | Should -Be 0
+        $script:Tab.LblHint.Text | Should -BeLike $Hint
+        & $script:Sent | Should -Be 0
+    }
+
+    It 'Take off the list is refused while a deletion is not finished: <Name>' -TestCases @(
+        @{ Name = 'copied only'; May = $true; Do = { } }
+        @{ Name = 'stopped'; May = $false; Do = { $script:Hook.DeleteItem = { & $script:Click 'BtnStopDelete' }; & $script:Ask; & $script:DoDelete; $script:Hook.Clear() } }
+        @{ Name = 'deleted and not checked'; May = $false; Do = { & $script:Ask; & $script:DoDelete } }
+        @{ Name = 'an error of the server'; May = $false; Do = { $script:Hook.DeleteItem = { 'ErrorInternalServerError' }; & $script:Ask; & $script:DoDelete; $script:Hook.Clear() } }
+        @{ Name = 'closed'; May = $true; Do = { & $script:Ask; & $script:DoDelete; $null = Add-IncidentEntry -Incident $script:App.Incident.Record.Folder -Type CONCLUDED -With @{ plan = 1; reason = 'x' } } }
+        @{ Name = 'finished'; May = $true; Do = { & $script:Ask; & $script:DoDelete; & $script:DoVerify } }
+    ) {
+        & $script:Ready
+        & $Do
+        $path = $script:App.Incident.Record.Folder.Path
+        $script:App.Incident.Record.Folder.Lock.Dispose(); $script:App.Incident.Record.Folder = $null
+        & $script:Window $script:AppDataPath
+        & $script:Bring 'IncidentList' (Read-IncidentList -Root (Get-IncidentRoot) -All)
+        $script:Tab.GridUnfinished.SelectedItem = $script:Tab.GridUnfinished.Items[0]
+        & $script:Click 'BtnTakeOff'
+        $ended = [bool](Get-IncidentStory -Path $path).Ended
+        "$ended $($script:Tab.LblHint.Text)" | Should -BeLike $(if ($May) { 'True *' } else { 'False INC-* was not taken off the list: a deletion was begun and is not finished (*). Open it and press Close incident*' })
+    }
+
     It 'a finished incident is not among the unfinished ones, one with something left is' {
         & $script:Ready
         & $script:Ask

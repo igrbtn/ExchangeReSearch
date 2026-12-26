@@ -73,6 +73,7 @@ function Initialize-IncidentTab {
     $ui.BtnContinueErase.Add_Click({ Open-EraseChoice })
     $ui.BtnEraseChosen.Add_Click({ Request-PlanErase })
     $ui.BtnCheckErased.Add_Click({ Start-EraseCheck })
+    $ui.BtnDetail.Add_Click({ $script:App.Incident.AllDetail = -not $script:App.Incident.AllDetail; Show-Incident })
     $ui.BtnStopErase.Add_Click({ Stop-PlanErase })
     $ui.BtnReport.Add_Click({ Save-ShownReport })
     $ui.BtnCloseIncident.Add_Click({ Request-IncidentClose })
@@ -424,6 +425,36 @@ function Show-Incident {
     }
     Show-IncidentEnd
     Show-IncidentArea
+    Show-IncidentDetail
+}
+
+# Lines below the state that neither warn nor name something left over. All others are always shown
+$script:QuietDetail = @(
+    '^Search begun at '
+    ' of an invitation or an answer to one: Exchange has added a known header, all the rest is the same\z'
+    ' the reading found nothing in any part of Recoverable Items either\z'
+    '^This plan deletes nothing any more\. To delete again press New search\z'
+    '^Erased messages cannot be restored\. Their copies are in '
+    '^(To bring messages back press Restore\. )?The copies are in '
+)
+
+function Show-IncidentDetail {
+    # A long text below the state takes the room of the list: its quiet lines wait behind Show details,
+    # and when more than four are left, they follow each other in one paragraph. LblDetail has the whole
+    # text line by line, LblBrief what is left of it
+    [CmdletBinding()]
+    param()
+    $ui = $script:App.Ui.Incident
+    $lines = @("$($ui.LblDetail.Text)" -split "`n")
+    $shown = @($lines -cnotmatch ($script:QuietDetail -join '|'))
+    $more = $lines.Count - $shown.Count
+    $flow = $shown.Count -gt 4
+    $can = ($flow -or ($more -and $lines.Count -gt 3)) -and $ui.LblDetail.Visibility -eq 'Visible'
+    $brief = $can -and -not $script:App.Incident.AllDetail
+    if ($brief) { $ui.LblBrief.Text = if ($flow) { @($shown | ForEach-Object { $_.TrimEnd('.') }) -join '.  ' } else { $shown -join "`n" }; $ui.LblDetail.Visibility = 'Collapsed' }
+    $ui.LblBrief.Visibility = if ($brief) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnDetail.Visibility = if ($can) { 'Visible' } else { 'Collapsed' }
+    if ($can) { $ui.BtnDetail.Content = if ($brief) { "Show details$(if ($more) { " ($more)" })" } else { 'Hide details' } }
 }
 
 function Show-IncidentTables {

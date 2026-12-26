@@ -73,6 +73,29 @@ Describe 'What the client itself refuses' {
         $script:EwsMayDelete.Count | Should -Be 3
     }
 
+    It 'an incident that was closed after the deletion was confirmed: nothing is allowed, and what was allowed before is not either' {
+        & $script:Allow | Should -Be 3
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' }
+        { & $script:Allow } | Should -Throw '*the incident is closed*'
+        $script:EwsMayDelete.Count | Should -Be 0
+        { & $script:Ask } | Should -Throw '*not in the checked plan*'
+        & $script:Requests | Should -Be 0
+    }
+
+    It 'the list of the copies is not the one of the journal: nothing is allowed, <Name>' -TestCases @(
+        @{ Name = 'changed'; Do = { param($f) [System.IO.File]::AppendAllText($f, ' ') } }
+        @{ Name = 'gone'; Do = { param($f) [System.IO.File]::Delete($f) } }
+        @{ Name = 'a whole one of another run'; Do = { param($f) [System.IO.File]::Delete($f); $null = Write-IncidentFile -Path $f -Kind 'copies' -Fact @{ plan = 1 } -Line @('{"t":"copy"}') } }
+        @{ Name = 'the journal has none'; Say = '*the journal has no list of the copies*'; Do = { param($f) $j = Join-Path (Split-Path $f) 'journal.jsonl'; $l = @([System.IO.File]::ReadAllText($j) -split "`n" | Where-Object { $_ -and $_ -notmatch '"type":"COPIES"' }); [System.IO.File]::WriteAllText($j, "$($l -join "`n")`n") } }
+    ) {
+        & $script:Allow | Should -Be 3
+        & $Do (Join-Path $script:Case.Incident.Path 'copies-001.jsonl')
+        { & $script:Allow } | Should -Throw $(if ($Say) { $Say } else { '*the list of the copies cannot be used: copies-001.jsonl*' })
+        $script:EwsMayDelete.Count | Should -Be 0
+        { & $script:Ask } | Should -Throw '*not in the checked plan*'
+        & $script:Requests | Should -Be 0
+    }
+
     It 'more than 100 messages in one request' {
         $null = & $script:Allow
         foreach ($n in 1..101) { $script:EwsMayDelete["x$n"] = 'a@x.test' }
@@ -167,7 +190,7 @@ Describe 'What the client itself refuses' {
     }
 
     It 'a former quarantine that no mailbox has any more stops nobody, and with many mailboxes the whole list is read once' {
-        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ plan = 1; run = 9; quarantine = 'dead@x.test' }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ action = 'Delete'; plan = 1; run = 9; quarantine = 'dead@x.test' }
         $may = Get-EwsDeletion -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
         "$($may.Mailbox.Count) $($may.Lost)" | Should -Be '3 dead@x.test'
         $script:PlanSingleReads = 1

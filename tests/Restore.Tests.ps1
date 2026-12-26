@@ -154,6 +154,25 @@ Describe 'What the client itself refuses to move' {
         { & $script:Allow 1 } | Should -Throw '*no confirmed restore*'
     }
 
+    It 'an incident that was closed after the restore was confirmed: nothing is allowed' {
+        & $script:Confirm -No 1, 2, 3
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' }
+        { & $script:Allow } | Should -Throw '*the incident is closed*'
+        $script:EwsMayRestore.Count | Should -Be 0
+        # A restore confirmed after that opens it again
+        & $script:Confirm -No 1
+        & $script:Allow 1 | Should -Be 1
+    }
+
+    It 'closed between two batches: the next one is not allowed' {
+        & $script:Confirm -No 1, 2, 3
+        & $script:Allow | Should -Be 3
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' }
+        { & $script:Look } | Should -Throw '*the incident is closed*'
+        { & $script:Ask } | Should -Throw '*was not checked*'
+        & $script:Moves | Should -Be 0
+    }
+
     It 'a message that the operator has not chosen is not allowed' {
         & $script:Confirm -No 1
         { & $script:Allow 1, 2 } | Should -Throw '*nobody has confirmed that message 2*'
@@ -302,6 +321,25 @@ Describe 'A restore' {
         { & $script:Restore } | Should -Throw '*cannot be written*'
         & $script:Moves | Should -Be 1
         & $script:Came | Should -Be 'UNKNOWN:NotWritten - -'
+    }
+
+    It 'the incident is closed while it runs: what was moved is written, nothing more is moved, and no entry comes after it' {
+        $script:Shut = { $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' } }
+        Mock Register-EwsMove { & $script:Shut; throw (New-EwsFailure -Kind NotAllowed -Text 'Nothing more of this plan may be restored: the incident is closed') }
+        { & $script:Restore } | Should -Throw '*the incident is closed*'
+        & $script:Moves | Should -Be 0
+        @([System.IO.File]::ReadAllLines((Join-Path $script:Case.Incident.Path 'journal.jsonl')))[-1] | Should -Match '"type":"CONCLUDED"'
+        (Get-IncidentStory -Path $script:Case.Incident.Path).Damage | Should -BeNullOrEmpty
+    }
+
+    It 'Check unknown of a restore in a closed incident, whatever wrote it, is damage and does not open it' {
+        & $script:Confirm -No 1
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' }
+        Mock Test-IncidentClosed { $false }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONFIRMED -With @{ action = 'Restore'; plan = 1; run = $script:Case.Run + 1; check = $true }
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        $story.Damage | Should -BeLike '*goes on with an incident that was closed'
+        $story.ClosedNow | Should -BeTrue
     }
 
     It 'somebody has put it back already: it is not moved, and it is there once' {

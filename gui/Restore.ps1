@@ -54,11 +54,14 @@ function Assert-RestoreStart {
     if (-not $r.Plan -or -not $r.Delete) { throw 'No message of a plan was deleted' }
     Assert-CopyStart -Restore
     if ($r.Delete.Phase -eq 'Running') { throw 'Messages are being deleted or mailboxes are being checked' }
-    if ($Check) { return }
+    # Only putting messages back opens a closed incident again
+    if ($Check) { if ($r.Closed -or (Test-IncidentClosed -Path $r.Folder.Path)) { throw 'The incident is closed' }; return }
     if (Get-NeverLooked -Control $r.Delete.Control) { throw 'What became of some messages is not known. Press Check unknown first' }
-    if ($r.Restore -and (Get-RestoreCount -Control $r.Restore.Control).unlooked) { throw 'Whether some messages were restored is not known. Press Check unknown first' }
+    # The same count keeps the incident from being closed (Get-CloseBar)
+    $wait = Get-RestoreWait -Restore $r.Restore.Control -Erase $r.Erase.Control
+    if ($wait.Restore) { throw 'Whether some messages were restored is not known. Press Check unknown first' }
     # After a restore nobody looks for them any more
-    if ($r.Erase) { foreach ($o in (Get-CopyOutcome -Control $r.Erase.Control).Values) { if (-not $o.looked -and ($o.outcome -ceq 'UNKNOWN' -or $o.code -ceq $script:EraseNotRead)) { throw 'Whether some messages were erased is not known. Press Check unknown first' } } }
+    if ($wait.Erase) { throw 'Whether some messages were erased is not known. Press Check unknown first' }
 }
 
 function Open-RestoreChoice {
@@ -418,7 +421,7 @@ function Show-PlanRestore {
         if ($runs) { "Now: $($b.Control.Now)" }
         elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Held (Get-HeldCount -Counts $r.Plan.Fact.counts) -Verify $r.Delete.Verify.Count -Erased $erased -Off:([bool]$r.Fault.Plan) -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
         if (-not $runs) { Get-PageFault }
-        if (-not $runs -and $erased -and -not $r.Folder.Damage -and -not $r.Fault.Broken) { Get-HeldText -Held (Get-PageHeld) }
+        if (-not $runs -and $erased -and -not $r.Folder.Damage) { Get-HeldText -Held (Get-PageHeld) }
         if ($b.Control.EventLog) { "Windows Event Log: not written: $($b.Control.EventLog)" }
         if ($b.Reason) { "$($b.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }

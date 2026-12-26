@@ -71,7 +71,7 @@ function Get-CopyView {
     param()
     $c = $script:App.Incident.Record.Copy
     $view = Get-CopyState -Count (Get-CopyCount -Control $c.Control) -Running:($c.Phase -eq 'Running') -Stopping:$c.Control.Stop -Checking:$c.Checking -Ended:$c.Ended -InFolder $c.Control.InFolder -InList $c.Control.InList -Damage $script:App.Incident.Record.Folder.Damage
-    if ($c.Phase -ne 'Running') { Set-PageFault -View $view }
+    if ($c.Phase -ne 'Running') { Set-PageFault -View $view; if ($script:App.Incident.Record.Fault.Broken) { $view.CanDelete = $false } }
     $view
 }
 
@@ -92,7 +92,7 @@ function Get-PageFault {
     param()
     $r = $script:App.Incident.Record
     if (-not $r.Fault.Broken -or $r.Folder.Damage) { return }
-    "$(ConvertTo-Sentence $r.Fault.Broken). Nothing here is proven any more$(if ($r.Closed) { '' } elseif ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' })"
+    "$(ConvertTo-Sentence $r.Fault.Broken). Nothing here is proven any more$(if ($r.Closed) { '' } elseif ($r.Fault.Plan) { '. The incident can be looked at, reported and closed' } else { ', and nothing is deleted or erased for good with it' })"
 }
 
 # What Test-IncidentFile says of a file that is held, or away, at this moment

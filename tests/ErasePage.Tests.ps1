@@ -530,6 +530,51 @@ Describe 'The page of an erasing, line by line' {
         $r.Folder.Damage = ''
     }
 
+    It 'a long text below the state leaves the list its room: only the quiet lines wait behind the button' {
+        & $script:Gone3
+        & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }
+        & $script:DoErase
+        $script:App.Incident.Record.Warning = 'a warning of the folder'; $script:App.Incident.Record.Erase.Control.EventLog = 'no source'; $script:App.Incident.Record.Erase.Note = 'a note nobody knows'
+        Show-Incident
+        $all = "$($script:Tab.LblDetail.Text)" -split "`n"; $brief = "$($script:Tab.LblBrief.Text)" -split '\.  '
+        "$($script:Tab.LblBrief.Text)" | Should -Not -BeLike "*`n*"
+        "$($script:Tab.LblDetail.Visibility) $($script:Tab.LblBrief.Visibility) $($script:Tab.BtnDetail.Visibility)" | Should -Be 'Collapsed Visible Visible'
+        $gone = @($all | Where-Object { $_.TrimEnd('.') -notin $brief })
+        $script:Tab.BtnDetail.Content | Should -Be "Show details ($($gone.Count))"
+        foreach ($line in $gone) { $line | Should -Match '^(Of \d+ messages? the reading found nothing|This plan deletes nothing any more|Erased messages cannot be restored)' }
+        $gone.Count | Should -BeGreaterThan 1
+        foreach ($like in 'Searched for: *', 'Users can no longer recover*', 'Not read for this or not known*', '*not erased*', 'a warning of the folder', '*no source', 'a note nobody knows') { @($brief -like $like).Count | Should -BeGreaterThan 0 -Because $like }
+        & $script:Click 'BtnDetail'
+        "$($script:Tab.LblDetail.Visibility) $($script:Tab.LblBrief.Visibility) $($script:Tab.BtnDetail.Content)" | Should -Be 'Visible Collapsed Hide details'
+        # And it stays so until it is pressed again
+        Show-Incident
+        $script:Tab.LblDetail.Visibility | Should -Be 'Visible'
+        & $script:Click 'BtnDetail'
+        "$($script:Tab.LblDetail.Visibility) $($script:Tab.LblBrief.Visibility)" | Should -Be 'Collapsed Visible'
+    }
+
+    It 'the mailboxes that are left out are named also with a changed list of the copies' {
+        & $script:Gone3
+        & $script:Choose; & $script:Agree; & $script:DoErase
+        Mock Get-PageHeld { [ordered]@{ 'b@x.test' = [PSCustomObject]@{ Messages = 1; Text = 'it was not read' } } }
+        $script:App.Incident.Record.Fault = [PSCustomObject]@{ Broken = 'the list of the copies cannot be used: x'; Plan = $false; Lost = '' }
+        Show-Incident
+        $script:Tab.LblDetail.Text | Should -BeLike '*b@x.test: it was not read*'
+    }
+
+    It 'a short text is shown whole, and five lines or more follow each other' {
+        & $script:Gone3
+        foreach ($text in "Searched for: x.`nThe copies are in q, folder f", "a`nb`nc`nd", '') {
+            $script:Tab.LblDetail.Text = $text; $script:Tab.LblDetail.Visibility = 'Visible'
+            Show-IncidentDetail
+            "$($script:Tab.LblDetail.Visibility) $($script:Tab.LblBrief.Visibility) $($script:Tab.BtnDetail.Visibility)" | Should -Be 'Visible Collapsed Collapsed'
+        }
+        $script:Tab.LblDetail.Text = "a.`nb`nc`nd`ne"; $script:Tab.LblDetail.Visibility = 'Visible'
+        Show-IncidentDetail
+        "$($script:Tab.LblDetail.Visibility) $($script:Tab.LblBrief.Text) $($script:Tab.BtnDetail.Content)" | Should -Be 'Collapsed a.  b.  c.  d.  e Show details'
+    }
+
     It 'while it runs: what is at hand, and none of the lines of the end' {
         & $script:Gone3; & $script:Choose; & $script:Agree
         $script:App.Incident.Record.Erase.Control.Now = 'a@x.test'
