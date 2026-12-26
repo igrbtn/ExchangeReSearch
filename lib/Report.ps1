@@ -14,6 +14,7 @@
 $script:ReportCopyWords = @{ 'OK' = 'copied and checked'; 'FAILED' = 'no proven copy'; 'UNKNOWN' = 'not known'; 'MOVED OR GONE' = 'not at its place'; 'NOT STARTED' = 'not started' }
 $script:ReportDeleteWords = @{ 'OK' = 'deleted'; 'FAILED' = 'not deleted'; 'UNKNOWN' = 'not known'; 'MOVED OR GONE' = 'not at its place'; 'NOT STARTED' = 'not started' }
 $script:ReportRestoreWords = @{ 'OK' = 'restored'; 'FAILED' = 'not restored'; 'UNKNOWN' = 'not known'; 'MOVED OR GONE' = 'not there any more'; 'NOT STARTED' = 'not started' }
+$script:ReportEraseWords = @{ 'OK' = 'erased for good'; 'FAILED' = 'not erased'; 'UNKNOWN' = 'not known'; 'MOVED OR GONE' = 'not there any more'; 'NOT STARTED' = 'not started' }
 
 # A text without these is itself, in the page and in the CSV. A call of a function takes Windows PowerShell
 # 5.1 a quarter of a millisecond: for each of the 200000 cells of 5000 messages that is a minute
@@ -37,16 +38,29 @@ function ConvertTo-ReportHtml {
 }
 
 function Get-ReportOutcome {
-    # What became of one message, in words: Copy, Deleted and Restored
+    # What became of one message, in words: Copy, Deleted, Restored, Erased and LeftAfterErasing
     [CmdletBinding()]
-    param($Copy, $Delete, $Restore, [switch]$Copied, [switch]$Deletion, [switch]$Restoring, [switch]$Chosen)
-    $r = @{ Copy = 'not begun'; Deleted = 'not begun'; Restored = '' }
+    param($Copy, $Delete, $Restore, $Erase, [switch]$Copied, [switch]$Deletion, [switch]$Restoring, [switch]$Chosen, [switch]$Erasing, [switch]$Picked)
+    $r = @{ Copy = 'not begun'; Deleted = 'not begun'; Restored = ''; Erased = ''; Left = '' }
     if ($Copied) { $r.Copy = if ($Copy) { $script:ReportCopyWords["$($Copy.outcome)"] } else { 'not started' } }
     if ($Deletion) {
         $r.Deleted = if ("$($Copy.outcome)" -ceq 'MOVED OR GONE') { 'not deleted, it was not at its place' } elseif ("$($Copy.outcome)" -cne 'OK') { 'not deleted, no proven copy' } elseif (-not $Delete) { 'not started' } elseif ($Delete.outcome -ceq 'OK' -and $Delete.code -ceq $script:OnlyFound) { 'found in Recoverable Items, not confirmed' } else { $script:ReportDeleteWords["$($Delete.outcome)"] }
     }
     if ($Restoring) {
         $r.Restored = if (-not $Chosen) { 'not chosen' } elseif (-not $Restore) { 'not started' } elseif ($Restore.outcome -ceq 'OK' -and $Restore.code -ceq $script:RestoreNotRead) { 'moved, not read again' } elseif ($Restore.outcome -ceq 'OK' -and $Restore.code -ceq $script:RestoreFound) { 'found in its folder, not confirmed' } elseif ($Restore.code -ceq $script:RestoreThere) { 'there already, not moved' } else { $script:ReportRestoreWords["$($Restore.outcome)"] }
+    }
+    if ($Erasing) {
+        $r.Erased = if (-not $Picked) { 'not chosen' } elseif (-not $Erase) { 'not started' } else {
+            switch -CaseSensitive ("$($Erase.outcome) $($Erase.code)") {
+                "OK $script:EraseNotRead" { 'erased, not read again' }
+                "OK $script:EraseNotSaid" { 'gone, not confirmed' }
+                "OK $script:EraseSeen" { 'erased, seen again' }
+                "MOVED OR GONE $script:ErasePurged" { 'purged by others before' }
+                "MOVED OR GONE $script:EraseBack" { 'put back by others, not erased' }
+                default { $script:ReportEraseWords["$($Erase.outcome)"] }
+            }
+        }
+        if ($Picked) { $r.Left = Get-EraseLeft -Outcome $Erase }
     }
     $r
 }
@@ -66,6 +80,7 @@ function Get-ReportHistory {
             'COPIES' { "Run $($e.run): list of the copies written" }
             'CONFIRMED Delete' { if ($e.check) { "Run $($e.run): looked for the deleted messages without a known outcome" } else { "Run $($e.run): deletion of $($e.messages) messages confirmed, the number was typed" } }
             'CONFIRMED Restore' { if ($e.check) { "Run $($e.run): looked for the restored messages without a known outcome" } else { "Run $($e.run): restore of $($e.messages) messages confirmed, the number was typed$(if (@($e.found | Where-Object { $_ }).Count) { "; $(@($e.found | Where-Object { $_ }).Count) of them only found in Recoverable Items" })" } }
+            'CONFIRMED Erase' { if ($e.check) { "Run $($e.run): looked for the erased messages without a known outcome" } else { "Run $($e.run): erasing of $($e.messages) messages for good confirmed, the number was typed$(if (@($e.found | Where-Object { $_ }).Count) { "; $(@($e.found | Where-Object { $_ }).Count) of them only found in Recoverable Items" })" } }
             'STOPPED' { "Run $($e.run) stopped: $($e.reason)" }
             'VERIFY' { "Mailboxes checked again: $($e.counts.read) of $($e.counts.scope) read, $($e.counts.left) messages left$(if ("$($e.reason)") { ", $($e.reason)" })" }
             'RESULT Verify' { "Mailboxes not checked again: $($e.reason)" }
@@ -110,7 +125,7 @@ function Get-IncidentReport {
         $null = $files.Add([PSCustomObject]@{ File = $leaf; What = $What; Sha256 = "$Sha"; State = $ok })
         $f
     }
-    if ($dark) { $null = $notes.Add("The journal cannot be read to its end: $($story.Damage). What became of the messages is not known, and no number of the copy, the deletion or the restore is given") }
+    if ($dark) { $null = $notes.Add("The journal cannot be read to its end: $($story.Damage). What became of the messages is not known, and no number of the copy, the deletion, the restore or the erasing is given") }
     if ($story.Torn) { $null = $notes.Add('The last line of the journal was written only in part and is not in this report') }
     if ("$($view.Why)" -and -not $dark -and $view.State -ne 'Closed') { $null = $notes.Add("Reason: $($view.Why)") }
 
@@ -124,6 +139,8 @@ function Get-IncidentReport {
     # What the restore has done, in the words of its counts
     $back = if ($story.Restore) { Get-RestoreCount -Control (New-RestoreControl -Chosen $story.Restore.Chosen -Outcome $story.Restore.Outcome) }
     $after = if ($dark) { 'a restore was confirmed after that' } elseif ($back.ok) { 'messages were restored after that' } elseif ($back.unknown) { 'whether messages were restored after that is not known' } else { 'a restore after that has moved no message' }
+    $wiped = Get-StoryEraseCount -Story $story
+    if (-not $story.Restore -and $story.Erase) { $after = if ($dark) { 'an erasing was confirmed after that' } else { 'messages were erased or looked for after that' } }
     $fact = New-Object System.Collections.ArrayList
     $say = { param($Name, $Value) $null = $fact.Add([PSCustomObject]@{ Name = $Name; Value = "$Value" }) }
     & $say 'Incident' $story.Number
@@ -181,7 +198,7 @@ function Get-IncidentReport {
             if ($c.unknown) { $null = $notes.Add("It is not known whether $(Format-Count $c.unknown message) of the plan $(if ($c.unknown -eq 1) { 'was' } else { 'were' }) deleted") }
         }
         $c = $story.Verify.counts
-        foreach ($x in @('Mailboxes in the scope', 'scope'), @('Mailboxes checked', 'read'), @('Mailboxes not checked', 'notRead'), @('Mailboxes left out by the operator', 'leftOut'), @('Messages left', 'left'), @('Of them new since the plan', 'fresh'), @('Of them held back by the plan', 'heldBack'), @('Similar messages, not touched', 'similar'), @('Messages in Recoverable Items', 'recoverable'), @('Deleted by this program and purged since', 'purged'), @('Deleted, not in Recoverable Items any more, where they are is not known', 'away'), @('Deleted, not in the mailbox any more, could not be looked for in others', 'notSought'), @('Not looked for in other mailboxes, the MessageId is too short', 'tooShort'), @('Not looked for in other mailboxes, too many', 'notAsked'), @('Mailboxes on hold, the hold copy stays', 'onHold'), @('Mailboxes whose hold is not known', 'holdNotKnown')) {
+        foreach ($x in @('Mailboxes in the scope', 'scope'), @('Mailboxes checked', 'read'), @('Mailboxes not checked', 'notRead'), @('Mailboxes left out by the operator', 'leftOut'), @('Messages left', 'left'), @('Of them new since the plan', 'fresh'), @('Of them held back by the plan', 'heldBack'), @('Similar messages, not touched', 'similar'), @('Messages in Recoverable Items', 'recoverable'), @('Erased for good by this program', 'erased'), @('Deleted by this program and purged since', 'purged'), @('Deleted, not in Recoverable Items any more, where they are is not known', 'away'), @('Deleted, not in the mailbox any more, could not be looked for in others', 'notSought'), @('Not looked for in other mailboxes, the MessageId is too short', 'tooShort'), @('Not looked for in other mailboxes, too many', 'notAsked'), @('Mailboxes on hold, the hold copy stays', 'onHold'), @('Mailboxes whose hold is not known', 'holdNotKnown')) {
             # An earlier version has not counted all of them
             & $count 'Check after the deletion' $x[0] $(if ($seen -and -not $dark -and $null -ne $c.($x[1])) { [int]$c.($x[1]) })
         }
@@ -192,10 +209,23 @@ function Get-IncidentReport {
         foreach ($x in @('Chosen to be restored', 'total'), @('Restored', 'ok'), @('Of them to the Inbox, their folder is gone', 'inbox'), @('Of them not read again yet', 'notRead'), @('Of them found in their folder, not confirmed', 'found'), @('Of them not where or not as often as expected', 'odd'), @('There already, not moved', 'there'), @('Not restored', 'failed'), @('Purged or gone', 'gone'), @('Not known whether restored', 'unknown'), @('Not started', 'notStarted')) { & $count 'Restore' $x[0] $(if (-not $dark) { [int]$c.($x[1]) }) }
         $null = $notes.Add("$(if ($dark) { 'A restore was confirmed' } elseif ($c.ok) { 'Messages were put back into mailboxes: users see them again' } elseif ($c.unknown) { 'Whether messages were put back into mailboxes is not known' } else { 'A restore was confirmed, and it has moved no message' }). What the check after the deletion has found is from before that")
     }
+    if ($story.Erase) {
+        $c = $wiped
+        foreach ($x in @('Chosen to be erased', 'total'), @('Erased for good', 'sure'), @('Gone without an answer of the server', 'notSaid'), @('Confirmed, not read again yet', 'notRead'), @('Confirmed, seen again', 'seen'), @('Users can no longer recover, by the reading after it', 'cannot'), @('A copy stays for an administrator', 'kept'), @('Users can recover the same message from before the incident', 'twin'), @('Purged by others before', 'purged'), @('Put back by others, not erased', 'back'), @('Not found anywhere', 'gone'), @('Not erased', 'failed'), @('Not known whether erased', 'unknown'), @('Not started', 'notStarted'), @('Deleted and not chosen', 'stay'), @('Put back by the restore', 'restored')) { & $count 'Erasing' $x[0] $(if (-not $dark) { [int]$c.($x[1]) }) }
+        foreach ($x in @('Mailboxes on hold, when it was confirmed', 'hold'), @('Mailboxes with single item recovery', 'single'), @('Mailboxes whose hold or recovery is not known', 'notKnown')) { & $count 'Erasing' $x[0] (Get-FactCount $story.Erase.Fact)[$x[1]] }
+        $not = $c.total - $c.sure
+        if (-not $dark -and $not) { $null = $notes.Add("Of $(Format-Count $c.total message) chosen to be erased $not $(if ($not -eq 1) { 'is' } else { 'are' }) not proven to be erased by this program$(Get-EraseTail -Count $c)$(if ($c.unknown) { ", $($c.unknown) not known" })$(if ($c.notRead) { ", $($c.notRead) confirmed and not read again" })$(if ($c.notStarted) { ", $($c.notStarted) not started" })") }
+        if (-not $dark -and $c.sure) { $null = $notes.Add("$(Format-Count $c.sure message) $(if ($c.sure -eq 1) { 'was' } else { 'were' }) erased for good and cannot be restored. What stays on hold, with single item recovery or in backups is not erased. The copies are in $($story.Plan.quarantine)") }
+        if ($dark) { $null = $notes.Add('An erasing was confirmed. What became of it is not known') }
+        elseif ($plan -and -not $story.ClosedNow) {
+            $held = Get-HeldText -Held (Get-EraseHeld -Story $story -Item $plan.Rows -Unread (Read-UnreadMailbox -Story $story))
+            if ($held) { $null = $notes.Add($held) }
+        }
+    }
     $r.Numbers = @($number)
 
     if ($plan) {
-        $state = @{ Copied = [bool]$story.Copy; Deletion = [bool]$story.Delete; Restoring = [bool]$story.Restore }
+        $state = @{ Copied = [bool]$story.Copy; Deletion = [bool]$story.Delete; Restoring = [bool]$story.Restore; Erasing = [bool]$story.Erase }
         $list = New-Object System.Collections.ArrayList
         $kept = New-Object System.Collections.ArrayList
         $said = @{}
@@ -213,15 +243,18 @@ function Get-IncidentReport {
             $d = if ($story.Delete) { $story.Delete.Outcome[$no] } else { $null }
             $b = if ($story.Restore) { $story.Restore.Outcome[$no] } else { $null }
             $chosen = $story.Restore -and $story.Restore.Chosen.ContainsKey($no)
-            $as = "$($k.outcome)|$($d.outcome)|$($d.code)|$($b.outcome)|$($b.code)|$chosen"
-            if (-not $said[$as]) { $said[$as] = Get-ReportOutcome -Copy $k -Delete $d -Restore $b @state -Chosen:$chosen }
+            $z = if ($story.Erase) { $story.Erase.Outcome[$no] } else { $null }
+            $picked = $story.Erase -and $story.Erase.Chosen.ContainsKey($no)
+            $as = "$($k.outcome)|$($d.outcome)|$($d.code)|$($b.outcome)|$($b.code)|$chosen|$($z.outcome)|$($z.code)|$($z.read)|$($z.kept)|$($z.twin)|$picked"
+            if (-not $said[$as]) { $said[$as] = Get-ReportOutcome -Copy $k -Delete $d -Restore $b -Erase $z @state -Chosen:$chosen -Picked:$picked }
             $w = $said[$as].Clone()
-            if ($dark) { $w.Copy = $w.Deleted = 'not known'; $w.Restored = $(if ($story.Restore) { 'not known' } else { '' }); $k = $d = $b = $null }
+            if ($dark) { $w.Copy = $w.Deleted = 'not known'; $w.Restored = $(if ($story.Restore) { 'not known' } else { '' }); $w.Erased = $w.Left = $(if ($story.Erase) { 'not known' } else { '' }); $k = $d = $b = $z = $null }
             $about.Copy = $w.Copy; $about.CopyReason = "$($k.reason)"
             $about.Sha256 = "$($k.sha256)"; $about.CopySha256 = "$($k.copySha256)"
             $about.CopyPlace = $(if ("$($k.outcome)" -ceq 'OK') { "$(if ($plan.Fact.counts.messages -gt $script:CopyGroup) { "$(Get-CopyGroupName -No $no)\" })$(Get-CopyEntryName -No $no -Mailbox $i.mailbox)" } else { '' })
             $about.Deleted = $w.Deleted; $about.DeletedReason = "$($d.reason)"
             $about.Restored = $w.Restored; $about.RestoredTo = $(if ("$($b.outcome)" -ceq 'OK') { "$($b.folder)$(if ($b.inbox) { ', its folder is gone' })" } else { '' }); $about.RestoredReason = "$($b.reason)"
+            $about.Erased = $w.Erased; $about.LeftAfterErasing = $w.Left; $about.ErasedReason = "$($z.reason)"
             $null = $list.Add([PSCustomObject]$about)
         }
         $r.Messages = @($list); $r.Kept = @($kept)
@@ -322,6 +355,7 @@ function ConvertTo-ReportPage {
     if ($Report.Messages) {
         $columns = @(@('No', 'No.'), @('Mailbox', 'Mailbox'), @('Folder', 'Folder'), @('Received', 'Received'), @('Sender', 'Sender'), @('Subject', 'Subject'), @('Copy', 'Copy'), @('Deleted', 'Deletion'), @('DeletedReason', 'Reason'))
         if (@($Report.Messages | Where-Object { $_.Restored }).Count) { $columns += @(@('Restored', 'Restore'), @('RestoredTo', 'Restored to'), @('RestoredReason', 'Reason')) }
+        if (@($Report.Messages | Where-Object { $_.Erased }).Count) { $columns += @(@('Erased', 'Erasing'), @('LeftAfterErasing', 'Left after it'), @('ErasedReason', 'Reason')) }
         & $table $Report.Messages $columns
         & $add '<h2>Copies in the quarantine</h2>'
         & $table $Report.Messages @(@('No', 'No.'), @('Copy', 'Copy'), @('CopyReason', 'Reason'), @('CopyPlace', 'Folder below that of the copies'), @('Sha256', 'SHA-256 of the message', 'hash'), @('CopySha256', 'SHA-256 of the copy', 'hash'), @('MessageId', 'MessageId'))
@@ -344,7 +378,7 @@ function ConvertTo-ReportRow {
     # The report as rows of one CSV: what Row says a row is. Every row has all columns
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Made)
-    $names = 'Row', 'Incident', 'Step', 'Name', 'Value', 'No', 'Mailbox', 'Folder', 'Received', 'Sender', 'Subject', 'MessageId', 'Copy', 'CopyReason', 'CopyPlace', 'Sha256', 'CopySha256', 'Deleted', 'DeletedReason', 'Restored', 'RestoredTo', 'RestoredReason', 'State', 'Reason'
+    $names = 'Row', 'Incident', 'Step', 'Name', 'Value', 'No', 'Mailbox', 'Folder', 'Received', 'Sender', 'Subject', 'MessageId', 'Copy', 'CopyReason', 'CopyPlace', 'Sha256', 'CopySha256', 'Deleted', 'DeletedReason', 'Restored', 'RestoredTo', 'RestoredReason', 'Erased', 'LeftAfterErasing', 'ErasedReason', 'State', 'Reason'
     $row = {
         param($Kind, $With, $Of)
         $x = [ordered]@{}

@@ -207,6 +207,33 @@ Describe 'The journal' {
         Close-Incident -Incident $i
         (& $script:Lines $i).Count | Should -Be 1
     }
+
+    It 'a closed incident takes no confirmation but that of a restore, which opens it again, as a new plan does: <Name>' -TestCases @(
+        @{ Name = 'closed'; After = @(); Open = $false }
+        @{ Name = 'closed, and a check of the report after it'; After = @(@{ Type = 'CLOSED'; With = @{} }); Open = $false }
+        @{ Name = 'a restore'; After = @(@{ Type = 'CONFIRMED'; With = @{ action = 'Restore' } }); Open = $true }
+        @{ Name = 'a restore, and closed again'; After = @(@{ Type = 'CONFIRMED'; With = @{ action = 'Restore' } }, @{ Type = 'CONCLUDED'; With = @{ reason = 'x' } }); Open = $false }
+        @{ Name = 'a new plan'; After = @(@{ Type = 'PLAN'; With = @{ plan = 2 } }); Open = $true }
+        @{ Name = 'a reason that looks like a plan'; After = @(@{ Type = 'STOPPED'; With = @{ reason = '","type":"PLAN","x":"' } }); Open = $false }
+    ) {
+        $i = & $script:Fresh
+        $null = Add-IncidentEntry -Incident $i -Type PLAN -With @{ plan = 1; note = '"type":"CONCLUDED"' }
+        Test-IncidentClosed -Path $i.Path | Should -BeFalse
+        $null = Add-IncidentEntry -Incident $i -Type CONFIRMED -With @{ action = 'Erase' }
+        $null = Add-IncidentEntry -Incident $i -Type CONCLUDED -With @{ reason = 'done' }
+        foreach ($e in $After) { $null = Add-IncidentEntry -Incident $i @e }
+        Test-IncidentClosed -Path $i.Path | Should -Be (-not $Open)
+        $was = (& $script:Lines $i).Count
+        $next = $i.Next
+        foreach ($action in 'Erase', 'Delete', '') {
+            $with = if ($action) { @{ action = $action } } else { @{} }
+            if ($Open) { Add-IncidentEntry -Incident $i -Type CONFIRMED -With $with | Should -Be $next; $next++ }
+            else { { Add-IncidentEntry -Incident $i -Type CONFIRMED -With $with } | Should -Throw '*the incident is closed' }
+        }
+        (& $script:Lines $i).Count | Should -Be $(if ($Open) { $was + 3 } else { $was })
+        $i.Next | Should -Be $next
+        Close-Incident -Incident $i
+    }
 }
 
 Describe 'Folders and the lock' {

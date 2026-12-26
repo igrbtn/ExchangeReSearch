@@ -2,14 +2,16 @@
 <#
 .SYNOPSIS
     The EWS client: one way to send a request. It reads mailboxes, adds copies to the quarantine
-    mailbox and to no other, moves messages of a checked plan to Recoverable Items, and puts those
-    that were deleted that way back into a folder of the same mailbox.
+    mailbox and to no other, moves messages of a checked plan to Recoverable Items, puts those that
+    were deleted that way back into a folder of the same mailbox, or erases them from there for good.
 .DESCRIPTION
     Every request goes through Invoke-EwsRequest, which refuses each operation that is not
     in $script:EwsOperations, $script:EwsWrites, $script:EwsDeletes or $script:EwsMoves. Those of the second list go
     to the quarantine mailbox only: Assert-EwsWrite looks into the settings itself and believes no
     caller. The third one is the only one that deletes: Assert-EwsDelete lets through what
     Register-EwsDeletion has read from the file of a plan, each message once, and nothing else.
+    HardDelete is another matter: Assert-EwsErase lets through what Register-EwsErase has read from the
+    plan and the journal and Register-EwsEraseNow has seen in Recoverable Items a moment ago.
     The fourth one only brings back: Assert-EwsMove lets through what Register-EwsRestore has read
     from the plan and the journal and Register-EwsMove has seen in Recoverable Items a moment ago.
     Requests are built and answers are read with the XML classes; a document type or an external
@@ -26,13 +28,22 @@
 $script:EwsOperations = @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
 # What adds something. The quarantine mailbox only, and never sent twice by itself
 $script:EwsWrites = @('CreateFolder', 'UploadItems')
-# What takes something away. Only into Recoverable Items, only what a plan names, and never sent twice
+# What takes something away: into Recoverable Items, or for good from there and from nowhere else. Only what a
+# plan names, and never sent twice
 $script:EwsDeletes = @('DeleteItem')
 # Messages in one of them, and its only form. A receipt would tell the sender that his mail was deleted unread
 $script:EwsMostDeletes = 100
 $script:EwsDeleteForm = [ordered]@{ DeleteType = 'SoftDelete'; SendMeetingCancellations = 'SendToNone'; SuppressReadReceipts = 'true' }
 # Mailbox of each message that may be deleted, by its ItemId (Register-EwsDeletion)
 $script:EwsMayDelete = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+# What erases for good: the same operation in another form, and only for what lies in Recoverable Items
+$script:EwsEraseForm = [ordered]@{ DeleteType = 'HardDelete'; SendMeetingCancellations = 'SendToNone'; SuppressReadReceipts = 'true' }
+# Messages the operator has confirmed, by their number in the plan (Register-EwsErase)
+$script:EwsMayErase = @{}
+# Of them those that were just seen in Recoverable Items, by the ItemId they have there (Register-EwsEraseNow)
+$script:EwsMayEraseNow = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+# What was found before the plan was made and is not in it: never, whatever it looks like
+$script:EwsNeverErase = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 # The quarantine they were compared with, by all its addresses
 $script:EwsDeleteBeside = ''
 # What puts something back. Only from Recoverable Items, only what the journal says was deleted, and never sent twice
@@ -365,6 +376,8 @@ function Assert-EwsRequest {
         throw (New-EwsFailure -Kind Failed -Text "This program does not do that, the request was not sent: $($names -join ', ')")
     }
     if ($script:EwsWrites -ccontains $names[0]) { Assert-EwsWrite -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
+    # Everything that does not say exactly the one word goes the old way, and that one lets only SoftDelete through
+    if ($script:EwsDeletes -ccontains $names[0] -and $found[0].GetAttribute('DeleteType') -ceq $script:EwsEraseForm.DeleteType) { Assert-EwsErase -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($script:EwsDeletes -ccontains $names[0]) { Assert-EwsDelete -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($script:EwsMoves -ccontains $names[0]) { Assert-EwsMove -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($names[0] -cne 'GetItem') { return }
@@ -435,10 +448,10 @@ function Get-EwsDeletion {
     .PARAMETER No
         Numbers of the messages in the plan that this is about.
     .PARAMETER Word
-        deleted or restored: the same mailboxes are out of reach for both.
+        deleted, restored or erased: the same mailboxes are out of reach for all of them.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No, [ValidateSet('deleted', 'restored')][string]$Word = 'deleted')
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No, [ValidateSet('deleted', 'restored', 'erased')][string]$Word = 'deleted')
     $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be ${Word}: $Why") }
     try { $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256 } catch { & $deny "$_" }
     $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
@@ -585,6 +598,7 @@ function Register-EwsRestore {
         $asked = "$($story.Restore.Now[$n])"
         if (-not $asked -or ($was.code -ceq $script:OnlyFound -and $asked -cne $script:OnlyFound)) { & $deny "nobody has confirmed that message $n is put back$(if ($asked) { ', although the server did not confirm its deletion' })" }
         if ("$($story.Restore.Outcome[$n].outcome)" -cin 'OK', 'UNKNOWN') { & $deny "message $n was put back already, or nobody knows it yet" }
+        if ($story.Erase -and "$($story.Erase.Outcome[$n].outcome)" -cin 'OK', 'UNKNOWN') { & $deny "message $n was erased for good, or nobody knows it yet" }
         if ("$($c.outcome)" -cne 'OK' -or -not $c.searchKey -or $c.searchKey -cne "$($r.searchKey)") { & $deny "message $n has no proven copy to compare it with" }
         if ($bar[$n]) { $Barred[$n] = $bar[$n]; continue }
         $box = "$($r.mailbox)"
@@ -713,6 +727,144 @@ function Assert-EwsMove {
     }
     if ($ids.Count -lt 1 -or $ids.Count -gt $script:EwsMostDeletes) { & $no "it names $($ids.Count) messages, and one request has 1 to $script:EwsMostDeletes" }
     foreach ($id in $ids) { $script:EwsMayRestore.Remove($script:EwsMayMove[$id].No); $script:EwsMayMove.Remove($id) }
+}
+
+function Register-EwsErase {
+    <#
+    .SYNOPSIS
+        Allow the client to erase these messages of a plan for good, each of them once. What was allowed
+        before is not any more. Returns how many there are.
+    .DESCRIPTION
+        The client reads the plan and the journal of its incident itself. The journal has to say that this
+        incident has deleted the message, that all mailboxes were checked after that and not long ago, that
+        the operator has confirmed the erasing last of all, and that the message was neither put back nor
+        erased. One that was only found in Recoverable Items needs a confirmation that names it as such.
+        Quarantine mailboxes, the present one and former ones, are out of reach as for a deletion.
+    .PARAMETER Refused
+        Filled with the mailboxes that nothing is erased from, and why.
+    .PARAMETER Barred
+        Filled with the messages that are not allowed, by number (Get-RestoreBar, Get-EraseHeld).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{}, [hashtable]$Barred = @{})
+    $script:EwsMayErase = @{}
+    $script:EwsMayEraseNow.Clear()
+    $script:EwsNeverErase.Clear()
+    $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be erased: $Why") }
+    $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No -Word erased
+    $story = Get-IncidentStory -Path (Split-Path $PlanPath)
+    if ($story.Damage) { & $deny $story.Damage }
+    if ("$($story.Plan.sha256)" -cne $Sha256) { & $deny 'the journal of the incident goes on with another plan' }
+    if (-not $story.Delete -or -not $story.Erase -or $story.Turn -cne 'Erase') { & $deny 'the journal has no confirmed erasing of its messages' }
+    $unread = Read-UnreadMailbox -Story $story
+    $why = Get-EraseStop -Story $story -Unread $unread
+    if ($why) { & $deny $why }
+    $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256
+    $held = Get-EraseHeld -Story $story -Item $file.Rows -Unread $unread
+    try { $bar = Get-RestoreBar -PlanPath $PlanPath -File $file -Erase } catch { & $deny "$_" }
+    $rows = @{}
+    $never = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'item') { $rows[[int]$r.no] = $r } elseif ($r.t -ceq 'skipped') { $null = $never.Add("$($r.itemId)") } }
+    $new = @{}
+    foreach ($n in $No) {
+        $r = $rows[$n]
+        $was = $story.Delete.Outcome[$n]
+        $c = $story.Copy.Outcome[$n]
+        if (-not $r -or "$($was.outcome)" -cne 'OK' -or $was.intent -ne $true) { & $deny "message $n was not deleted by this incident" }
+        $asked = "$($story.Erase.Now[$n])"
+        if (-not $asked -or ($was.code -ceq $script:OnlyFound -and $asked -cne $script:OnlyFound)) { & $deny "nobody has confirmed that message $n is erased$(if ($asked) { ', although the server did not confirm its deletion' })" }
+        if ("$($story.Erase.Outcome[$n].outcome)" -cnotin '', 'NOT STARTED', 'FAILED') { & $deny "message $n was erased already, or nobody knows it yet" }
+        if ($story.Restore -and "$($story.Restore.Outcome[$n].outcome)" -cnotin '', 'NOT STARTED', 'FAILED') { & $deny "message $n was put back, or nobody knows it yet" }
+        if ("$($c.outcome)" -cne 'OK' -or -not $c.searchKey -or $c.searchKey -cne "$($r.searchKey)") { & $deny "message $n has no proven copy" }
+        if ($bar[$n]) { $Barred[$n] = $bar[$n]; continue }
+        $box = "$($r.mailbox)"
+        if ($held[$box]) { $Barred[$n] = [PSCustomObject]@{ Code = 'NotChecked'; Text = "nothing is erased from this mailbox now: $($held[$box].Text)" }; continue }
+        if (-not $may.Refused.ContainsKey($box)) { $new[$n] = @{ Mailbox = $box.ToLowerInvariant(); Archive = [bool]$r.archive; SearchKey = $c.searchKey; MessageId = "$($c.messageId)" } }
+    }
+    foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
+    $script:EwsDeleteBeside = $may.Quarantine
+    $script:EwsNeverErase = $never
+    $script:EwsMayErase = $new
+    $new.Count
+}
+
+function Register-EwsEraseNow {
+    <#
+    .SYNOPSIS
+        Directly before the entry in the journal: the client looks itself where these messages are now, and
+        allows to erase those that are as they have to be. Returns by number Code and Text of all others.
+    .DESCRIPTION
+        A message has to lie in the folder Deletions of Recoverable Items of its own mailbox or archive,
+        with the SearchKey and the MessageId of its proven copy and unchanged since its content was
+        compared. One that the search had found and left out of the plan is never allowed.
+    .PARAMETER Item
+        no, itemId and changeKey.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item)
+    $script:EwsMayEraseNow.Clear()
+    $box = $Mailbox.ToLowerInvariant()
+    $wrong = @{}
+    $say = { param($No, $Code, $Text) $wrong[[int]$No] = [PSCustomObject]@{ Code = $Code; Text = $Text } }
+    $go = @(foreach ($i in $Item) {
+        $row = $script:EwsMayErase[[int]$i.no]
+        if (-not $row -or $row.Mailbox -cne $box) { & $say $i.no 'NotAllowed' "it is not a message of $Mailbox whose erasing was confirmed, or it was sent already"; continue }
+        if ($script:EwsNeverErase.Contains("$($i.itemId)")) { & $say $i.no 'NotAllowed' 'it was there before the plan was made and is not in it'; continue }
+        $i
+    })
+    if (-not $go) { return $wrong }
+    $bins = @{}
+    foreach ($archive in @($go | ForEach-Object { $script:EwsMayErase[[int]$_.no].Archive } | Select-Object -Unique)) { $bins[$archive] = Read-EwsTree -Connection $Connection -Mailbox $Mailbox -Root $(if ($archive) { 'archiverecoverableitemsroot' } else { 'recoverableitemsroot' }) }
+    $now = Read-PlannedItem -Run @{ Connection = $Connection } -Mailbox $Mailbox -Item $go
+    foreach ($i in $go) {
+        $no = [int]$i.no
+        $row = $script:EwsMayErase[$no]
+        $n = $now[$no]
+        if ($n.Code -ceq 'ErrorItemNotFound') { & $say $no 'Touched' 'it went from Recoverable Items while it was looked at'; continue }
+        if ($n.Code -cne 'NoError') { & $say $no $n.Code "it could not be read again: $($n.Code): $($n.Text)"; continue }
+        if (-not $n.FolderId -or "$($bins[$row.Archive][$n.FolderId])" -notmatch $script:UserBin) { & $say $no 'NotAllowed' 'it does not lie in Recoverable Items of its mailbox'; continue }
+        if (-not $n.SearchKey -or $n.SearchKey -cne $row.SearchKey -or $n.MessageId -cne $row.MessageId) { & $say $no 'NotAllowed' 'it is another message than the one that was deleted'; continue }
+        if (-not $n.ChangeKey -or $n.ChangeKey -cne "$($i.changeKey)") { & $say $no 'Touched' 'it was changed while it was looked at'; continue }
+        $script:EwsMayEraseNow["$($i.itemId)"] = @{ No = $no; Mailbox = $box }
+    }
+    $wrong
+}
+
+function Assert-EwsErase {
+    <#
+    .SYNOPSIS
+        Refuse every erasing but the one this program has: messages that Register-EwsEraseNow has just seen
+        in Recoverable Items of their own mailbox. Whoever calls, and whatever he says.
+    .DESCRIPTION
+        A message that passes is struck off, with its number: whatever comes of the request, it is not
+        sent again before the operator has confirmed anew.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [Parameter(Mandatory)][System.Xml.XmlNode]$Operation, [string]$Mailbox)
+    $no = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing was erased, the HardDelete was not sent: $Why") }
+    $form = @($Operation.Attributes | Where-Object { $_.Prefix -cne 'xmlns' })
+    foreach ($a in $form) { if (@($script:EwsEraseForm.Keys) -cnotcontains $a.Name -or $script:EwsEraseForm[$a.Name] -cne $a.Value) { & $no "$($a.Name) $($a.Value) is not what this program does" } }
+    if ($form.Count -ne $script:EwsEraseForm.Count) { & $no "it has to say $($script:EwsEraseForm.Keys -join ', ')" }
+    $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+    if ($script:SettingsUnread) { & $no "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
+    $who = @(Get-EwsNode $Document '/s:Envelope/s:Header//t:ConnectingSID/*')
+    if ($who.Count -ne 1 -or $who[0].LocalName -cne 'SmtpAddress' -or -not $Mailbox -or $who[0].InnerText -ne $Mailbox) { & $no 'it does not name one mailbox' }
+    if (-not $set -or $Mailbox -eq $set) { & $no 'nothing is ever erased from the quarantine mailbox, and one has to be set' }
+    if ($set -ne $script:EwsDeleteBeside) { & $no "the plan was checked with another quarantine than $set" }
+    $box = $Mailbox.ToLowerInvariant()
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $lists = 0
+    foreach ($n in Get-EwsNode $Operation './/*') {
+        if ($n.LocalName -ceq 'ItemIds' -and [object]::ReferenceEquals($n.ParentNode, $Operation)) { $lists++; continue }
+        $id = $n.GetAttribute('Id')
+        if ($n.LocalName -cne 'ItemId' -or $n.Attributes.Count -ne 1 -or -not $id -or $n.HasChildNodes) { & $no "$($n.LocalName) is not one message by its ItemId" }
+        if (-not $ids.Add($id)) { & $no 'it names a message twice' }
+        $may = $script:EwsMayEraseNow[$id]
+        if (-not $may) { & $no 'it names a message that was not checked, or was sent already' }
+        if ($may.Mailbox -cne $box) { & $no "it names a message of another mailbox than $Mailbox" }
+    }
+    if ($lists -ne 1 -or $ids.Count -lt 1 -or $ids.Count -gt $script:EwsMostDeletes) { & $no "it names $($ids.Count) messages, and one request has 1 to $script:EwsMostDeletes" }
+    foreach ($id in $ids) { $script:EwsMayErase.Remove($script:EwsMayEraseNow[$id].No); $script:EwsMayEraseNow.Remove($id) }
 }
 
 function Add-EwsOwnFolder {

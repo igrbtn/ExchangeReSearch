@@ -485,6 +485,77 @@ function New-RestoreExportRequest {
     }
 }
 
+function New-EraseChoiceRequest {
+    # The messages that can still be erased, as a table with ticks. With: parameters of Get-EraseChoice
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name          = 'Read which messages can be erased'
+        Slot          = 'EraseChoice'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($With)
+            $rows = @(Get-EraseChoice @With)
+            [PSCustomObject]@{ Total = $rows.Count; Table = (ConvertTo-DataTable $rows) }
+        }
+        Parameters    = @{ With = $With }
+    }
+}
+
+function New-EraseCheckRequest {
+    # Before an erasing is confirmed. With: parameters of Test-Erase
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = 'Look at the plan, the copies and the mailboxes'
+        Slot        = 'EraseCheck'
+        ScriptBlock = {
+            param($With)
+            Test-Erase @With
+        }
+        Parameters  = @{ With = $With }
+    }
+}
+
+function New-EraseRequest {
+    # Erase messages for good, or with Check look for those without a known outcome. No slot: what came of
+    # it always reaches the window. The control has the outcomes
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$With, [switch]$Check)
+
+    @{
+        Name        = $Name
+        ScriptBlock = {
+            param($Connection, $With, $Control, $Check)
+            Invoke-PlanErase -Connection $Connection -With $With -Control $Control -Check:$Check
+        }
+        Parameters  = @{ Connection = $Connection; With = $With; Control = $Control; Check = [bool]$Check }
+    }
+}
+
+function New-EraseExportRequest {
+    # Write what became of every message into a file. With: parameters of ConvertTo-EraseExport
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With, [Parameter(Mandatory)][string]$Path)
+
+    @{
+        Name          = 'Export the list of the erasing'
+        Slot          = 'EraseExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($With, $Path)
+            $rows = @(ConvertTo-EraseExport @With)
+            Export-CsvFile -Data $rows -Path $Path
+            $rows.Count
+        }
+        Parameters    = @{ With = $With; Path = $Path }
+    }
+}
+
 function New-ReportRequest {
     # The report of an incident, from its folder. File: the page the operator has chosen
     [CmdletBinding()]

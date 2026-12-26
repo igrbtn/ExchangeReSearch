@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns', 'RestoreStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -412,6 +412,12 @@ Describe 'A restore' {
         & $script:Lies | Should -Be 'a:i1-r@R1 b:i2-r-m@F1 c:i3-r-m@F1'
     }
 
+    It 'another incident has deleted it later and could not erase it (<Erased>): it is still that one''s' -TestCases @(@{ Erased = 'FAILED' }, @{ Erased = 'NOT STARTED' }, @{ Erased = 'MOVED OR GONE' }) {
+        $null = & $script:OtherDeletion -Erased $Erased
+        & $script:Restore
+        "$(& $script:Came)|$(& $script:Lies)" | Should -Be 'FAILED:DeletedLater OK OK|a:i1-r@R1 b:i2-r-m@F1 c:i3-r-m@F1'
+    }
+
     It 'another incident <Name>: that says nothing about this message' -TestCases @(
         @{ Name = 'had deleted it before'; With = @{ Before = $true } }
         @{ Name = 'has deleted it in another mailbox'; With = @{ Guid = 'g-other' } }
@@ -516,6 +522,29 @@ Describe 'A restore' {
         if ($Began) { [System.IO.File]::WriteAllText((Join-Path $o 'scope-001.jsonl'), 'x') }
         $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
         @($a.Rows | Where-Object Name -eq 'Other incidents').Count | Should -Be ([int]$Began)
+    }
+
+    It 'the entry of the plan is damaged and its file is gone, but the deletion can be read: the incident is named' {
+        $o = & $script:OtherDeletion
+        [System.IO.File]::Delete((Join-Path $o 'plan-001.jsonl'))
+        $p = Join-Path $o 'journal.jsonl'
+        [System.IO.File]::WriteAllText($p, ((@([System.IO.File]::ReadAllText($p) -split "`n") | ForEach-Object { if ($_ -match '"type":"PLAN"') { 'xx' } else { $_ } }) -join "`n"))
+        [System.IO.File]::ReadAllText($p) | Should -Not -Match 'plan-001'
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        ($a.Rows | Where-Object Name -EQ 'Other incidents').Text | Should -BeLike "$(Split-Path $o -Leaf): a plan is missing*"
+    }
+
+    It 'a journal with nothing but a first entry that was cut off has begun nothing, after a whole incident too' {
+        $first = & $script:OtherDeletion -Before
+        $o = New-Incident -With @{ operator = 'op' }; Close-Incident -Incident $o
+        (Split-Path $o.Path -Leaf) | Should -BeGreaterThan (Split-Path $first -Leaf)
+        [System.IO.File]::WriteAllText((Join-Path $o.Path 'journal.jsonl'), '{"n":1,"at":"2026-01-01T00:0')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        @($a.Rows | Where-Object Name -EQ 'Other incidents').Count | Should -Be 0
+        # With a file of a later step beside it, it is no beginning
+        [System.IO.File]::WriteAllText((Join-Path $o.Path 'scope-001.jsonl'), 'x')
+        $a = Test-Restore -PlanPath $script:Case.Path -Sha256 $script:Case.Sha -No 1, 2, 3
+        ($a.Rows | Where-Object Name -EQ 'Other incidents').Text | Should -BeLike "$(Split-Path $o.Path -Leaf): *"
     }
 
     It 'a later incident whose folder was <Name> still counts' -TestCases @(
@@ -823,6 +852,13 @@ Describe 'A restore' {
         Get-CloseReason -State $view.State | Should -BeNullOrEmpty
     }
 
+    It 'the rest was erased, and users still have the same one from before the incident: <Twin>' -TestCases @(@{ Twin = 0; Say = 'Restored|' }, @{ Twin = 1; Say = 'Restored, still open|Warning' }) {
+        & $script:Restore -No 1
+        $erased = [ordered]@{ total = 2; sure = 2; twin = $Twin }
+        $view = Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control) -Held 0 -Verify ([PSCustomObject]@{ left = 0 }) -Erased $erased
+        "$($view.State)|$($view.Level)" | Should -Be $Say
+    }
+
     It 'what keeps an incident open after a restore: <Name>' -TestCases @(
         @{ Name = 'no copy'; NoCopy = @('i3'); Say = 'Restored: 1 of 1. 1 message was not deleted by this program' }
         @{ Name = 'held back'; Plan = @{ heldBack = 1 }; Say = 'Restored: 1 of 1. 1 message was not deleted by this program' }
@@ -973,12 +1009,12 @@ Describe 'An answer that is lost or says no' {
         & $script:Lies | Should -Be 'a:i1-r@R1 a:i2-r-m@F1'
     }
 
-    It 'two different errors in one answer: each message has the one of its own' {
+    It 'two different errors in one answer, one is no refusal: no message is called refused' {
         Close-Incident -Incident $script:Case.Incident
         & $script:NewRestoreCase -Of @(@('a@x.test', 'i1', @{ Key = 'S0E='; Mid = '<1@x>' }), @('a@x.test', 'i2', @{ Key = 'S0I='; Mid = '<2@x>' }))
         Mock Send-Restore { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no' }; [PSCustomObject]@{ Code = 'ErrorInternalServerError'; Text = 'broken' } }
         & $script:Restore
-        & $script:Came | Should -Be 'FAILED:ErrorAccessDenied UNKNOWN:ErrorInternalServerError'
+        & $script:Came | Should -Be 'UNKNOWN:ErrorInternalServerError UNKNOWN:ErrorInternalServerError'
     }
 
     It 'an answer without a code says nothing: UNKNOWN' {

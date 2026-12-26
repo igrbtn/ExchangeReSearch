@@ -277,8 +277,29 @@ function Complete-ShellConnect {
     try { Clear-ShellServer -Text "No data from $server yet" } catch { $failed += "$_" }
     Show-ShellConnection -View (Get-ConnectionView -Step Connected)
     try { Update-RecentServers -Server $server } catch { $failed += "server name not saved: $_" }
-    try { Invoke-ShellTab -Action Connected } catch { $failed += "$_" }
+    # Each of them starts a job, and that takes the window up to half a second: one in a turn of the clock
+    $script:App.Due = New-Object System.Collections.Queue
+    foreach ($tab in $script:App.Tabs) { if ($tab['Connected']) { $script:App.Due.Enqueue(@{ Tab = $tab; Generation = $script:AppState.Generation }) } }
     if ($failed) { throw ($failed -join '; ') }
+}
+
+function Invoke-ShellDue {
+    # The first read of one tab after Connect. Returns whether there was one
+    [CmdletBinding()]
+    param()
+    if (-not $script:App.Due -or -not $script:App.Due.Count) { return $false }
+    # Another Connect is on its way: a read that fails now would draw the old connection over it
+    if (-not $script:App.Ui.Shell.BtnConnect.IsEnabled) { return $false }
+    $next = $script:App.Due.Dequeue()
+    # Another server meanwhile, or none
+    if ($next.Generation -ne $script:AppState.Generation) { return $true }
+    try { $null = & $next.Tab['Connected'] }
+    catch {
+        $why = @("$($script:AppState.SetupError)", "$_" | Where-Object { $_ }) -join '; '
+        $script:AppState.SetupError = $why
+        Show-ShellConnection -View (Get-ConnectionView -Step SetupFailed -Server $script:AppState.Server -Reason $why)
+    }
+    $true
 }
 
 function Clear-ShellServer {
@@ -308,7 +329,7 @@ function Invoke-ShellTick {
     $script:AsyncAnswered = $false
     Invoke-AsyncPoll
     # The answer of a job has had this turn: both together would hold the window too long
-    if ($script:AsyncAnswered) { return }
+    if ($script:AsyncAnswered -or (Invoke-ShellDue)) { return }
     try { Invoke-ShellTab -Action Tick; $script:App.TickError = '' }
     catch { if ("$_" -ne $script:App.TickError) { $script:App.TickError = "$_"; Write-AsyncLog ERROR "progress: $_" } }
 }

@@ -29,8 +29,12 @@ function New-IncidentRecord {
         Delete = $null
         # gui/Restore.ps1: the restore, and the list with the ticks before it. gui/Report.ps1: the entry CONCLUDED
         Restore = $null; Choice = $null; Closed = $null
-        # Get-StoryFault when it was opened: a file of it was changed, so nothing on the page is proven
-        Fault = $null
+        # gui/Erase.ps1: the erasing. Turn: Restore or Erase, whichever was confirmed last
+        # Held: Get-PageHeld, the mailboxes that nothing is erased from now
+        Erase = $null; Turn = ''; Held = $null
+        # Get-StoryFault: a file of it was changed, so nothing on the page is proven. Stamp: how the files
+        # looked when that was found out (Update-PageFault)
+        Fault = $null; Stamp = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
         # The page says how old the results are: once a minute anew
@@ -444,6 +448,7 @@ function Export-IncidentPlan {
     param()
     $p = Get-OpenPlan
     if (-not $p) { return }
+    if ((Get-PageStep) -ceq 'Erase') { Export-PlanErase; return }
     if ($script:App.Incident.Record.Restore) { Export-PlanRestore; return }
     if ($script:App.Incident.Record.Delete) { Export-PlanDeletion; return }
     if ($script:App.Incident.Record.Copy) { Export-PlanCopy; return }
@@ -591,6 +596,11 @@ function Complete-IncidentOpen {
         $r.Restore = New-RestoreRecord -Control $Answer.Restore -Run $story.Restore.Run
         $r.Restore.Reason = $Answer.Restore.Reason
     }
+    if ($Answer.Erase) {
+        $r.Erase = New-EraseRecord -Control $Answer.Erase -Run $story.Erase.Run -Fact $story.Erase.Fact
+        $r.Erase.Reason = $Answer.Erase.Reason
+    }
+    $r.Turn = "$($story.Turn)"
     if ($story.ClosedNow -and -not $story.Damage) { $r.Closed = $story.Closed }
     if ($story.Plan) {
         $path = Join-Path $folder.Path (Split-Path "$($story.Plan.file)" -Leaf)
@@ -645,9 +655,11 @@ function Show-IncidentArea {
     $old = -not $plan -and $script:App.Search.Incident.Phase -eq 'Draft' -and $list -and (@($list.Rows).Count + @($list.Errors).Count + [int]$list.Finished) -gt 0
     $ui.GridPlan.Visibility = if ($r.Copy) { 'Collapsed' } else { 'Visible' }
     $ui.GridCopies.Visibility = if ($r.Copy -and -not $r.Delete) { 'Visible' } else { 'Collapsed' }
-    if (-not $r.Delete -or $r.Restore -or $r.Choice) { foreach ($name in 'GridDeletions', 'GridVerify', 'BtnSwitch') { $ui[$name].Visibility = 'Collapsed' } }
+    $step = Get-PageStep
+    if ($step -cne 'Delete') { foreach ($name in @('GridDeletions'; if ($step -cne 'Erase') { 'GridVerify', 'BtnSwitch' })) { $ui[$name].Visibility = 'Collapsed' } }
     $ui.GridChoice.Visibility = if ($r.Choice) { 'Visible' } else { 'Collapsed' }
-    $ui.GridRestore.Visibility = if ($r.Restore -and -not $r.Choice) { 'Visible' } else { 'Collapsed' }
+    $ui.GridRestore.Visibility = if ($step -ceq 'Restore') { 'Visible' } else { 'Collapsed' }
+    if ($step -cne 'Erase') { $ui.GridErase.Visibility = 'Collapsed' }
     # The numbers beside the list with the ticks are those of the step before it
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }

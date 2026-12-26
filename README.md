@@ -3,14 +3,14 @@
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
 > [!WARNING]
-> **Version 2 is in work. This is 2.0.0-alpha7, an alpha that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items, and it can bring them back from there while Exchange keeps them. Read [what Restore can and cannot bring back](#restore) before you rely on it. Try it in a test organization first.
+> **Version 2 is in work. This is 2.0.0-alpha8, an alpha that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items, it can bring them back from there while Exchange keeps them, and it can erase them from there for good. **Erasing cannot be undone.** Read [what Restore can and cannot bring back](#restore) and [what Erase for good does](#erase-for-good) before you rely on it. Try it in a test organization first.
 
 What protects against a mistake:
 
 - Only a message of the confirmed plan is deleted, by its id. There is no "delete whatever matches".
 - Only a message with a proven copy in the quarantine. The copy is read and compared again right before the deletion, and so is the message. In doubt it stays, with the reason.
 - The operator types the number of messages. Enter alone does nothing.
-- It goes to Recoverable Items (`SoftDelete`). The EWS client of the program refuses every other kind of deletion, every message that is not in the checked plan, and the quarantine mailbox. That holds for a quarantine of earlier incidents of this Windows account too, under every address of its mailbox. Incidents of another operator are not known here.
+- It goes to Recoverable Items (`SoftDelete`). Erasing for good is a second step with a button and a question of its own, and only from there. The EWS client of the program refuses every other kind of deletion, every message that is not in the checked plan, and the quarantine mailbox. That holds for a quarantine of earlier incidents of this Windows account too, under every address of its mailbox. Incidents of another operator are not known here.
 - Plans that were made by a version before alpha6 are never deleted from. Search again for a new plan.
 - A request to delete is sent once. When its answer is lost, the program stops and looks before it goes on.
 - Afterwards all mailboxes of the search are read again. "Removed" stands only for what the server has confirmed, and green only when nothing is left in any of the mailboxes that the search covered: those of the organization or of one organizational unit, with their archives, without the quarantine and public folders. Green speaks of every message of the plan, also of those that were held back, and not only of what the conditions find: a message with another subject, or one that its owner has moved to another mailbox, is looked for by its MessageId.
@@ -29,11 +29,11 @@ What is not there yet is switched off in the window and says so.
 
 A tool for the case "a phishing message has reached many mailboxes": find it in every mailbox of the organization, keep a copy in quarantine, remove it, and prove that it is gone. For Exchange Server 2019 and SE. The design is in [docs/design.md](docs/design.md), the decisions in [docs/decisions.md](docs/decisions.md) (both in Russian).
 
-## What 2.0.0-alpha7 does
+## What 2.0.0-alpha8 does
 
 | Tab | Now |
 |-----|-----|
-| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted, **Copy to quarantine** copies those messages and proves each copy, **Delete** moves them to Recoverable Items, and then all mailboxes are checked again. **Restore** puts them back, **Save report** writes down what was done, **Close incident** ends one that cannot become green. Shows the incidents that are not finished, and the finished ones on request |
+| Incident | Finds a message in all mailboxes, or in those of one organizational unit, and lists to whom it was delivered. **Make plan** fixes what would be deleted, **Copy to quarantine** copies those messages and proves each copy, **Delete** moves them to Recoverable Items, and then all mailboxes are checked again. **Restore** puts them back, **Erase for good** takes them out of Recoverable Items, **Save report** writes down what was done, **Close incident** ends one that cannot become green. Shows the incidents that are not finished, and the finished ones on request |
 | Mailbox | Finds messages in one mailbox and lists them with folder, time, sender, subject, size and attachments; the archive and Recoverable Items are named |
 | Export, Cleanup, eDiscovery | The page of the later version, switched off |
 | Audit | Shows the operator log, with the entries of 1.4.0; filters, details, export to CSV |
@@ -49,6 +49,7 @@ The header with the connection, **Problems** and **Jobs** is the same on every t
 - **Writing**: `CreateFolder` and `UploadItems`, and only into the quarantine mailbox of Settings. The client itself compares each such request with the setting and refuses any other mailbox.
 - **Deleting**: `DeleteItem` with `SoftDelete` and without cancellations of meetings, at most 100 messages of one mailbox at a time. The client itself reads the file of the plan and lets through only the ids in it, each for its mailbox and once.
 - **Restoring**: `MoveItem`, only out of Recoverable Items of a mailbox of the plan into a folder of the same mailbox, only for messages that this incident has deleted, each once. The client itself reads the file of the plan and refuses the rest, above all the quarantine mailboxes. No operation copies a message into the mailbox of a user or changes one.
+- **Erasing**: `DeleteItem` with `HardDelete`, only out of `Recoverable Items\Deletions` of a mailbox of the plan or its archive, never from a folder, only messages that this incident has deleted and that the client itself has seen there a moment ago, each once, never from a quarantine mailbox.
 - **Check rights** opens the quarantine mailbox as a trial and says whether this account may write there. Nothing is written to find out.
 
 ## How it searches
@@ -136,6 +137,41 @@ How it works:
 - After a restore this plan deletes and checks nothing any more. To delete again, search again. The copies stay in the quarantine.
 - Do not open the folder of an alpha7 with an older alpha: alpha6 takes a restore that was confirmed and not begun for a deletion that goes on.
 
+## Erase for good
+
+**Erase for good** takes messages that this incident has deleted out of Recoverable Items. **It cannot be undone**: Restore is not possible for them afterwards, and the only copy is the one in the quarantine. This is an alpha. Try it in a test organization first.
+
+It is a second step. A message goes to Recoverable Items first, and only from there it can be erased. Nothing is ever erased from a folder.
+
+When it is offered:
+
+- After a check of all mailboxes that is not older than a search may be (Settings, 4 hours). Otherwise the button is off and says why, mostly "Press Check again first".
+- A mailbox that this check could not read, or with a message of which nobody knows what became of it, is left out and named. The others are not held up.
+- Not before **Check unknown** has looked for every message whose outcome is unknown, not in a closed incident, and not when the plan, the list of the copies or that of the last check was changed.
+- Not for messages that were restored. After a restore the mailboxes cannot be checked again with this plan: the others can be erased only as long as the last check is fresh.
+- A message only "found in Recoverable Items" is listed apart and has no tick: the server has not confirmed that this program deleted it.
+
+What it does:
+
+- A window shows what is erased, where the only copy is then, in how many mailboxes something stays, and what is not known. Type the number of messages to go on. Enter alone does nothing.
+- Right before a message is erased it is found by its MessageId and search key, its content is compared with its copy, and the copy is read from the quarantine and compared again. Directly before the request the whole batch is looked at once more. Two that look the same, another content, a copy that is gone, changed or cannot be read, or a message that somebody has touched: it stays, with the reason.
+- A message that a later incident on this computer has deleted is not erased here: it belongs to that one.
+- A request is sent once. After a lost answer, a killed program or **Stop**, **Check unknown** looks and erases nothing, **Continue** asks for the rest.
+- Afterwards each mailbox is read again. "Users can no longer recover 11 of 11 messages" is only said of what that reading has seen, and only of the mailbox the message was deleted from. A message counts as erased when the server has confirmed it and the reading does not find it. One that is gone without an answer of the server is counted apart.
+- The messages that are left can still be restored, and all mailboxes can be checked again. This plan deletes nothing any more.
+
+What stays:
+
+- **A mailbox on hold or with single item recovery keeps a copy** where users do not see it, in `Purges` or `DiscoveryHolds`. Users cannot recover it, an administrator can, until the hold or the retention time ends. The program cannot take it away. The page says of how many messages, and is grey then: "Erased for good: 11 of 11. Copies of 4 stay for an administrator".
+- **An invitation or an entry of a calendar may leave a copy also without a hold**: Exchange keeps versions of them in `Calendar Logging`. Users do not see it, an administrator does. The page counts it among the copies that stay.
+- What Exchange did not say about a mailbox is "not known". A hold of the whole organization is never shown to the role of an operator. Backups and copies outside of Exchange are not known to this program either.
+- A message that lay in Recoverable Items when the plan was made is not touched, even when it is the same one. The page says that users can recover it. **An identical message that the owner deleted after that counts as the same message**: the program cannot tell them apart. One such message is erased, of two none is.
+- The quarantine. This version never cleans it.
+
+The page is green, "Erased for good: 11 of 11", only when the deletion before it was green, all deleted messages were erased with an answer of the server, and nothing of them was found anywhere.
+
+Do not open the folder of an alpha8 with an older alpha: it can only look at an incident with erased messages.
+
 ## Report and end
 
 **Save report** writes one page (HTML) and one table (CSV) with the same name: conditions, scope, operator, server, times, the numbers of each step, what was not read, every message with its outcome, where the copies are, and the SHA-256 of the files. It is made from the journal and the files of the incident, not from the window. What they do not know is "not known". Subjects and addresses are written as plain text, so they are neither markup nor formulas, also where the semicolon divides the cells of a CSV. A mailbox with messages of the plan is listed as not proven clean until the last check has read it, and again after a restore. The content of messages is not in it. Both files are written, or none.
@@ -144,7 +180,7 @@ How it works:
 
 ## Logs
 
-**Windows Event Log**: plans, confirmations, deletions, restores, checks and closed incidents are also written to the log Application, where an operator cannot change them. An administrator creates the source once on each computer; without it the page says "not written" and the work goes on:
+**Windows Event Log**: plans, confirmations, deletions, restores, erasings, checks and closed incidents are also written to the log Application, where an operator cannot change them. An administrator creates the source once on each computer; without it the page says "not written" and the work goes on:
 
 ```powershell
 .\scripts\New-EventSource.ps1 -Apply

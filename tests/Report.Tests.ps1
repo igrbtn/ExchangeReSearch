@@ -3,7 +3,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns', 'RestoreStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -557,7 +557,7 @@ Describe 'Closing an incident' {
             '7 messages were not moved, the reason is in the list'
             '8 messages were moved and not read again yet: press Check unknown'
             'What became of 10 messages is not known: press Check unknown'
-            '9 deleted messages were not chosen and stay deleted'
+            '9 deleted messages were not chosen to be restored and stay deleted'
             'This plan deletes nothing any more. To delete again press New search'
             'The copies are in q@x, folder f'
         )

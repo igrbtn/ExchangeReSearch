@@ -147,7 +147,8 @@ $script:LastJob = { param([string]$Slot) @($script:Started | Where-Object { $_.R
 $script:Bring = { param([string]$Slot, $Result) $j = & $script:LastJob $Slot; & $j.OnComplete $Result $j.State }
 $script:Fail = { param([string]$Slot, [string]$Text) $j = & $script:LastJob $Slot; & $j.OnError $Text $j.State }
 $script:JobCount = { param([string]$Slot) @($script:Started | Where-Object { $_.Request.Slot -eq $Slot }).Count }
-$script:Connected = { & $script:Click 'BtnConnect'; & $script:Answer }
+# With the first reads of the tabs, which begin in the turns after it
+$script:Connected = { & $script:Click 'BtnConnect'; & $script:Answer; while (Invoke-ShellDue) { } }
 # The real Start-Request with its stamps, for mocks of Start-Request and Start-AsyncJob;
 # Deliver gives an answer as the job runner does
 $script:RealRequest = { param($Request, $State, $OnComplete, $OnError) & $script:RealStartRequest -Request $Request -State $State -OnComplete $OnComplete -OnError $OnError }

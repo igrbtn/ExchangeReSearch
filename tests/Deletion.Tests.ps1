@@ -4,7 +4,7 @@
 
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'DeleteStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
@@ -684,6 +684,13 @@ Describe 'Where a message is now' {
         $script:Hook.DeleteItem = { 'odd:ErrorAccessDenied' }
         & $script:Delete
         & $script:Fate | Should -Be 'FAILED:ErrorAccessDenied OK:OnlyFound'
+    }
+
+    It 'two different errors in one answer, one is no refusal: no message is called refused' {
+        & $script:NewDeleteCase -Of @(@('a@x.test', 'i1'), @('a@x.test', 'i2', @{ Key = 'U0sy' }))
+        Mock Send-Deletion { [PSCustomObject]@{ Code = 'ErrorAccessDenied'; Text = 'no' }; [PSCustomObject]@{ Code = 'ErrorTimeoutExpired'; Text = 'slow' } }
+        & $script:Delete
+        & $script:Fate | Should -Be 'UNKNOWN:ErrorTimeoutExpired UNKNOWN:ErrorTimeoutExpired'
     }
 
     It 'a calendar entry is found by its meeting' {

@@ -7,7 +7,8 @@
 # is done: 'lost' (carried out, no answer), 'silent' (nothing done, no answer), 'dead' (carried
 # out, and the program is gone at that moment), a response code, or a changed Mime with 'mime:'.
 # For DeleteItem also 'few' (carried out, one answer less), 'odd:Error...' (every second message is
-# refused) and 'fault:Error...'. A deleted message has a new id and lies in Recoverable Items
+# refused) and 'fault:Error...'. A deleted message has a new id and lies in Recoverable Items; one that is
+# erased from there is gone, or in Purges when its mailbox is on hold (a* is) or keeps single items
 # MoveItem takes the same hooks and gives a new id too; Moved has what was asked
 # Get-Mailbox of the session. Boxes: address -> what differs. A mailbox is there when it is named in
 # Boxes, has mail, or is the quarantine; GUID g-<address>. Gone: addresses no mailbox has. AskFails:
@@ -20,7 +21,7 @@ function Get-Mailbox {
     $all = @(@($script:Boxes.Keys) + @($script:Mail | ForEach-Object { $_.Mailbox }) + 'quar@x.test' | Where-Object { $_ -and $_ -notin $script:Gone } | Sort-Object -Unique)
     foreach ($a in $all) {
         $p = [ordered]@{ PrimarySmtpAddress = $a; ExchangeGuid = "g-$a"; Guid = "g-$a"; ArchiveGuid = [guid]::Empty; RecipientTypeDetails = 'UserMailbox'; DistinguishedName = "CN=$a"
-            LitigationHoldEnabled = $a -like 'a*'; ComplianceTagHoldApplied = $false; DelayHoldApplied = $false; InPlaceHolds = @(); EmailAddresses = @("SMTP:$a"); UseDatabaseRetentionDefaults = $true; RetainDeletedItemsFor = '14.00:00:00' }
+            LitigationHoldEnabled = $a -like 'a*'; SingleItemRecoveryEnabled = $false; ComplianceTagHoldApplied = $false; DelayHoldApplied = $false; InPlaceHolds = @(); EmailAddresses = @("SMTP:$a"); UseDatabaseRetentionDefaults = $true; RetainDeletedItemsFor = '14.00:00:00' }
         if ($a -like 'b*') { $p.ArchiveGuid = [guid]'11111111-1111-1111-1111-111111111111' }
         foreach ($k in @($script:Boxes[$a].Keys)) { if ($k) { $p[$k] = $script:Boxes[$a][$k] } }
         if ($Filter -and "$Filter" -match "smtp:(.+)'\z" -and "smtp:$($Matches[1])" -notin $p.EmailAddresses) { continue }
@@ -79,6 +80,20 @@ $script:AnswerCopy = {
             if (-not $m) { & $one '' 'ErrorItemNotFound'; continue }
             if ("$what" -clike 'Error*') { & $one '' $what; continue }
             if ("$what" -clike 'odd:*' -and $k % 2) { & $one '' "$what".Substring(4); continue }
+            if ($op.GetAttribute('DeleteType') -ceq 'HardDelete') {
+                # As Exchange does it (docs/lab-facts.md): out of Deletions, into Purges with a new id when the mailbox
+                # is on hold or keeps single items. A folder of users is never the place of such a request
+                if ($m.Folder -cin 'RP', 'ARP') { & $one '' 'ErrorCannotDeleteObject'; continue }
+                if ($m.Folder -cnotin 'R1', 'AR') { throw "a HardDelete of $($m.Id) in $($m.Folder)" }
+                $f = Get-Mailbox -Identity $who
+                if ($f.LitigationHoldEnabled -or $f.SingleItemRecoveryEnabled) {
+                    $deep = if ($m.Folder -ceq 'AR') { 'ARP' } else { 'RP' }
+                    if (-not $script:Places.Contains($deep)) { $script:Places[$deep] = @{ Root = $script:Places[$m.Folder].Root; Name = 'Purges' } }
+                    $m.Id = "$($m.Id)-e"; $m.Folder = $deep; $m.Change = "$($m.Change)-e"
+                } else { $script:Mail.Remove($m) }
+                if ($what -cne 'few' -or $k -gt 1) { & $one '' }
+                continue
+            }
             $m.Id = "$($m.Id)-r"; $m.Folder = $(if ($m.Folder -like 'A*') { 'AR' } else { 'R1' }); $m.Change = "$($m.Change)-r"
             if ($what -cne 'few' -or $k -gt 1) { & $one '' }
         }

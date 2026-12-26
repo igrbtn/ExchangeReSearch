@@ -4,10 +4,10 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Erase', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Erase', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns', 'DeletePageStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
 
     # Three messages in a and b, deleted. Hook: how the server answers the deletion. Checked: the mailboxes too
@@ -311,7 +311,7 @@ Describe 'While it restores and after it' {
         & $script:Gone3 -Checked; & $script:Choose -Not 2, 3
         & $script:Agree; & $script:DoRestore
         $script:Tab.LblState.Text | Should -Be 'Restored: 1 of 1'
-        $script:Tab.LblDetail.Text | Should -BeLike '*2 deleted messages were not chosen and stay deleted*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*2 deleted messages were not chosen to be restored and stay deleted*'
         & $script:Ends | Should -Be 'True True False'
         & $script:Choose
         # They were left out on purpose
@@ -475,8 +475,53 @@ Describe 'The next start' {
         if ($File -eq 'plan') { $can | Should -BeFalse; & $script:Ends | Should -Be 'False True True' }
         else { $script:Tab.BtnCloseIncident.IsEnabled | Should -BeTrue }
         & $script:Close 'the file was changed'
-        $script:Tab.LblState.Text | Should -BeLike "Closed by *: the $File cannot be used*"
+        $script:Tab.LblState.Text | Should -BeLike "Closed by *Not proven any more*the $File cannot be used*"
+        $script:Tab.StateBar.Tag | Should -Be 'Warning' -Because 'closing does not make it proven'
+    }
+
+    It 'a closed incident with a changed <File> is yellow on the page, in the list and in the report, and stays closed' -TestCases @(@{ File = 'plan-001.jsonl'; Named = 'the plan' }, @{ File = 'copies-001.jsonl'; Named = 'the list of the copies' }) {
+        & $script:Gone3
+        & $script:Close
+        "$($script:Tab.StateBar.Tag)" | Should -Be ''
+        $path = $script:App.Incident.Record.Folder.Path
+        & $script:LetGo
+        [System.IO.File]::AppendAllText((Join-Path $path $File), ' ')
+        & $script:Restart
+        & $script:Bring 'IncidentList' (Read-IncidentList -Root (Get-IncidentRoot) -All)
+        $row = $script:Tab.GridUnfinished.Items[0]
+        "$($row['State'])" | Should -BeLike "Closed by *. Not proven any more, $Named cannot be used"
+        & $script:Open
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be "$($row['State'])|Warning"
+        $script:Tab.LblDetail.Text | Should -BeLike "*$Named cannot be used: *SHA-256*"
+        $rep = Get-IncidentReport -Path $path
+        "$($rep.Text)|$($rep.Level)" | Should -BeLike '*Not proven any more*|Warning'
+        $script:Tab.BtnCloseIncident.IsEnabled | Should -BeFalse
+    }
+
+    It 'a file that changes while the incident is open: yellow within seconds, and no advice for a button that is off' {
+        & $script:Gone3 -Checked
+        & $script:Choose; & $script:Agree; & $script:DoRestore
+        & $script:App.Tabs[0].Tick
         $script:Tab.StateBar.Tag | Should -Be ''
+        [System.IO.File]::AppendAllText((& $script:PlanFile), ' ')
+        # Not at every turn of the clock
+        $script:App.Incident.Record.NextLook = [datetime]::UtcNow.AddSeconds(60)
+        & $script:App.Tabs[0].Tick
+        $script:Tab.StateBar.Tag | Should -Be ''
+        $script:App.Incident.Record.NextLook = [datetime]::MinValue
+        & $script:App.Tabs[0].Tick
+        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)" | Should -Be 'Not proven, the plan cannot be used. Restored: 3 of 3|Warning'
+        $script:Tab.LblDetail.Text | Should -Not -Match '[Pp]ress (Restore|Check|Erase|Delete)'
+        # Every button that is off says why, and begins as a sentence does
+        foreach ($b in 'BtnRestore', 'BtnErase', 'BtnCloseIncident') { if (-not $script:Tab[$b].IsEnabled) { "$($script:Tab[$b].ToolTip)" | Should -MatchExactly '^[A-Z]' } }
+    }
+
+    It 'a file that changed during a <Run>: the operator log does not say OK' -TestCases @(@{ Run = 'restore' }, @{ Run = 'check' }) {
+        & $script:Gone3
+        $spoil = { [System.IO.File]::AppendAllText(@([System.IO.Directory]::GetFiles($script:App.Incident.Record.Folder.Path, 'copies-*'))[0], ' ') }
+        if ($Run -eq 'restore') { & $script:Choose; & $script:Agree; & $spoil; & $script:DoRestore }
+        else { & $script:Click 'BtnVerify'; & $spoil; & $script:DoVerify }
+        $script:OpLog[-1] | Should -BeLike "*|INCOMPLETE|*not proven: *the list of the copies cannot be used*"
     }
 
     It 'without its plan nobody can look for a message whose fate is not known: that does not keep it from being closed' {

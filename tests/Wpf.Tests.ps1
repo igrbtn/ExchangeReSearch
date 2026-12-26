@@ -41,7 +41,7 @@ Describe 'XAML files' {
 
     It 'have every element the code uses, and the code uses every named one' {
         # The shell with MainWindow.xaml, each tab with the file of its name
-        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' }, @{ Area = 'Incident'; Xaml = 'Incident.xaml'; Code = 'Incident.ps1', 'Search.ps1', 'Plan.ps1', 'Copy.ps1', 'Delete.ps1', 'Restore.ps1', 'Report.ps1' }, @{ Area = 'Question'; Xaml = 'Question.xaml'; Code = 'Dialogs.ps1' }, @{ Area = 'Mailbox'; Xaml = 'Mailbox.xaml'; Code = 'Mailbox.ps1', 'Search.ps1' })
+        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' }, @{ Area = 'Incident'; Xaml = 'Incident.xaml'; Code = 'Incident.ps1', 'Search.ps1', 'Plan.ps1', 'Copy.ps1', 'Delete.ps1', 'Restore.ps1', 'Erase.ps1', 'Report.ps1' }, @{ Area = 'Question'; Xaml = 'Question.xaml'; Code = 'Dialogs.ps1' }, @{ Area = 'Mailbox'; Xaml = 'Mailbox.xaml'; Code = 'Mailbox.ps1', 'Search.ps1' })
         $pairs.Count | Should -Be ($script:XamlFiles.Count - 4) -Because 'Theme.xaml and the three planned pages have no code'
         foreach ($p in $pairs) {
             $xml = & $script:ReadXml ($script:XamlFiles | Where-Object Name -EQ $p.Xaml)
@@ -139,7 +139,7 @@ Describe 'Code of the window' {
     It 'the window, the start script and the documents show the same version' {
         foreach ($rel in 'gui/xaml/MainWindow.xaml', 'ExchangeReSearch.ps1', 'README.md', 'CLAUDE.md') {
             $found = @([regex]::Matches([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot $rel)), '(?<![\d.])2\.\d+\.\d+(-\w+)?') | ForEach-Object Value | Select-Object -Unique)
-            $found | Should -Be '2.0.0-alpha7' -Because $rel
+            $found | Should -Be '2.0.0-alpha8' -Because $rel
         }
     }
 }
@@ -190,8 +190,44 @@ Describe 'Connect and Disconnect' {
         Get-AsyncExchangeModule | Should -Be 'mod1'
         $script:Recent | Should -Be 'EX1'
         $script:Cleared | Should -Be 'No data from EX1 yet'
-        $script:Order | Should -Be @('log Connect EX1 STARTED', 'Connect EX1', 'log Connect EX1 OK', 'clear', 'tabs')
+        $script:Order | Should -Be @('log Connect EX1 STARTED', 'Connect EX1', 'log Connect EX1 OK', 'clear')
+        Invoke-ShellDue | Should -BeTrue
+        Invoke-ShellDue | Should -BeFalse
+        $script:Order[-1] | Should -Be 'tabs'
+        $script:Reads | Should -Be 1
         $script:Boxes.Count | Should -Be 0
+    }
+
+    It 'the first reads of the tabs begin one in a turn of the clock, none for a server that is not there any more' {
+        $script:Reads = 0; $script:Ticks = 0
+        foreach ($n in 1..3) { $script:App.Tabs.Add(@{ Connected = { $script:Reads++ }; Tick = { $script:Ticks++ } }) }
+        & $script:Click 'BtnConnect'; & $script:Answer
+        $script:Reads | Should -Be 0
+        Mock Invoke-AsyncPoll { }
+        Invoke-ShellTick
+        "$script:Reads $script:Ticks" | Should -Be '1 0'
+        Invoke-ShellTick
+        $script:Reads | Should -Be 2
+        & $script:Click 'BtnDisconnect'
+        Invoke-ShellTick
+        $script:Reads | Should -Be 2
+        Invoke-ShellTick
+        $script:Ticks | Should -Be 3
+    }
+
+    It 'a first read that is still due waits for a second Connect, and does not draw over it' {
+        $script:Read = 0
+        $script:App.Tabs.Add(@{ Connected = { $script:Read++; throw 'no runspace' } })
+        & $script:Click 'BtnConnect'; & $script:Answer
+        $script:Ui.CmbServer.Text = 'EX2'
+        & $script:Click 'BtnConnect'
+        $was = & $script:Shown
+        Invoke-ShellDue | Should -BeFalse
+        "$(& $script:Shown)|$($script:Ui.CmbServer.Text)|$script:Read" | Should -Be "$was|EX2|0"
+        # The second one is refused: the first connection is still there, and so is what it has to read
+        & $script:Started[-1].OnError 'no answer' $script:Started[-1].State
+        Invoke-ShellDue | Should -BeTrue
+        $script:Read | Should -Be 1
     }
 
     It 'an unread server list is said on the label and in Jobs, the badge tells it' {
@@ -244,6 +280,7 @@ Describe 'Connect and Disconnect' {
         $script:App.Tabs.Add(@{ Clear = { throw 'no grid' }; Connected = { throw 'no first read' } })
         $script:App.Tabs.Add(@{ Clear = { param($t) $script:Did += "clear $t" }; Connected = { $script:Did += 'first read' } })
         & $script:Click 'BtnConnect'; & $script:Answer
+        $null = Invoke-ShellDue; $null = Invoke-ShellDue
         $script:Did | Should -Be @('clear No data from EX1 yet', 'first read')
         $script:Ui.LblConn.Text | Should -Be 'Connected: EX1 (setup incomplete: no grid; no first read)'
 
