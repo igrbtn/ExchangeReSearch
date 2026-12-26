@@ -54,7 +54,8 @@ function Assert-RestoreStart {
     if (-not $r.Plan -or -not $r.Delete) { throw 'No message of a plan was deleted' }
     Assert-CopyStart -Restore
     if ($r.Delete.Phase -eq 'Running') { throw 'Messages are being deleted or mailboxes are being checked' }
-    if ($Check) { return }
+    # Only putting messages back opens a closed incident again
+    if ($Check) { if ($r.Closed -or (Test-IncidentClosed -Path $r.Folder.Path)) { throw 'The incident is closed' }; return }
     if (Get-NeverLooked -Control $r.Delete.Control) { throw 'What became of some messages is not known. Press Check unknown first' }
     if ($r.Restore -and (Get-RestoreCount -Control $r.Restore.Control).unlooked) { throw 'Whether some messages were restored is not known. Press Check unknown first' }
     # After a restore nobody looks for them any more

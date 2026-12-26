@@ -73,6 +73,15 @@ Describe 'What the client itself refuses' {
         $script:EwsMayDelete.Count | Should -Be 3
     }
 
+    It 'an incident that was closed after the deletion was confirmed: nothing is allowed, and what was allowed before is not either' {
+        & $script:Allow | Should -Be 3
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'x' }
+        { & $script:Allow } | Should -Throw '*the incident is closed*'
+        $script:EwsMayDelete.Count | Should -Be 0
+        { & $script:Ask } | Should -Throw '*not in the checked plan*'
+        & $script:Requests | Should -Be 0
+    }
+
     It 'more than 100 messages in one request' {
         $null = & $script:Allow
         foreach ($n in 1..101) { $script:EwsMayDelete["x$n"] = 'a@x.test' }

@@ -422,6 +422,8 @@ function Move-Batch {
     try { $wrong = Register-EwsMove -Connection $Run.Connection -Mailbox $Mailbox -Item $some }
     catch {
         $f = Get-EwsFailure $_
+        # Closed meanwhile: nothing is written into a closed incident either
+        if ($f.Kind -ceq 'NotAllowed') { throw }
         $quiet = $f.Kind -in $script:SilentKinds
         Save-RestoreLeft -Run $Run -Mailbox $Mailbox -Outcome @(foreach ($x in $some) { & $outcome $x $(if ($quiet) { 'NOT STARTED' } else { 'FAILED' }) $(if ($f.Code) { $f.Code } else { $f.Kind }) "it could not be looked at again, so it was not moved: $($f.Text)" })
         return $(if ($quiet) { $f.Text })

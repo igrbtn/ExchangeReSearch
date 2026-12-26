@@ -870,7 +870,7 @@ function Get-EraseDetail {
     param([Parameter(Mandatory)]$Count, $Fact, [int]$Before, [switch]$Off, [Parameter(Mandatory)][string]$Quarantine, [Parameter(Mandatory)][string]$Folder)
     $c = $Count
     $many = { param($n, $One, $More) if ($n -eq 1) { $One } else { $More } }
-    if ($c.cannot) { "Users can no longer recover $($c.cannot) of $(Format-Count $c.total message) from Recoverable Items of the mailbox $(& $many $c.cannot 'it was' 'they were') deleted from, by the reading after the erasing. Whether somebody has the message in another mailbox was not read for this" }
+    if ($c.cannot) { "Users can no longer recover $($c.cannot) of $(Format-Count $c.total message) from Recoverable Items of the mailbox $(& $many $c.cannot 'it was' 'they were') deleted from, by the reading after the erasing" }
     if ($c.kept) { "Of $(Format-Count $c.kept message) a copy lies in the part of Recoverable Items that users do not see: an administrator can bring $(& $many $c.kept 'it' 'them') back" }
     if ($c.empty) { "Of $(Format-Count $c.empty message) the reading found nothing in any part of Recoverable Items either" }
     if ($Fact) {
@@ -878,7 +878,7 @@ function Get-EraseDetail {
         if ($Fact.hold -or $Fact.single) { "When it was confirmed, $(@(if ($Fact.hold) { "$(Format-Count $Fact.hold mailbox) $(& $many $Fact.hold 'was' 'were') on hold" }; if ($Fact.single) { "$(Format-Count $Fact.single mailbox) had single item recovery" }) -join ' and ')" }
         if ($Fact.notKnown) { "Whether $(Format-Count $Fact.notKnown mailbox) $(& $many $Fact.notKnown 'is' 'are') on hold or $(& $many $Fact.notKnown 'has' 'have') single item recovery is not known" }
     }
-    'A hold of the whole organization, backups and copies outside of Exchange are not known to this program'
+    'Not read for this or not known to this program: the message in other mailboxes, a hold of the whole organization, backups and copies outside of Exchange'
     Get-EraseFate -Count $c -Off:$Off
     if ($c.stay) { "$(Format-Count $c.stay 'deleted message') $(& $many $c.stay 'was' 'were') not chosen and not erased: users may still recover $(& $many $c.stay 'it' 'them')" }
     if ($c.restored) { "$(Format-Count $c.restored message) $(& $many $c.restored 'was' 'were') put back by this incident: users see $(& $many $c.restored 'it' 'them')" }

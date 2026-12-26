@@ -2,7 +2,7 @@
 # with answers that are lost and mailboxes that cannot be read. After each step the page, the list, the report,
 # the file, both logs and the journal, counted here once more, have to say the same.
 # The seeds of the normal run are those that have noticed most of the faults put in on purpose.
-# Slow on Windows PowerShell 5.1: only three there, which together notice every fault the ten do
+# Slow on Windows PowerShell 5.1: only five there, which together notice every fault the others were chosen for but one
 # HISTORY_FROM: the first seed, HISTORY_COUNT: how many, HISTORY_OUT: a file for what was found
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
@@ -133,6 +133,13 @@ BeforeAll {
             if ("$($script:Tab[$q[0]].ToolTip)" -like "*$($q[1])*" -and -not @($q[2] | Where-Object { & $script:Vis $_ }).Count) { & $script:Bad "ADVICE of $($q[0]) [$($script:Tab[$q[0]].ToolTip)] and no such button [$(& $script:Look)]" }
         }
         if ("$($script:Tab.LblDetail.Text)" -like '*press Check unknown*' -and -not @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored' | Where-Object { & $script:Vis $_ }).Count) { & $script:Bad "ADVICE detail, no button [$(& $script:Look)]" }
+        # What is not known of the other step can still be found out from the page of this one
+        if (-not $r.Closed -and -not $r.Fault.Broken -and -not $r.Choice -and $r.Turn -cin 'Restore', 'Erase') {
+            foreach ($q in @('BtnCheckErased', $e), @('BtnCheckRestored', $b)) {
+                $odd = @($q[1].Values | Where-Object { $_.outcome -ceq 'UNKNOWN' -or ($_.outcome -ceq 'OK' -and $_.code -ceq 'NotRead') }).Count
+                if ([bool]$odd -ne [bool](& $script:Vis $q[0])) { & $script:Bad "BUTTON $($q[0]) with $odd not known, turn $($r.Turn) [$(& $script:Look)]" }
+            }
+        }
         # Stuck: not finished in words, nothing to press, and it cannot be closed
         if (-not $r.Closed -and $level -in 'Warning', 'Error') {
             $can = @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored', 'BtnVerify', 'BtnContinueErase', 'BtnContinueDelete', 'BtnContinueRestore', 'BtnErase', 'BtnRestore', 'BtnCloseIncident' | Where-Object { if ($_ -in 'BtnErase', 'BtnRestore', 'BtnCloseIncident') { $script:Tab[$_].IsEnabled } else { & $script:Vis $_ } })
@@ -219,7 +226,7 @@ AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
 
 Describe 'Random histories' {
     It 'the page, the list, the report, the file and the logs say the same after each step' {
-        $seeds = if ($env:HISTORY_FROM) { $n = [int]$env:HISTORY_COUNT; [int]$env:HISTORY_FROM..([int]$env:HISTORY_FROM + $n - 1) } elseif ($PSVersionTable.PSVersion.Major -lt 6) { 26, 79, 97 } else { 1, 7, 26, 58, 72, 79, 97, 141, 143, 147 }
+        $seeds = if ($env:HISTORY_FROM) { $n = [int]$env:HISTORY_COUNT; [int]$env:HISTORY_FROM..([int]$env:HISTORY_FROM + $n - 1) } elseif ($PSVersionTable.PSVersion.Major -lt 6) { 10, 26, 79, 97, 231 } else { 1, 7, 10, 26, 58, 72, 79, 97, 141, 143, 147, 231, 388 }
         $steps = 0
         $script:Faults = New-Object 'System.Collections.Generic.List[string]'
         foreach ($s in $seeds) {

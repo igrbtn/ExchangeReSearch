@@ -3,7 +3,7 @@
 Formerly EXRESearcher. The settings and the logs stay in `%APPDATA%\EXRESearcher`.
 
 > [!WARNING]
-> **Version 2 is in work. This is 2.0.0-alpha8, an alpha that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items, it can bring them back from there while Exchange keeps them, and it can erase them from there for good. **Erasing cannot be undone.** Read [what Restore can and cannot bring back](#restore) and [what Erase for good does](#erase-for-good) before you rely on it. Try it in a test organization first.
+> **Version 2 is in work. This is 2.0.0, an alpha that deletes mail.** It moves the messages of a plan out of the mailboxes into Recoverable Items, it can bring them back from there while Exchange keeps them, and it can erase them from there for good. **Erasing cannot be undone.** Read [what Restore can and cannot bring back](#restore) and [what Erase for good does](#erase-for-good) before you rely on it. Try it in a test organization first.
 
 What protects against a mistake:
 
@@ -29,7 +29,7 @@ What is not there yet is switched off in the window and says so.
 
 A tool for the case "a phishing message has reached many mailboxes": find it in every mailbox of the organization, keep a copy in quarantine, remove it, and prove that it is gone. For Exchange Server 2019 and SE. The design is in [docs/design.md](docs/design.md), the decisions in [docs/decisions.md](docs/decisions.md) (both in Russian).
 
-## What 2.0.0-alpha8 does
+## What 2.0.0 does
 
 | Tab | Now |
 |-----|-----|

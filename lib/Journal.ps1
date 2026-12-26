@@ -184,7 +184,7 @@ function Add-IncidentEntry {
     try {
         if ($Incident.Damage) { throw $Incident.Damage }
         if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
-        if ($Type -ceq 'CONFIRMED' -and $With.action -cne 'Restore' -and (Test-IncidentClosed -Path $Incident.Path)) { throw 'the incident is closed' }
+        if ($Type -ceq 'CONFIRMED' -and ($With.action -cne 'Restore' -or $With.check) -and (Test-IncidentClosed -Path $Incident.Path)) { throw 'the incident is closed' }
         $entry = [ordered]@{ v = $script:IncidentFormat; n = $Incident.Next; at = (Format-UtcTime ([datetime]::UtcNow)); type = $Type }
         foreach ($key in $With.Keys | Sort-Object) { $entry[$key] = $With[$key] }
         $bytes = $script:IncidentUtf8.GetBytes("$(ConvertTo-Json -InputObject $entry -Compress -Depth 6)`n")
@@ -207,7 +207,7 @@ function Add-IncidentEntry {
 
 function Test-IncidentClosed {
     # Whether the journal on the disk ends closed: nothing after CONCLUDED but a restore or a new plan opens it
-    # again. Get-IncidentStory says the same, but reads every line
+    # again, and Check unknown of a restore is none. Get-IncidentStory says the same, but reads every line
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     $file = Join-Path $Path 'journal.jsonl'
@@ -219,7 +219,7 @@ function Test-IncidentClosed {
         if ($lines[$n] -cnotmatch '"type":"(CONCLUDED|PLAN|CONFIRMED)"') { continue }
         $e = try { ConvertFrom-Json -InputObject $lines[$n] -ErrorAction Stop } catch { $null }
         if ($e.type -ceq 'CONCLUDED') { return $true }
-        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore')) { return $false }
+        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore' -and $e.check -ne $true)) { return $false }
     }
     $false
 }

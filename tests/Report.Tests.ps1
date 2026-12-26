@@ -345,7 +345,7 @@ Describe 'What is not proven is said' {
         $r.Kept[0].Why | Should -Be 'held back: a similar message'
         $html = ConvertTo-ReportPage -Report $r -Made 'x'
         $html | Should -Match 'Found and kept out of the plan \(1\)'
-        $html | Should -Not -Match '<th>Restored to</th>'
+        $html | Should -Not -Match '<th>Restore</th>'
         $html | Should -Match "<div class=`"state( Warning| Error| Ok)?`">"
         $n = 0
         $lines = @(foreach ($line in $old.TrimEnd("`n") -split "`n") {
@@ -370,7 +370,7 @@ Describe 'What is not proven is said' {
         $html = ConvertTo-ReportPage -Report $r -Made 'x'
         $r.Level | Should -Be 'Warning'
         $html | Should -Match '<div class="state Warning">'
-        $html | Should -Match '<th>Restored to</th>'
+        $html | Should -Match '<th>Restore</th>'
         $html | Should -Match '<td class="hash">[0-9a-f]{64}</td>'
         $html | Should -Match "<table class='pair'>"
     }
@@ -420,6 +420,26 @@ Describe 'What a sender has written is text' {
         $html | Should -Match "Content-Security-Policy`" content=`"default-src 'none'"
         # Well formed: nothing has closed an element
         { [xml](($html -replace '<!DOCTYPE html>') -replace '(<meta [^>]*)>', '$1/>') } | Should -Not -Throw
+    }
+
+    It 'the table of the messages is narrow enough for paper: long text has places to go on, words have none, and nothing of it is lost' {
+        $box = 'a.very-long.mailbox-name.of.somebody@department.contoso.example'
+        $m = $script:Report.Messages[0]; $m.Mailbox = $box; $m.Folder = '\Inbox\Extraordinarily'; $m.Subject = 'Kindly acknowledge'; $m.Sender = 'x' * 60
+        $m.Restored = 'restored'; $m.RestoredTo = '\Inbox'; $m.RestoredReason = 'r1'; $m.Erased = 'not erased'; $m.LeftAfterErasing = 'users reach it'; $m.ErasedReason = 'r2'
+        $html = ConvertTo-ReportPage -Report $script:Report -Made 'x'
+        $table = @($html -split '<h2>' | Where-Object { $_ -like 'Messages of the plan*' })[0]
+        @([regex]::Matches($table, '<th>([^<]*)</th>') | ForEach-Object { $_.Groups[1].Value }) -join ',' | Should -Be 'No.,Mailbox and folder,Message,Copy,Deletion,Restore,Erasing'
+        $table | Should -Match '<div class="sub">to \\Inbox</div><div class="sub">r1</div>'
+        $table | Should -Match '<div class="sub">left after it: users reach it</div><div class="sub">r2</div>'
+        # Words stay whole
+        ($table -replace '<wbr/>', '|') | Should -Match 'Kindly acknowledge'
+        ($table -replace '<wbr/>', '|') | Should -Match 'Extraordinarily<'
+        $cells = @([regex]::Matches($table, '(?<=<td[^>]*>).*?(?=</td>)') | ForEach-Object Value)
+        @($cells | ForEach-Object { $_ -replace '<wbr/>' }) -join "`n" | Should -Match ([regex]::Escape($box) + '<div class="sub">\\Inbox\\Extraordinarily</div>')
+        # Nothing is left that is wider than its column
+        foreach ($word in (($cells -join ' ') -replace '<wbr/>', ' ' -replace '<[^>]*>', ' ' -split '\s+')) { $word.Length | Should -BeLessOrEqual 24 -Because $word }
+        $script:ReportStyle | Should -Match '@page\{size:A4 landscape'
+        $script:ReportStyle | Should -Not -Match 'anywhere'
     }
 
     It 'the CSV has no formula from it, and gives the text back' {

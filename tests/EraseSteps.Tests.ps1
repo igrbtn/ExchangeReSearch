@@ -170,6 +170,7 @@ Describe 'The restore and the erasing of one incident know each other' {
         @{ Name = 'a deletion'; Do = { param($C) $script:App.Incident.Record.Erase = $null; Start-PlanDeletion -Connection $C -Quarantine 'quar@x.test' -Messages 3 -Mailboxes 2 } }
         @{ Name = 'a copy'; Do = { param($C) $script:App.Incident.Record.Erase = $null; Start-PlanCopy -Connection $C -Quarantine 'quar@x.test' -Messages 3 -Bytes 1 } }
         @{ Name = 'a check of all mailboxes'; Do = { Start-PlanVerify } }
+        @{ Name = 'a look for restored ones'; Do = { param($C) $r = $script:App.Incident.Record; $r.Restore = New-RestoreRecord -Control (New-RestoreControl -Chosen @{ 3 = 'OK' }) -Run 9; Start-PlanRestore -Connection $C -Quarantine 'quar@x.test' -Check } }
     ) {
         & $script:Gone3
         & $script:Wipe 1, 2 { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }

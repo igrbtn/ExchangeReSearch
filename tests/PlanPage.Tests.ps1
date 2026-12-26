@@ -275,7 +275,7 @@ Describe 'The page of a plan' {
         & $script:Planned
         & $script:State | Should -Be '3 messages in 2 mailboxes. Valid until T|Warning|Back to the search,New search'
         & $script:Areas | Should -Be 'AreaPlan'
-        "$($script:Tab.AreaFields.IsEnabled) $($script:Tab.AreaScope.Visibility)" | Should -Be 'False Collapsed'
+        "$($script:Tab.AreaFields.IsEnabled) $($script:Tab.AreaFields.Visibility) $($script:Tab.AreaScope.Visibility)" | Should -Be 'False Collapsed Collapsed'
         (@($script:Tab.GridPlan.Items | ForEach-Object { "$($_['Include']) $($_['Mailbox']) $($_['Messages']) $($_['Hold'])" }) -join ', ') | Should -Be 'True a@x.test 2 yes: litigation hold, True b@x.test 1 no'
         $n = @{}; foreach ($r in $script:Tab.GridNumbers.Items) { $n[$r['Name']] = $r['Value'] }
         "$($n['Messages'])/$($n['Mailboxes with them'])/$($n['On hold'])/$($n['Could not be checked'])/$($n['Similar, not in the plan'])" | Should -Be '3/2/1, the hold copy stays/1/1'

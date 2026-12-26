@@ -664,8 +664,8 @@ function Show-IncidentArea {
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }
-    # The conditions of a plan are fixed
+    # The conditions of a plan are fixed, and stand below its state
     $ui.AreaFields.IsEnabled = -not $plan
-    # It tells of the next search, and the table needs the room
-    $ui.AreaScope.Visibility = if ($plan) { 'Collapsed' } else { 'Visible' }
+    # They tell of the next search, and the table needs the room
+    $ui.AreaFields.Visibility = $ui.AreaScope.Visibility = if ($plan) { 'Collapsed' } else { 'Visible' }
 }
