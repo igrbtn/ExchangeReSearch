@@ -136,7 +136,8 @@ function Get-CloseBar {
     param()
     $r = $script:App.Incident.Record
     $never = if ($r.Delete) { Get-NeverLooked -Control $r.Delete.Control } else { Get-NeverLooked -Control $r.Copy.Control }
-    foreach ($x in $r.Restore, $r.Erase) { if ($x) { $never += Get-NeverLooked -Control $x.Control } }
+    $wait = Get-RestoreWait -Restore $r.Restore.Control -Erase $r.Erase.Control
+    $never += $wait.Restore + $wait.Erase
     # Nobody can look for them without the plan. The closing names their number
     if ($r.Fault.Plan) { $never = 0 }
     Get-CloseReason -State (Get-IncidentEnd).State -Running:(Test-CopyRunning) -Unlooked $never -Damage $r.Folder.Damage

@@ -23,6 +23,18 @@ function Get-NeverLooked {
     $n
 }
 
+function Get-RestoreWait {
+    # Messages of a restore and of an erasing that Check unknown has to look for before anything is put back.
+    # An incident is not closed before that either: Check unknown does not work in a closed one, and Restore,
+    # the only thing left to do there, would wait for it for ever
+    [CmdletBinding()]
+    param([hashtable]$Restore, [hashtable]$Erase)
+    $n = [ordered]@{ Restore = 0; Erase = 0 }
+    if ($Restore) { $n.Restore = (Get-RestoreCount -Control $Restore).unlooked }
+    if ($Erase) { foreach ($o in (Get-CopyOutcome -Control $Erase).Values) { if (-not $o.looked -and ($o.outcome -ceq 'UNKNOWN' -or $o.code -ceq $script:EraseNotRead)) { $n.Erase++ } } }
+    [PSCustomObject]$n
+}
+
 function Get-CloseOpen {
     <#
     .SYNOPSIS

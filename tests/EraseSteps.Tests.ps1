@@ -381,6 +381,52 @@ Describe 'One mailbox does not hold up the others' {
     }
 }
 
+Describe 'An incident is not closed while Restore would wait for Check unknown' {
+    # The server reported an error and the message is still at its place: looked at once by the run itself,
+    # but not by Check unknown, which does not work in a closed incident any more
+    AfterEach { & $script:LetGo }
+    BeforeEach {
+        $script:TryClose = { Complete-IncidentClose -Reason 'finished with this one'; [bool]$script:App.Incident.Record.Closed }
+    }
+
+    It 'a move that ended with <Code>' -TestCases @(@{ Code = 'ErrorItemSave' }, @{ Code = 'ErrorTimeoutExpired' }) {
+        & $script:Gone3
+        & $script:PutBack 3 ([scriptblock]::Create("'$Code'"))
+        $script:App.Incident.Record.Restore.Control.Outcome[3].outcome | Should -Be 'UNKNOWN'
+        & $script:TryClose | Should -BeFalse
+        $script:Tab.LblHint.Text | Should -BeLike 'The incident was not closed*what became of 1 message is not known. Press Check unknown first*'
+        "$($script:Tab.BtnCheckRestored.Visibility)" | Should -Be 'Visible'
+        & $script:Click 'BtnCheckRestored'; & $script:DoRestore
+        & $script:TryClose | Should -BeTrue
+        # The others can still be put back
+        & $script:PutBack 2
+        $script:App.Incident.Record.Restore.Control.Outcome[2].outcome | Should -Be 'OK'
+        (Get-IncidentStory -Path (& $script:Path)).ClosedNow | Should -BeFalse
+    }
+
+    It 'an erasing <Name>' -TestCases @(
+        @{ Name = 'that ended with an error'; Hook = { 'ErrorItemSave' }; Late = '' }
+        @{ Name = 'that nobody has read again'; Hook = { $script:Hook.FindFolder = $script:NotB; $null }; Late = $true }
+    ) {
+        & $script:Gone3
+        & $script:Choose; & $script:Only 3; & $script:Agree
+        $script:Hook.DeleteItem = $Hook
+        & $script:DoErase; $script:Hook.Clear()
+        # As after a program that was killed before it could read
+        if ($Late) { $script:App.Incident.Record.Erase.Control.Outcome[3].looked = $false }
+        (Get-RestoreWait -Erase $script:App.Incident.Record.Erase.Control).Erase | Should -Be 1
+        & $script:TryClose | Should -BeFalse
+        "$($script:Tab.BtnCheckErased.Visibility)" | Should -Be 'Visible'
+        $script:Tab.LblHint.Text | Should -BeLike 'The incident was not closed*Press Check unknown first*'
+        & $script:Click 'BtnCheckErased'; & $script:DoErase
+        # Erased and read: that incident is finished and has nothing to close
+        if ($Late) { & $script:TryClose | Should -BeFalse; $script:Tab.LblHint.Text | Should -BeLike 'The incident was not closed*it is finished already*' }
+        else { & $script:TryClose | Should -BeTrue }
+        & $script:PutBack 2
+        $script:App.Incident.Record.Restore.Control.Outcome[2].outcome | Should -Be 'OK'
+    }
+}
+
 Describe 'A file that cannot be read for a moment' {
     AfterEach { & $script:LetGo }
     BeforeEach {

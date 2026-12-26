@@ -132,6 +132,16 @@ BeforeAll {
         foreach ($q in @('BtnErase', 'Check unknown first', @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored')), @('BtnErase', 'Check again first', @('BtnVerify')), @('BtnRestore', 'Check unknown first', @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored')), @('BtnCloseIncident', 'Check unknown', @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored'))) {
             if ("$($script:Tab[$q[0]].ToolTip)" -like "*$($q[1])*" -and -not @($q[2] | Where-Object { & $script:Vis $_ }).Count) { & $script:Bad "ADVICE of $($q[0]) [$($script:Tab[$q[0]].ToolTip)] and no such button [$(& $script:Look)]" }
         }
+        # What is folded is one of these and nothing else: written down here, not taken from the page
+        if ($script:Tab.LblBrief.Visibility -eq 'Visible') {
+            $seen = @("$($script:Tab.LblBrief.Text)" -split "`n")
+            foreach ($l in "$($script:Tab.LblDetail.Text)" -split "`n") {
+                if ($l -cin $seen -or $l.StartsWith('Search begun at ') -or $l.StartsWith('The copies are in ') -or $l.StartsWith('To bring messages back press Restore. The copies are in ')) { continue }
+                if ($l.StartsWith('Erased messages cannot be restored. Their copies are in ') -or $l -ceq 'This plan deletes nothing any more. To delete again press New search') { continue }
+                if ($l -cmatch '^\d+ cop(y|ies) of an invitation or an answer to one: Exchange has added a known header, all the rest is the same\z' -or $l -cmatch '^Of \d+ messages? the reading found nothing in any part of Recoverable Items either\z') { continue }
+                & $script:Bad "HIDDEN $l"
+            }
+        }
         if ("$($script:Tab.LblDetail.Text)" -like '*press Check unknown*' -and -not @('BtnCheckErased', 'BtnCheckDeleted', 'BtnCheckRestored' | Where-Object { & $script:Vis $_ }).Count) { & $script:Bad "ADVICE detail, no button [$(& $script:Look)]" }
         # What is not known of the other step can still be found out from the page of this one
         if (-not $r.Closed -and -not $r.Fault.Broken -and -not $r.Choice -and $r.Turn -cin 'Restore', 'Erase') {

@@ -57,9 +57,11 @@ function Assert-RestoreStart {
     # Only putting messages back opens a closed incident again
     if ($Check) { if ($r.Closed -or (Test-IncidentClosed -Path $r.Folder.Path)) { throw 'The incident is closed' }; return }
     if (Get-NeverLooked -Control $r.Delete.Control) { throw 'What became of some messages is not known. Press Check unknown first' }
-    if ($r.Restore -and (Get-RestoreCount -Control $r.Restore.Control).unlooked) { throw 'Whether some messages were restored is not known. Press Check unknown first' }
+    # The same count keeps the incident from being closed (Get-CloseBar)
+    $wait = Get-RestoreWait -Restore $r.Restore.Control -Erase $r.Erase.Control
+    if ($wait.Restore) { throw 'Whether some messages were restored is not known. Press Check unknown first' }
     # After a restore nobody looks for them any more
-    if ($r.Erase) { foreach ($o in (Get-CopyOutcome -Control $r.Erase.Control).Values) { if (-not $o.looked -and ($o.outcome -ceq 'UNKNOWN' -or $o.code -ceq $script:EraseNotRead)) { throw 'Whether some messages were erased is not known. Press Check unknown first' } } }
+    if ($wait.Erase) { throw 'Whether some messages were erased is not known. Press Check unknown first' }
 }
 
 function Open-RestoreChoice {

@@ -88,8 +88,7 @@
                   <Button x:Name="BtnOpenFolder" DockPanel.Dock="Right" Content="Open folder" Margin="0,3,0,3" Style="{DynamicResource Btn}"/>
                   <TextBox x:Name="TxtLogPath" IsReadOnly="True" Background="{DynamicResource BrushPanel}" Style="{DynamicResource TextField}" AutomationProperties.Name="Operator log"/>
                 </DockPanel>
-                <CheckBox Content="Also write to Windows Event Log" Margin="0,4" IsEnabled="False" ToolTip="Not available in this version" ToolTipService.ShowOnDisabled="True"/>
-                <TextBlock Text="Windows Event Log: not written in this version." Style="{DynamicResource LaterText}"/>
+                <TextBlock Text="Windows Event Log: written too, when an administrator has created the source with scripts\New-EventSource.ps1." Style="{DynamicResource LaterText}"/>
                 <DockPanel>
                   <TextBlock Text="Shared log folder:" Width="190" TextWrapping="Wrap" Style="{DynamicResource LabelText}"/>
                   <TextBox x:Name="TxtSharedLog" Style="{DynamicResource TextField}" AutomationProperties.Name="Shared log folder"/>
