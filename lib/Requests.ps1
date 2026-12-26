@@ -239,9 +239,10 @@ function New-SearchExportRequest {
 }
 
 function New-IncidentListRequest {
-    # The incidents in the folder of the operator that are not finished. Answers with Read-IncidentList
+    # The incidents in the folder of the operator that are not finished, with All every one that has a
+    # search. Answers with Read-IncidentList
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root)
+    param([Parameter(Mandatory)][string]$Root, [switch]$All)
 
     @{
         Name          = 'Read the incidents that are not finished'
@@ -249,10 +250,10 @@ function New-IncidentListRequest {
         AnyConnection = $true
         NoExchange    = $true
         ScriptBlock   = {
-            param($Root)
-            Read-IncidentList -Root $Root
+            param($Root, $All)
+            Read-IncidentList -Root $Root -All:$All
         }
-        Parameters    = @{ Root = $Root }
+        Parameters    = @{ Root = $Root; All = [bool]$All }
     }
 }
 
@@ -410,6 +411,95 @@ function New-VerifyRequest {
             Invoke-PlanVerify @With -Init $Init -Link $ExchangeReSearchLink
         }
         Parameters  = @{ With = $With; Init = (New-WorkerInit) }
+    }
+}
+
+function New-RestoreChoiceRequest {
+    # The messages that can still be put back, as a table with ticks. With: parameters of Get-RestoreChoice
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name          = 'Read which messages can be restored'
+        Slot          = 'RestoreChoice'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($With)
+            $rows = @(Get-RestoreChoice @With)
+            [PSCustomObject]@{ Total = $rows.Count; Table = (ConvertTo-DataTable $rows) }
+        }
+        Parameters    = @{ With = $With }
+    }
+}
+
+function New-RestoreCheckRequest {
+    # Before a restore is confirmed. With: parameters of Test-Restore
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With)
+
+    @{
+        Name        = 'Look at the plan and its mailboxes'
+        Slot        = 'RestoreCheck'
+        ScriptBlock = {
+            param($With)
+            Test-Restore @With
+        }
+        Parameters  = @{ With = $With }
+    }
+}
+
+function New-RestoreRequest {
+    # Put messages back, or with Check look for those without a known outcome. No slot: what came of it
+    # always reaches the window. The control has the outcomes
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)][hashtable]$With, [switch]$Check)
+
+    @{
+        Name        = $Name
+        ScriptBlock = {
+            param($Connection, $With, $Control, $Check)
+            Invoke-PlanRestore -Connection $Connection -With $With -Control $Control -Check:$Check
+        }
+        Parameters  = @{ Connection = $Connection; With = $With; Control = $Control; Check = [bool]$Check }
+    }
+}
+
+function New-RestoreExportRequest {
+    # Write what became of every message into a file. With: parameters of ConvertTo-RestoreExport
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$With, [Parameter(Mandatory)][string]$Path)
+
+    @{
+        Name          = 'Export the list of the restore'
+        Slot          = 'RestoreExport'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($With, $Path)
+            $rows = @(ConvertTo-RestoreExport @With)
+            Export-CsvFile -Data $rows -Path $Path
+            $rows.Count
+        }
+        Parameters    = @{ With = $With; Path = $Path }
+    }
+}
+
+function New-ReportRequest {
+    # The report of an incident, from its folder. File: the page the operator has chosen
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$File)
+
+    @{
+        Name          = "Report of $(Split-Path $Path -Leaf)"
+        Slot          = 'Report'
+        AnyConnection = $true
+        NoExchange    = $true
+        ScriptBlock   = {
+            param($Path, $File)
+            Save-IncidentReport -Path $Path -File $File
+        }
+        Parameters    = @{ Path = $Path; File = $File }
     }
 }
 

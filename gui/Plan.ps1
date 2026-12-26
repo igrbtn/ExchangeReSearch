@@ -5,7 +5,8 @@
 .DESCRIPTION
     The entry in the journal of the incident comes before the action, docs/design.md, section 7.
     Opening an incident reads its folder and nothing else: it asks no server.
-    Nothing here copies or deletes a message: that is in gui/Copy.ps1 and gui/Delete.ps1.
+    Nothing here copies, deletes or moves a message: that is in gui/Copy.ps1, gui/Delete.ps1 and
+    gui/Restore.ps1.
 #>
 
 # Mailboxes left out of a plan that the logs name. The plan itself has them all
@@ -26,6 +27,10 @@ function New-IncidentRecord {
         Copy = $null; Asking = $null
         # gui/Delete.ps1: the deletion of the plan and the check after it
         Delete = $null
+        # gui/Restore.ps1: the restore, and the list with the ticks before it. gui/Report.ps1: the entry CONCLUDED
+        Restore = $null; Choice = $null; Closed = $null
+        # Get-StoryFault when it was opened: a file of it was changed, so nothing on the page is proven
+        Fault = $null
         # Search or Plan
         View = 'Search'; NextLook = [datetime]::MinValue
         # The page says how old the results are: once a minute anew
@@ -439,6 +444,7 @@ function Export-IncidentPlan {
     param()
     $p = Get-OpenPlan
     if (-not $p) { return }
+    if ($script:App.Incident.Record.Restore) { Export-PlanRestore; return }
     if ($script:App.Incident.Record.Delete) { Export-PlanDeletion; return }
     if ($script:App.Incident.Record.Copy) { Export-PlanCopy; return }
     try {
@@ -464,7 +470,7 @@ function Update-UnfinishedList {
     [CmdletBinding()]
     param()
     try {
-        $null = Start-Request -Request (New-IncidentListRequest -Root (Get-IncidentRoot)) -OnComplete {
+        $null = Start-Request -Request (New-IncidentListRequest -Root (Get-IncidentRoot) -All:([bool]$script:App.Ui.Incident.ChkFinished.IsChecked)) -OnComplete {
             param($result)
             Set-UnfinishedList -Answer (@($result) | Select-Object -First 1)
         } -OnError {
@@ -481,7 +487,9 @@ function Set-UnfinishedList {
     Set-ShellProblem -Tab 'Incident' -Table 'Not finished' -AnyConnection -State @{ Problems = @(foreach ($e in $Answer.Errors) { New-Problem -Kind Warning -Server 'This computer' -Text $e }) }
     $ui = $script:App.Ui.Incident
     Set-GridTable -Grid $ui.GridUnfinished -Table (ConvertTo-DataTable @($Answer.Rows))
-    $ui.LblUnfinished.Text = "Not finished ($(@($Answer.Rows).Count))"
+    $ui.LblUnfinished.Text = "$(if ($ui.ChkFinished.IsChecked) { 'All incidents' } else { 'Not finished' }) ($(@($Answer.Rows).Count))"
+    $ui.ChkFinished.Visibility = if ($Answer.Finished) { 'Visible' } else { 'Collapsed' }
+    $ui.ChkFinished.Content = "Also the finished ones ($([int]$Answer.Finished))"
     $ui.LblUnfinishedInfo.Text = if (@($Answer.Errors).Count) { "$($Answer.Errors[0])$(if ($Answer.Errors.Count -gt 1) { " (and $($Answer.Errors.Count - 1) more)" })" } else { "Opening one asks no server. The folders: $(Get-IncidentRoot)" }
     $ui.LblUnfinishedInfo.Tag = if (@($Answer.Errors).Count) { 'Warning' } else { '' }
     Show-IncidentArea
@@ -542,6 +550,7 @@ function Complete-IncidentOpen {
     $r = $script:App.Incident.Record = New-IncidentRecord
     $r.Folder = $folder
     $r.Warning = $Answer.Warning
+    $r.Fault = $Answer.Fault
     $r.Search = @{ Entry = 0; Number = [int]$intent.search; Scope = "$($intent.scope)"; ScopeSha = "$($intent.scopeSha256)"; Outcome = $(if ($before) { [int]$before.n } else { 0 }); Former = $null }
 
     $s = New-TabSearch -Tab 'Incident'
@@ -578,6 +587,11 @@ function Complete-IncidentOpen {
         $r.Delete.Verify = $Answer.Verify
         if ($Answer.Verify) { $r.Delete.Show = 'Mailboxes' }
     }
+    if ($Answer.Restore) {
+        $r.Restore = New-RestoreRecord -Control $Answer.Restore -Run $story.Restore.Run
+        $r.Restore.Reason = $Answer.Restore.Reason
+    }
+    if ($story.ClosedNow -and -not $story.Damage) { $r.Closed = $story.Closed }
     if ($story.Plan) {
         $path = Join-Path $folder.Path (Split-Path "$($story.Plan.file)" -Leaf)
         if ($Answer.Plan) { Set-OpenPlan -Plan $Answer.Plan -Path $path -Reason $story.Expired }
@@ -628,10 +642,13 @@ function Show-IncidentArea {
     $r = $script:App.Incident.Record
     $list = $script:App.Incident.Unfinished
     $plan = $r.View -eq 'Plan' -and $r.Plan
-    $old = -not $plan -and $script:App.Search.Incident.Phase -eq 'Draft' -and $list -and (@($list.Rows).Count + @($list.Errors).Count) -gt 0
+    $old = -not $plan -and $script:App.Search.Incident.Phase -eq 'Draft' -and $list -and (@($list.Rows).Count + @($list.Errors).Count + [int]$list.Finished) -gt 0
     $ui.GridPlan.Visibility = if ($r.Copy) { 'Collapsed' } else { 'Visible' }
     $ui.GridCopies.Visibility = if ($r.Copy -and -not $r.Delete) { 'Visible' } else { 'Collapsed' }
-    if (-not $r.Delete) { foreach ($name in 'GridDeletions', 'GridVerify', 'BtnSwitch') { $ui[$name].Visibility = 'Collapsed' } }
+    if (-not $r.Delete -or $r.Restore -or $r.Choice) { foreach ($name in 'GridDeletions', 'GridVerify', 'BtnSwitch') { $ui[$name].Visibility = 'Collapsed' } }
+    $ui.GridChoice.Visibility = if ($r.Choice) { 'Visible' } else { 'Collapsed' }
+    $ui.GridRestore.Visibility = if ($r.Restore -and -not $r.Choice) { 'Visible' } else { 'Collapsed' }
+    # The numbers beside the list with the ticks are those of the step before it
     $ui.AreaPlan.Visibility = if ($plan) { 'Visible' } else { 'Collapsed' }
     $ui.AreaUnfinished.Visibility = if ($old) { 'Visible' } else { 'Collapsed' }
     $ui.AreaSearch.Visibility = if ($plan -or $old) { 'Collapsed' } else { 'Visible' }

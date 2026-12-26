@@ -7,7 +7,7 @@ BeforeDiscovery {
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
     foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'tabs/Planned', 'tabs/Audit', 'tabs/Settings') { . (Join-Path $script:GuiRoot "$n.ps1") }
     . (Join-Path $PSScriptRoot 'WpfStandIns.ps1')
@@ -60,6 +60,8 @@ Describe 'What this version must not do' {
             $code = $code -replace '(?s)<#.*?#>'
             # The one operation that deletes: its name is in the list of the client, and in the call
             if ($f.Name -in 'Ews.ps1', 'Deletion.ps1') { ([regex]::Matches($code, 'DeleteItem')).Count | Should -Be 1 -Because $f.Name; $code = $code -replace "'DeleteItem'" }
+            # And the one that puts back what was deleted
+            if ($f.Name -eq 'Ews.ps1' -or $f.FullName -like '*lib?Restore.ps1') { ([regex]::Matches($code, "'MoveItem'")).Count | Should -Be 1 -Because $f.Name; $code = $code -replace "'MoveItem'" }
             if ($f.Name -ne 'Ews.ps1') { $code | Should -Not -Match 'WebRequest|HttpClient|WebClient|TcpClient|Send-EwsBytes' -Because $f.Name }
             $code | Should -Not -Match 'ExchangeService|WebServices|Invoke-RestMethod|Invoke-WebRequest' -Because $f.Name
             $code | Should -Not -Match '(?-i:(?<![\w-])(Delete|Move|Copy|Create|Update|Send|Archive|Mark)(Item|Items|AllItemsAsRead|AsJunk)|(?<![\w-])(Delete|Move|Copy|Update|Empty)Folder)\b' -Because $f.Name
@@ -68,6 +70,7 @@ Describe 'What this version must not do' {
         }
         # What writes is in two files and nowhere else
         @($script:Program | Where-Object { [System.IO.File]::ReadAllText($_.FullName) -cmatch "'(CreateFolder|UploadItems)'" } | ForEach-Object Name | Sort-Object) -join ',' | Should -Be 'Ews.ps1,Quarantine.ps1'
+        @($script:Program | Where-Object { [System.IO.File]::ReadAllText($_.FullName) -cmatch "'MoveItem'" } | ForEach-Object Name | Sort-Object) -join ',' | Should -Be 'Ews.ps1,Restore.ps1'
         # Inside the client bytes leave by one function, and that is called behind the check
         $client = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'lib/Ews.ps1'))
         [regex]::Matches($client, '= Send-EwsBytes ').Count | Should -Be 1

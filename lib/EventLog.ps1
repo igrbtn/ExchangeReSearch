@@ -9,7 +9,7 @@
 #>
 
 $script:EventSource = 'ExchangeReSearch'
-$script:EventIds = @{ PLAN = 100; CONFIRMED = 101; DELETED = 102; VERIFIED = 103 }
+$script:EventIds = @{ PLAN = 100; CONFIRMED = 101; DELETED = 102; VERIFIED = 103; RESTORED = 104; CLOSED = 105 }
 # Windows takes 31839 characters
 $script:EventMost = 30000
 
@@ -29,7 +29,7 @@ function Write-WindowsEvent {
         written, or nothing. Never throws: this log stops nobody.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('PLAN', 'CONFIRMED', 'DELETED', 'VERIFIED')][string]$Kind, [Parameter(Mandatory)][string]$Text, [AllowEmptyCollection()][string[]]$Line = @(), [switch]$Warning)
+    param([Parameter(Mandatory)][ValidateSet('PLAN', 'CONFIRMED', 'DELETED', 'VERIFIED', 'RESTORED', 'CLOSED')][string]$Kind, [Parameter(Mandatory)][string]$Text, [AllowEmptyCollection()][string[]]$Line = @(), [switch]$Warning)
     $why = Get-EventLogReason
     if ($why) { return $why }
     try {

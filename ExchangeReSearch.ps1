@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    ExchangeReSearch v2.0.0-alpha6 - find a message in the mailboxes of an Exchange
+    ExchangeReSearch v2.0.0-alpha7 - find a message in the mailboxes of an Exchange
     organization and remove it. This version finds it, in all mailboxes (Incident) or in one
     (Mailbox), shows to whom it was delivered, makes a plan of what would be deleted, copies
     the messages of the plan to the quarantine mailbox, moves those with a proven copy to
@@ -14,7 +14,7 @@
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\ExchangeReSearch.ps1
 .NOTES
-    Version: 2.0.0-alpha6
+    Version: 2.0.0-alpha7
     Start checks copied from ExchangeRetry 0.11.2
 #>
 
@@ -62,9 +62,9 @@ if ("$([System.Threading.Thread]::CurrentThread.GetApartmentState())" -ne 'STA')
 
 $part = ''
 try {
-    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Ews.ps1', 'lib/MailboxSearch.ps1', 'lib/Rights.ps1', 'lib/Views.ps1', 'lib/Incident.ps1', 'lib/Workers.ps1', 'lib/Tracking.ps1', 'lib/Journal.ps1', 'lib/Plan.ps1', 'lib/Quarantine.ps1', 'lib/EventLog.ps1', 'lib/Deletion.ps1', 'lib/Verify.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
+    foreach ($part in 'lib/Remote.ps1', 'lib/Csv.ps1', 'lib/Settings.ps1', 'lib/Ews.ps1', 'lib/MailboxSearch.ps1', 'lib/Rights.ps1', 'lib/Views.ps1', 'lib/Incident.ps1', 'lib/Workers.ps1', 'lib/Tracking.ps1', 'lib/Journal.ps1', 'lib/Plan.ps1', 'lib/Quarantine.ps1', 'lib/EventLog.ps1', 'lib/Deletion.ps1', 'lib/Verify.ps1', 'lib/Restore.ps1', 'lib/Closing.ps1', 'lib/Report.ps1', 'lib/AsyncRunner.ps1', 'lib/AppState.ps1',
         'lib/Requests.ps1', 'lib/Connection.ps1', 'gui/XamlLoader.ps1', 'gui/Dialogs.ps1', 'gui/Tables.ps1', 'gui/Problems.ps1',
-        'gui/Shell.ps1', 'gui/Search.ps1', 'gui/Plan.ps1', 'gui/Copy.ps1', 'gui/Delete.ps1', 'gui/tabs/Incident.ps1', 'gui/tabs/Mailbox.ps1', 'gui/tabs/Planned.ps1', 'gui/tabs/Audit.ps1', 'gui/tabs/Settings.ps1') {
+        'gui/Shell.ps1', 'gui/Search.ps1', 'gui/Plan.ps1', 'gui/Copy.ps1', 'gui/Delete.ps1', 'gui/Restore.ps1', 'gui/Report.ps1', 'gui/tabs/Incident.ps1', 'gui/tabs/Mailbox.ps1', 'gui/tabs/Planned.ps1', 'gui/tabs/Audit.ps1', 'gui/tabs/Settings.ps1') {
         . (Join-Path $scriptRoot $part)
     }
 } catch {

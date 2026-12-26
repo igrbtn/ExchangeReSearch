@@ -2,13 +2,16 @@
 <#
 .SYNOPSIS
     The EWS client: one way to send a request. It reads mailboxes, adds copies to the quarantine
-    mailbox and to no other, and moves messages of a checked plan to Recoverable Items.
+    mailbox and to no other, moves messages of a checked plan to Recoverable Items, and puts those
+    that were deleted that way back into a folder of the same mailbox.
 .DESCRIPTION
     Every request goes through Invoke-EwsRequest, which refuses each operation that is not
-    in $script:EwsOperations, $script:EwsWrites or $script:EwsDeletes. Those of the second list go
+    in $script:EwsOperations, $script:EwsWrites, $script:EwsDeletes or $script:EwsMoves. Those of the second list go
     to the quarantine mailbox only: Assert-EwsWrite looks into the settings itself and believes no
     caller. The third one is the only one that deletes: Assert-EwsDelete lets through what
     Register-EwsDeletion has read from the file of a plan, each message once, and nothing else.
+    The fourth one only brings back: Assert-EwsMove lets through what Register-EwsRestore has read
+    from the plan and the journal and Register-EwsMove has seen in Recoverable Items a moment ago.
     Requests are built and answers are read with the XML classes; a document type or an external
     entity in an answer is an error.
     A certificate that Windows does not trust is refused. The operator can trust one exact
@@ -32,6 +35,12 @@ $script:EwsDeleteForm = [ordered]@{ DeleteType = 'SoftDelete'; SendMeetingCancel
 $script:EwsMayDelete = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
 # The quarantine they were compared with, by all its addresses
 $script:EwsDeleteBeside = ''
+# What puts something back. Only from Recoverable Items, only what the journal says was deleted, and never sent twice
+$script:EwsMoves = @('MoveItem')
+# Messages the operator has confirmed, by their number in the plan (Register-EwsRestore)
+$script:EwsMayRestore = @{}
+# Of them those that were just seen in Recoverable Items, by the ItemId they have there (Register-EwsMove)
+$script:EwsMayMove = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
 # The header Message-ID. FindItem cuts it after 255 characters
 $script:EwsHeaderField = 'message:InternetMessageId'
 # All that GetItem may ask for beside the content (MIME)
@@ -352,11 +361,12 @@ function Assert-EwsRequest {
     param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [string]$Mailbox)
     $found = @(Get-EwsNode $Document '/s:Envelope/s:Body/*')
     $names = @($found | ForEach-Object { $_.LocalName })
-    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or ($script:EwsOperations + $script:EwsWrites + $script:EwsDeletes) -cnotcontains $names[0]) {
+    if ($found.Count -ne 1 -or $found[0].NamespaceURI -cne $script:EwsNamespaces.m -or ($script:EwsOperations + $script:EwsWrites + $script:EwsDeletes + $script:EwsMoves) -cnotcontains $names[0]) {
         throw (New-EwsFailure -Kind Failed -Text "This program does not do that, the request was not sent: $($names -join ', ')")
     }
     if ($script:EwsWrites -ccontains $names[0]) { Assert-EwsWrite -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($script:EwsDeletes -ccontains $names[0]) { Assert-EwsDelete -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
+    if ($script:EwsMoves -ccontains $names[0]) { Assert-EwsMove -Document $Document -Operation $found[0] -Mailbox $Mailbox; return }
     if ($names[0] -cne 'GetItem') { return }
     $content = $false
     foreach ($n in Get-EwsNode $found[0] './/*') {
@@ -424,10 +434,12 @@ function Get-EwsDeletion {
         addresses it does not give is refused.
     .PARAMETER No
         Numbers of the messages in the plan that this is about.
+    .PARAMETER Word
+        deleted or restored: the same mailboxes are out of reach for both.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No)
-    $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be deleted: $Why") }
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][AllowEmptyCollection()][int[]]$No, [ValidateSet('deleted', 'restored')][string]$Word = 'deleted')
+    $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be ${Word}: $Why") }
     try { $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256 } catch { & $deny "$_" }
     $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
     if ($script:SettingsUnread) { & $deny "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
@@ -453,11 +465,13 @@ function Get-EwsDeletion {
         if ($wanted.Contains([int]$r.no)) { $of[$id] = $box }
     }
     # Every address of each quarantine, the present one and the former ones
-    $old = @(@($set) + @($former) | Select-Object -Unique)
+    $old = @(@($set) + @($former | Where-Object { $_ -notlike 'guid:*' }) | Select-Object -Unique)
     $now = Read-MailboxByAddress -Address ([string[]]$old)
     # Which quarantine has this address or GUID
     $names = New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($q in $old) { $names[$q] = $q }
+    # Also when it has another address now, or is known by its GUID alone
+    foreach ($q in $former) { if ($q -like 'guid:*') { $names[$q] = "a former quarantine with the GUID $($q.Substring(5))" } }
     $lost = @()
     foreach ($q in $old) {
         $n = $now[$q]
@@ -533,6 +547,174 @@ function Assert-EwsDelete {
     foreach ($id in $ids) { $script:EwsMayDelete.Remove($id) }
 }
 
+function Register-EwsRestore {
+    <#
+    .SYNOPSIS
+        Allow the client to put these messages of a plan back, each of them once. What was allowed before
+        is not any more. Returns how many there are.
+    .DESCRIPTION
+        The client reads the plan and the journal of its incident itself. The journal has to say that this
+        incident has deleted the message, that the operator has confirmed its restore, and that it was not
+        put back already. One that was only found in Recoverable Items needs a confirmation that names it
+        as such. Quarantine mailboxes, the present one and former ones, are out of reach as for a deletion.
+    .PARAMETER Refused
+        Filled with the mailboxes that nothing is put back into, and why.
+    .PARAMETER Barred
+        Filled with the messages that are not allowed, by number (Get-RestoreBar).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PlanPath, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Sha256, [Parameter(Mandatory)][int[]]$No, [hashtable]$Refused = @{}, [hashtable]$Barred = @{})
+    $script:EwsMayRestore = @{}
+    $script:EwsMayMove.Clear()
+    $deny = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing of this plan may be restored: $Why") }
+    $may = Get-EwsDeletion -PlanPath $PlanPath -Sha256 $Sha256 -No $No -Word restored
+    $story = Get-IncidentStory -Path (Split-Path $PlanPath)
+    if ($story.Damage) { & $deny $story.Damage }
+    if ("$($story.Plan.sha256)" -cne $Sha256) { & $deny 'the journal of the incident goes on with another plan' }
+    if (-not $story.Delete -or -not $story.Restore) { & $deny 'the journal has no confirmed restore of its messages' }
+    $rows = @{}
+    $file = Read-IncidentFile -Path $PlanPath -Kind 'plan' -Sha256 $Sha256
+    try { $bar = Get-RestoreBar -PlanPath $PlanPath -File $file } catch { & $deny "$_" }
+    foreach ($r in $file.Rows) { if ($r.t -ceq 'item') { $rows[[int]$r.no] = $r } }
+    $new = @{}
+    foreach ($n in $No) {
+        $r = $rows[$n]
+        $was = $story.Delete.Outcome[$n]
+        $c = $story.Copy.Outcome[$n]
+        if (-not $r -or "$($was.outcome)" -cne 'OK' -or $was.intent -ne $true) { & $deny "message $n was not deleted by this incident" }
+        $asked = "$($story.Restore.Now[$n])"
+        if (-not $asked -or ($was.code -ceq $script:OnlyFound -and $asked -cne $script:OnlyFound)) { & $deny "nobody has confirmed that message $n is put back$(if ($asked) { ', although the server did not confirm its deletion' })" }
+        if ("$($story.Restore.Outcome[$n].outcome)" -cin 'OK', 'UNKNOWN') { & $deny "message $n was put back already, or nobody knows it yet" }
+        if ("$($c.outcome)" -cne 'OK' -or -not $c.searchKey -or $c.searchKey -cne "$($r.searchKey)") { & $deny "message $n has no proven copy to compare it with" }
+        if ($bar[$n]) { $Barred[$n] = $bar[$n]; continue }
+        $box = "$($r.mailbox)"
+        if (-not $may.Refused.ContainsKey($box)) { $new[$n] = @{ Mailbox = $box.ToLowerInvariant(); FolderId = "$($r.folderId)"; Archive = [bool]$r.archive; SearchKey = $c.searchKey; MessageId = "$($c.messageId)" } }
+    }
+    foreach ($box in $may.Refused.Keys) { $Refused[$box] = $may.Refused[$box] }
+    $script:EwsDeleteBeside = $may.Quarantine
+    $script:EwsMayRestore = $new
+    $new.Count
+}
+
+function Read-EwsTree {
+    # Folders below these roots of a mailbox: path by id (Get-EwsFolderPath). Throws when they were not all read
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][string]$Root)
+    $list = @(Read-EwsList -Connection $Connection -Ask @{ Name = 'FindFolder'; Mailbox = $Mailbox } -Parent $Root)[0]
+    if ($list.Error) { throw (New-EwsFailure -Kind $list.Kind -Text "The folders of the mailbox cannot be read: $($list.Error)") }
+    Write-Output -InputObject (Get-EwsFolderPath -Nodes $list.Nodes) -NoEnumerate
+}
+
+function Read-EwsInbox {
+    # Id of the Inbox of a mailbox
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox)
+    $request = New-EwsRequest -Name 'GetFolder' -Mailbox $Mailbox
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderShape') 't:BaseShape' -Text 'IdOnly'
+    $null = Add-EwsNode (Add-EwsNode $request.Operation 'm:FolderIds') 't:DistinguishedFolderId' @{ Id = 'inbox' }
+    $answer = Get-EwsOnly -Document (Invoke-EwsRequest -Connection $Connection -Request $request -Mailbox $Mailbox)
+    $id = @(Get-EwsNode $answer './m:Folders/*/t:FolderId')
+    if ($id.Count -ne 1 -or -not $id[0].GetAttribute('Id')) { throw (New-EwsFailure -Kind Partial -Text 'The server did not say which folder is the Inbox') }
+    $id[0].GetAttribute('Id')
+}
+
+function Register-EwsMove {
+    <#
+    .SYNOPSIS
+        Directly before the entry in the journal: the client looks itself where these messages and their
+        folders are now, and allows to move those that are as they have to be. Returns by number Code and
+        Text of all others.
+    .DESCRIPTION
+        A message has to lie in the folder Deletions of Recoverable Items of its own mailbox, with the
+        SearchKey and the MessageId of its proven copy and unchanged since its content was compared. It
+        goes to the folder of the plan. Only when that one is not among the folders of the mailbox any
+        more, the Inbox of the same mailbox is allowed.
+    .PARAMETER Item
+        no, itemId, changeKey, and folderId, the target.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Connection, [Parameter(Mandatory)][string]$Mailbox, [Parameter(Mandatory)][array]$Item)
+    $script:EwsMayMove.Clear()
+    $box = $Mailbox.ToLowerInvariant()
+    $wrong = @{}
+    $say = { param($No, $Code, $Text) $wrong[[int]$No] = [PSCustomObject]@{ Code = $Code; Text = $Text } }
+    $trees = @{}
+    $tree = { param($Root) if (-not $trees[$Root]) { $trees[$Root] = Read-EwsTree -Connection $Connection -Mailbox $Mailbox -Root $Root }; Write-Output -InputObject $trees[$Root] -NoEnumerate }
+    $inbox = ''
+    $go = @(foreach ($i in $Item) {
+        $row = $script:EwsMayRestore[[int]$i.no]
+        if (-not $row -or $row.Mailbox -cne $box) { & $say $i.no 'NotAllowed' "it is not a message of $Mailbox whose restore was confirmed, or it was sent already"; continue }
+        $i
+    })
+    if (-not $go) { return $wrong }
+    # The folders first: what can change until the request is sent is the message
+    $targets = @{}
+    foreach ($i in $go) {
+        $row = $script:EwsMayRestore[[int]$i.no]
+        $live = & $tree $(if ($row.Archive) { 'archivemsgfolderroot' } else { 'msgfolderroot' })
+        if ($live.ContainsKey($row.FolderId)) { $targets[[int]$i.no] = $row.FolderId; continue }
+        if (-not $inbox) { $inbox = Read-EwsInbox -Connection $Connection -Mailbox $Mailbox }
+        $targets[[int]$i.no] = $inbox
+    }
+    $bins = @{}
+    foreach ($archive in @($go | ForEach-Object { $script:EwsMayRestore[[int]$_.no].Archive } | Select-Object -Unique)) { $bins[$archive] = & $tree $(if ($archive) { 'archiverecoverableitemsroot' } else { 'recoverableitemsroot' }) }
+    $now = Read-PlannedItem -Run @{ Connection = $Connection } -Mailbox $Mailbox -Item $go
+    foreach ($i in $go) {
+        $no = [int]$i.no
+        $row = $script:EwsMayRestore[$no]
+        $n = $now[$no]
+        if ($n.Code -ceq 'ErrorItemNotFound') { & $say $no 'Touched' 'it went from Recoverable Items while it was looked at'; continue }
+        if ($n.Code -cne 'NoError') { & $say $no $n.Code "it could not be read again: $($n.Code): $($n.Text)"; continue }
+        if ("$($bins[$row.Archive][$n.FolderId])" -notmatch $script:UserBin) { & $say $no 'NotAllowed' 'it does not lie in Recoverable Items of its mailbox'; continue }
+        if (-not $n.SearchKey -or $n.SearchKey -cne $row.SearchKey -or $n.MessageId -cne $row.MessageId) { & $say $no 'NotAllowed' 'it is another message than the one that was deleted'; continue }
+        if (-not $n.ChangeKey -or $n.ChangeKey -cne "$($i.changeKey)") { & $say $no 'Touched' 'it was changed while it was looked at'; continue }
+        if ("$($i.folderId)" -cne $targets[$no]) { & $say $no 'Touched' 'its folder came or went while it was looked at'; continue }
+        $script:EwsMayMove["$($i.itemId)"] = @{ No = $no; Mailbox = $box; FolderId = $targets[$no] }
+    }
+    $wrong
+}
+
+function Assert-EwsMove {
+    <#
+    .SYNOPSIS
+        Refuse every move but the one this program has: messages that Register-EwsMove has just seen, out of
+        Recoverable Items, into the one folder of the same mailbox that was found for them. Whoever calls,
+        and whatever he says.
+    .DESCRIPTION
+        A message that passes is struck off, with its number: whatever comes of the request, it is not
+        sent again before the operator has confirmed anew.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document, [Parameter(Mandatory)][System.Xml.XmlNode]$Operation, [string]$Mailbox)
+    $no = { param($Why) throw (New-EwsFailure -Kind NotAllowed -Text "Nothing was moved, the request was not sent: $Why") }
+    if (@($Operation.Attributes | Where-Object { $_.Prefix -cne 'xmlns' }).Count) { & $no 'it says more than this program does' }
+    $set = "$((Get-AppSettings).QuarantineMailbox)".Trim()
+    if ($script:SettingsUnread) { & $no "the settings cannot be read, so the quarantine mailbox is not known: $script:SettingsUnread" }
+    $who = @(Get-EwsNode $Document '/s:Envelope/s:Header//t:ConnectingSID/*')
+    if ($who.Count -ne 1 -or $who[0].LocalName -cne 'SmtpAddress' -or -not $Mailbox -or $who[0].InnerText -ne $Mailbox) { & $no 'it does not name one mailbox' }
+    if (-not $set -or $Mailbox -eq $set) { & $no 'nothing is ever moved in the quarantine mailbox, and one has to be set' }
+    if ($set -ne $script:EwsDeleteBeside) { & $no "the plan was checked with another quarantine than $set" }
+    $box = $Mailbox.ToLowerInvariant()
+    $parts = @(Get-EwsNode $Operation './*')
+    if (($parts.LocalName -join ' ') -cne 'ToFolderId ItemIds ReturnNewItemIds' -or $parts[2].InnerText -cne 'true') { & $no 'it is not one move of messages into one folder' }
+    $to = @(Get-EwsNode $parts[0] './*')
+    # By its id only: a name of Exchange could be opened in another mailbox
+    if ($to.Count -ne 1 -or $to[0].LocalName -cne 'FolderId' -or $to[0].Attributes.Count -ne 1 -or -not $to[0].GetAttribute('Id') -or $to[0].HasChildNodes) { & $no 'it does not name one folder by its id' }
+    $folder = $to[0].GetAttribute('Id')
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($n in Get-EwsNode $parts[1] './/*') {
+        $id = $n.GetAttribute('Id')
+        if ($n.LocalName -cne 'ItemId' -or $n.Attributes.Count -ne 1 -or -not $id -or $n.HasChildNodes) { & $no "$($n.LocalName) is not one message by its ItemId" }
+        if (-not $ids.Add($id)) { & $no 'it names a message twice' }
+        $may = $script:EwsMayMove[$id]
+        if (-not $may) { & $no 'it names a message that was not checked, or was sent already' }
+        if ($may.Mailbox -cne $box) { & $no "it names a message of another mailbox than $Mailbox" }
+        if ($may.FolderId -cne $folder) { & $no 'it names another folder than the one of this message' }
+    }
+    if ($ids.Count -lt 1 -or $ids.Count -gt $script:EwsMostDeletes) { & $no "it names $($ids.Count) messages, and one request has 1 to $script:EwsMostDeletes" }
+    foreach ($id in $ids) { $script:EwsMayRestore.Remove($script:EwsMayMove[$id].No); $script:EwsMayMove.Remove($id) }
+}
+
 function Add-EwsOwnFolder {
     # Remember the folders of an answer for Assert-EwsWrite. They are those of the quarantine only
     # when the question began at the top of it, or in a folder that is known already
@@ -589,8 +771,8 @@ function Read-EwsAnswer {
         throw (New-EwsFailure -Kind (Get-EwsCodeKind $code) -Code $code -Text $(if ($code -or $text) { @($code, $text | Where-Object { $_ }) -join ': ' } else { "$Server reported an error without a reason" }) -WaitMs (Get-EwsBackOff $fault[0]))
     }
     if (@(Get-EwsNode $doc "/s:Envelope/s:Body/m:${Operation}Response/m:ResponseMessages").Count -ne 1) { throw (New-EwsFailure -Kind NotEws -Text "$Server answered, but not to what was asked (HTTP $($Answer.Status))") }
-    # Part of a deletion may be done although another part was too much for the server: the caller reads each answer
-    if ($script:EwsDeletes -ccontains $Operation) { Write-Output -InputObject $doc -NoEnumerate; return }
+    # Part of a deletion or of a move may be done although another part was too much for the server: the caller reads each answer
+    if (($script:EwsDeletes + $script:EwsMoves) -ccontains $Operation) { Write-Output -InputObject $doc -NoEnumerate; return }
     foreach ($node in Get-EwsNode $doc '//m:ResponseMessages/*') {
         $code = Get-EwsText $node './m:ResponseCode'
         if ((Get-EwsCodeKind $code) -eq 'Busy') { throw (New-EwsFailure -Kind Busy -Code $code -Text "${code}: $(Get-EwsText $node './m:MessageText')" -WaitMs (Get-EwsBackOff $node)) }
@@ -611,7 +793,7 @@ function Invoke-EwsRequest {
     .SYNOPSIS
         Send a request of New-EwsRequest and return the answer as an XmlDocument. The only
         way to a server. While that is busy the request waits as long as it asks for, and is
-        sent again, a limited number of times: reading may be repeated. What adds or deletes
+        sent again, a limited number of times: reading may be repeated. What adds, deletes or moves
         something is sent once, whatever comes back.
     .PARAMETER About
         Filled with what else is known of the answer: Certificate, Ms.
@@ -621,7 +803,7 @@ function Invoke-EwsRequest {
 
     Assert-EwsRequest -Document $Request.Document -Mailbox $Mailbox
     $operation = $Request.Operation.LocalName
-    $once = ($script:EwsWrites + $script:EwsDeletes) -ccontains $operation
+    $once = ($script:EwsWrites + $script:EwsDeletes + $script:EwsMoves) -ccontains $operation
     $memory = New-Object System.IO.MemoryStream
     $writer = [System.Xml.XmlWriter]::Create($memory, (New-Object System.Xml.XmlWriterSettings -Property @{ Encoding = (New-Object System.Text.UTF8Encoding $false) }))
     try { $Request.Document.Save($writer) } finally { $writer.Dispose() }

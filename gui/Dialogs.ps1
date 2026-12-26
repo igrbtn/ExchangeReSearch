@@ -36,11 +36,11 @@ function Set-ClipboardText {
 }
 
 function Get-SavePath {
-    # CSV file the operator chose, or nothing
+    # File the operator chose, or nothing. A CSV unless Filter says something else
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$DefaultName)
+    param([Parameter(Mandatory)][string]$DefaultName, [string]$Filter = 'CSV Files (*.csv)|*.csv')
     $dialog = New-Object Microsoft.Win32.SaveFileDialog
-    $dialog.Filter = 'CSV Files (*.csv)|*.csv'
+    $dialog.Filter = $Filter
     $dialog.FileName = "$DefaultName-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
     if ($dialog.ShowDialog($script:App.Window)) { $dialog.FileName }
 }
@@ -75,7 +75,8 @@ function Show-Question {
         Ask the operator and wait for the answer: whether the button Yes was pressed. Not from the
         callback of a job, see Show-Message. Question: Title, Heading, Rows (Name, Text, Level),
         Note, Yes and No; without Yes there is nothing to agree to. With Number the operator has to
-        type exactly that before Yes can be pressed, and Enter still means No.
+        type exactly that before Yes can be pressed, and Enter still means No. With Reason a text has
+        to be typed (Test-CloseText), it is in $script:App.Answered afterwards, and Enter does nothing.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Question)
@@ -95,6 +96,22 @@ function Show-Question {
         $ui.BtnYes.IsEnabled = $false
         $ui.TxtNumber.Add_TextChanged({ $script:App.Ui.Question.BtnYes.IsEnabled = Test-AskedNumber })
         [void]$ui.TxtNumber.Focus()
+    }
+    $ui.AreaReason.Visibility = if ($Question.Yes -and $Question.Reason) { 'Visible' } else { 'Collapsed' }
+    $script:App.Answered = ''
+    if ($Question.Reason) {
+        $ui.BtnYes.IsEnabled = $false
+        # Who types a reason and presses Enter has not said No
+        $ui.BtnNo.IsDefault = $false
+        $ui.LblReason.Text = Test-CloseText -Text ''
+        $ui.TxtReason.Add_TextChanged({
+            $q = $script:App.Ui.Question
+            $script:App.Answered = $q.TxtReason.Text
+            $why = Test-CloseText -Text $q.TxtReason.Text
+            $q.LblReason.Text = "$why"
+            $q.BtnYes.IsEnabled = -not $why
+        })
+        [void]$ui.TxtReason.Focus()
     }
     $ui.BtnYes.Add_Click({ if (Test-AskedNumber) { $script:App.Asked.Yes = $true; $script:App.Asked.Window.Close() } })
     try { [void]$window.ShowDialog(); [bool]$script:App.Asked.Yes } finally { $script:App.Asked = $null }

@@ -4,72 +4,12 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     . (Join-Path $script:RepoRoot 'lib/Settings.ps1')
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
-    foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns', 'DeletePageStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
 
-    $script:WithWindow = {
-        $script:Put = New-Object System.Collections.ArrayList
-        $script:Asked = @(); $script:Yes = $true; $script:Closes = 0
-        $d = [PSCustomObject]@{}
-        $d | Add-Member ScriptMethod BeginInvoke { param($Do, $With) $null = $script:Put.Add(@{ Do = $Do; With = $With }) }
-        $script:App.Window | Add-Member NoteProperty Dispatcher $d -Force
-        $script:App.Window | Add-Member ScriptMethod Close { $script:Closes++ } -Force
-        Mock Show-Question { $script:Asked += $Question; if ($script:Yes -is [scriptblock]) { & $script:Yes } else { $script:Yes } }
-        Mock Send-EwsBytes { & $script:AnswerCopy $Bytes }
-        Mock Write-WindowsEvent { $script:Events += "$Kind $Text$(if ($Warning) { ' !' })" }
-        $script:Events = @()
-    }
-    $script:Later = { $all = @($script:Put); $script:Put.Clear(); foreach ($p in $all) { if ($p.With) { $p.Do.Invoke($p.With[0]) } else { $p.Do.Invoke() } } }
-    $script:Job = { param([string]$Name) @($script:Started | Where-Object { $_.Request.Name -match "^($Name) " })[-1] }
-    $script:Runs = { param([string]$Name = 'Delete') @($script:Started | Where-Object { $_.Request.Name -match "^($Name) " }).Count }
-    # The job, here
-    $script:Do = {
-        param([string]$Name, [string]$Function)
-        $j = & $script:Job $Name
-        $with = $j.Request.Parameters
-        if ($Function -eq 'Invoke-PlanVerify') { $with = $with.With.Clone(); $with.AtOnce = 1 }
-        try { & $Function @with } catch { & $j.OnError "$_" $j.State; return }
-        & $j.OnComplete $null $j.State
-    }
-    $script:DoCopy = { & $script:Do 'Quarantine copy' 'Invoke-PlanCopy' }
-    $script:DoDelete = { & $script:Do 'Delete|Check deleted' 'Invoke-PlanDeletion' }
-    $script:DoVerify = { & $script:Do 'Check again' 'Invoke-PlanVerify' }
-    # Three messages in a and b, copied; NoCopy: the last one has none
-    $script:Ready = {
-        param([switch]$NoCopy)
-        & $script:Window; & $script:Online
-        Save-AppSettings @{ QuarantineMailbox = 'quar@x.test' }
-        $script:Tab.TxtMessageId.Text = '<a@x.test>'
-        & $script:Click 'BtnSearch'
-        & $script:Has 'a@x.test' @((& $script:Item 'i1'), (& $script:Item 'I1'))
-        & $script:Has 'b@x.test' @(& $script:Item 'i2')
-        & $script:Has 'c@x.test'
-        & $script:Bring 'Search' $null
-        & $script:App.Tabs[0].Tick
-        & $script:Click 'BtnPlan'
-        & $script:RunPlan
-        & $script:NewCopyBox
-        & $script:AddMail 'a@x.test' 'i1'; & $script:AddMail 'a@x.test' 'I1'; & $script:AddMail 'b@x.test' 'i2'
-        & $script:WithWindow
-        & $script:Click 'BtnCopy'
-        & $script:Bring 'CopyCheck' ([PSCustomObject]@{ Ok = $true; Messages = 3; Mailboxes = 2; Bytes = 1; Rows = @() })
-        & $script:Later
-        if ($NoCopy) { $script:Hook.ExportItems = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } } }
-        & $script:DoCopy
-        $script:Hook.Clear(); $script:Asked = @(); $script:Calls.Clear()
-    }
-    $script:Answer = { param([int]$Messages = 3, [int]$Mailboxes = 2, [bool]$Ok = $true) [PSCustomObject]@{ Ok = $Ok; Messages = $Messages; Mailboxes = $Mailboxes; Rows = @([PSCustomObject]@{ Name = 'Can be undone'; State = 'Ok'; Text = 'yes' }) } }
-    # From the button to the answer of the operator
-    $script:Ask = { param([string]$Button = 'BtnDelete', $Answer = (& $script:Answer)) & $script:Click $Button; & $script:Bring 'DeleteCheck' $Answer; & $script:Later }
-    $script:Buttons = 'BtnCopy', 'BtnContinueCopy', 'BtnDelete', 'BtnStopDelete', 'BtnCheckDeleted', 'BtnContinueDelete', 'BtnVerify', 'BtnShowSimilar', 'BtnSwitch', 'BtnNewPlan', 'BtnBack', 'BtnNew'
-    $script:Look = {
-        $b = @(foreach ($n in $script:Buttons) { if ($script:Tab[$n].Visibility -eq 'Visible') { "$($script:Tab[$n].Content)$(if ($script:Tab[$n].IsEnabled -eq $false) { ' (off)' })" } }) -join ','
-        "$($script:Tab.LblState.Text)|$($script:Tab.StateBar.Tag)|$b"
-    }
-    $script:Sent = { @($script:Calls | Where-Object { $_ -like 'DeleteItem*' }).Count }
 }
 
 AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
@@ -228,12 +168,16 @@ Describe 'While it deletes and after it' {
         $script:OpLog[-2] | Should -BeLike 'Delete|*|OK|deleted 3 of 3, failed 0*'
         & $script:DoVerify
         & $script:Look | Should -Be 'Removed: 3 messages from 2 mailboxes, 0 left|Ok|Check again,Show messages,Back to the search,New search'
-        $script:Tab.LblDetail.Text | Should -BeLike '*the hold copy stays: 1 mailbox*Users can still recover 3 of 3 deleted messages*Restore is not in this version*quar@x.test*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*the hold copy stays: 1 mailbox*Users can still recover 3 of 3 deleted messages*To bring messages back press Restore*quar@x.test*'
+        # Not together with what has just ended
+        $script:Tab.GridVerify.Items.Count | Should -Be 0
+        & $script:Draw
         $script:Tab.GridVerify.Items.Count | Should -Be 3
         $script:OpLog[-1] | Should -BeLike 'Check again|*|OK|*checked 3 of 3*verify-001.jsonl SHA-256*'
         $script:Events[-1] | Should -BeLike 'VERIFIED *0 left*'
         $script:Events[-1] | Should -Not -Match '!$'
         & $script:Click 'BtnSwitch'
+        & $script:Draw
         "$($script:Tab.GridDeletions.Visibility) $($script:Tab.GridVerify.Visibility) $($script:Tab.GridDeletions.Items.Count)" | Should -Be 'Visible Collapsed 3'
         & $script:Sent | Should -Be 2
         # No more copies of this plan
@@ -258,6 +202,7 @@ Describe 'While it deletes and after it' {
         & $script:DoVerify
         & $script:Look | Should -Be 'Not finished: 1 message is left in 1 mailbox|Error|Check again,Show messages,Back to the search,New search'
         $script:Tab.LblDetail.Text | Should -BeLike '*1 message is new: it is not in the plan. Search again for a new plan*'
+        & $script:Draw
         $script:Tab.GridVerify.Items[0]['Mailbox'] | Should -Be 'c@x.test'
         $script:Events[-1] | Should -Match '!$'
     }
@@ -456,7 +401,7 @@ Describe 'While it deletes and after it' {
         & $script:Ready; & $script:Ask; & $script:DoDelete
         $script:Mail.Clear()
         & $script:DoVerify
-        $script:Tab.LblDetail.Text | Should -BeLike '*3 of 3 deleted messages were not found in Recoverable Items*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*3 of 3 deleted messages are not in Recoverable Items any more: deleted by this program, purged since*'
         $script:Tab.LblDetail.Text | Should -Not -BeLike '*can still recover*'
     }
 

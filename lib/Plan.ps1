@@ -10,7 +10,7 @@
     whoever can write the folder can write a new sum too.
 #>
 
-$script:ProgramVersion = '2.0.0-alpha6'
+$script:ProgramVersion = '2.0.0-alpha7'
 # Properties of this many mailboxes are read one by one, of more with the whole list
 $script:PlanSingleReads = 50
 # The clock may be corrected a little while a plan is valid
@@ -459,7 +459,7 @@ function New-PlanContent {
         if (-not $r) { throw "There is no result for $address. Search again" }
         # It was set after the search: the copies are in it
         if ($Quarantine -and $address -eq $Quarantine) { throw "$address is the quarantine mailbox now, and it was searched as a usual one. Nothing is deleted from it. Search again" }
-        $was = @(@($address) + @($m.Fact.Alias) + @($Fact[$address].Alias) | Where-Object { $_ -and @($Former) -contains $_ }).Count -gt 0
+        $was = @(@($address) + @($m.Fact.Alias) + @($Fact[$address].Alias) + @(foreach ($g in $m.Fact.Guid, $Fact[$address].Guid) { if ($g) { "guid:$g" } }) | Where-Object { $_ -and @($Former) -contains $_ }).Count -gt 0
         $n.scope++
         $n.similar += @($r.NotExact).Count
         $left = $out.Contains($address)
@@ -713,7 +713,9 @@ function Get-IncidentStory {
     <#
     .SYNOPSIS
         What the journal of an incident tells: Search (the last one with its outcome), Plan (the
-        last one, when no search came after it), Copy (Add-CopyStory), Delete and Verify (Add-DeleteStory), Ended, Damage and Torn.
+        last one, when no search came after it), Copy (Add-CopyStory), Delete and Verify (Add-DeleteStory),
+        Restore (Add-RestoreStory), Closed (the entry CONCLUDED, and ClosedNow while nothing came after it),
+        Ended, Damage and Torn.
         Reads the journal only.
     .PARAMETER Journal
         Read-IncidentJournal of the same folder, when the caller has it.
@@ -721,7 +723,7 @@ function Get-IncidentStory {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, $Journal)
     $journal = if ($Journal) { $Journal } else { Read-IncidentJournal -Path $Path }
-    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Delete = $null; Verify = $null; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
+    $story = [PSCustomObject]@{ Path = $Path; Number = (Split-Path $Path -Leaf); Damage = $journal.Damage; Next = $journal.Next; Search = $null; Plan = $null; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Closed = $null; ClosedNow = $false; Expired = ''; Ended = $false; Changed = $null; Operator = ''; Torn = $journal.Torn }
     $results = @{}
     foreach ($e in $journal.Entries) { if ($e.type -ceq 'RESULT') { $results["$($e.of)"] = $e } }
     # Searches with an outcome, by the number of that entry
@@ -747,16 +749,26 @@ function Get-IncidentStory {
                 }
                 $story.Search = [PSCustomObject]@{ Intent = $e; Outcome = $outcome; Before = $before }
                 if ($outcome) { $ended["$($outcome.n)"] = $story.Search }
-                $story.Plan = $null; $story.Copy = $story.Delete = $story.Verify = $null; $story.Expired = ''; $story.Ended = $false
+                $story.Plan = $null; $story.Copy = $story.Delete = $story.Verify = $story.Restore = $story.Closed = $null; $story.ClosedNow = $false; $story.Expired = ''; $story.Ended = $false
             }
             'PLAN' {
-                $story.Plan = $e; $story.Copy = $story.Delete = $story.Verify = $null; $story.Expired = '' ; $story.Ended = $false
+                $story.Plan = $e; $story.Copy = $story.Delete = $story.Verify = $story.Restore = $story.Closed = $null; $story.ClosedNow = $false; $story.Expired = '' ; $story.Ended = $false
                 # A Continue that was killed leaves the result it went on from, and a plan may be made of that
                 $of = if ($story.Search) { if ($story.Search.Outcome) { $story.Search.Outcome } else { $story.Search.Before } }
                 if (-not $of -or $e.searchResult -ne $of.n) { $wrong = "the plan in entry $($e.n) of the journal is not of the search before it" }
             }
             'EXPIRED' { if ($story.Plan -and $e.plan -eq $story.Plan.plan) { $story.Expired = "$($e.reason)" } }
             'ENDED' { $story.Ended = $true }
+            'CONCLUDED' {
+                if (-not $story.Copy -or $e.plan -ne $story.Plan.plan -or -not "$($e.reason)".Trim()) { $wrong = "entry $($e.n) of the journal closes an incident that has no copies, or gives no reason" }
+                $story.Closed = $e; $story.ClosedNow = $true
+            }
+            { $story.ClosedNow -and $_ -cin 'CONFIRMED', 'CONFIRMED Delete', 'STOPPED', 'INTENT Restore', 'RESULT Restore', 'INTENT Copy', 'INTENT Delete', 'INTENT Check', 'RESULT Check', 'INTENT Verify', 'VERIFY' } { $wrong = "entry $($e.n) of the journal goes on with an incident that was closed"; break }
+            { $_ -cin 'CONFIRMED Restore', 'INTENT Restore', 'RESULT Restore' -or ($story.Restore -and $_ -cin 'CONFIRMED Delete', 'CONFIRMED', 'RESUMED', 'STOPPED', 'VERIFY', 'INTENT Check', 'RESULT Check', 'INTENT Delete', 'RESULT Delete', 'INTENT Verify', 'RESULT Verify') } {
+                $wrong = "$(Add-RestoreStory -Story $story -Entry $e)"
+                if ($e.type -ceq 'CONFIRMED') { $story.Ended = $story.ClosedNow = $false }
+                break
+            }
             { $_ -cin 'CONFIRMED Delete', 'RESUMED', 'STOPPED', 'VERIFY', 'INTENT Delete', 'RESULT Delete', 'INTENT Verify', 'RESULT Verify' -or ($story.Delete -and $_ -cin 'INTENT Check', 'RESULT Check') } { $wrong = "$(Add-DeleteStory -Story $story -Entry $e)"; if ($e.type -ceq 'CONFIRMED') { $story.Ended = $false }; break }
             { $_ -cin 'CONFIRMED', 'COPIES', 'INTENT Copy', 'RESULT Copy', 'INTENT Check', 'RESULT Check', 'INTENT Folder', 'RESULT Folder' } { $wrong = "$(Add-CopyStory -Story $story -Entry $e)"; if ($e.type -ceq 'CONFIRMED') { $story.Ended = $false } }
             'CUT' { if ($story.Plan -and -not $story.Expired -and $e.entry -cin $script:MayExpire) { $story.Expired = $script:PlanCut } }
@@ -784,23 +796,66 @@ function Repair-Incident {
     if ($story.Damage -or (-not $journal.Torn -and $Incident.Next -eq $story.Next)) { $story } else { Get-IncidentStory -Path $Incident.Path }
 }
 
+function Get-StoryFault {
+    <#
+    .SYNOPSIS
+        What is wrong with the files of an incident that has begun to copy, by their SHA-256 in the
+        journal: Broken, a text or nothing, for the plan (then Plan is true) or the list of the copies,
+        and Lost for the list of the last check.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Story)
+    $file = { param($Of) if ("$($Of.file)") { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($Of.file)" -Leaf)) -Sha256 $Of.sha256 } }
+    $r = [PSCustomObject]@{ Broken = ''; Plan = $false; Lost = '' }
+    if (-not $Story.Copy) { return $r }
+    $why = & $file $Story.Plan
+    if ($why) { $r.Broken = "the plan cannot be used: $why"; $r.Plan = $true }
+    else { $why = & $file $Story.Copy.End; if ($why) { $r.Broken = "the list of the copies cannot be used: $why" } }
+    $why = & $file $Story.Verify
+    if ($why) { $r.Lost = "the list of the last check cannot be used: $why" }
+    $r
+}
+
+function Set-NotProvenView {
+    # A state with a changed file: whatever it was, never green or finished. Fault: Get-StoryFault
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$View, $Fault)
+    if (-not $Fault.Broken) { return }
+    $View.State = 'Not proven'
+    $View.Text = "Not proven, $($Fault.Broken -replace ':.*'). $($View.Text)"
+    if ($View.Level -ne 'Error') { $View.Level = 'Warning' }
+}
+
 function Get-StoryView {
     <#
     .SYNOPSIS
         State, Text and Level of an incident as the journal has it, with the texts of
         docs/design.md, section 3; Why, and Open: whether there is something left to do.
     .PARAMETER Check
-        Look at the file of the plan too.
+        Look at the files of the plan, the copies and the last check too: with a changed one nothing is
+        proven any more.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story, [datetime]$Now = [datetime]::UtcNow, [double]$Uptime = (Get-UptimeSec), [switch]$Check)
+    $fault = if ($Check) { Get-StoryFault -Story $Story }
+    $lost = $fault.Lost
+    $seen = if (-not $lost) { $Story.Verify }
     $view = [PSCustomObject]@{ State = 'Damaged'; Text = 'Not known'; Level = 'Warning'; Why = $Story.Damage; Open = $true; CanShowSimilar = $false; CanContinue = $false }
-    if ($Story.Delete) {
+    if ($Story.ClosedNow -and -not $Story.Damage) {
+        $state = Get-ClosedState -Entry $Story.Closed
+        foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
+        $view.Why = "$($Story.Closed.reason)"
+        $view.Open = $false
+    } elseif ($Story.Restore) {
+        $deleted = Get-DeleteCount -Control (New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome)
+        $state = Get-RestoreState -Count (Get-RestoreCount -Control (New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome)) -Deleted $deleted -Held (Get-HeldCount -Counts $Story.Plan.counts) -Verify $seen.counts -Damage $Story.Damage
+        foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
+        if (-not $view.Why) { $view.Why = if ($lost) { $lost } else { $Story.Restore.Reason } }
+        if ($state.State -eq 'Restored') { $view.Open = [bool]$Story.Damage }
+    } elseif ($Story.Delete) {
         $control = New-DeleteControl -Messages ([int]$Story.Plan.counts.messages) -Copy $Story.Copy.Outcome -Outcome $Story.Delete.Outcome
-        $seen = $Story.Verify
         # Without its list a check proves nothing any more
-        $why = if ($Check -and $seen) { Test-IncidentFile -Path (Join-Path $Story.Path (Split-Path "$($seen.file)" -Leaf)) -Sha256 $seen.sha256 }
-        if ($why) { $seen = $null; if (-not $view.Why) { $view.Why = "the list of the last check cannot be used: $why" } }
+        if ($lost -and -not $view.Why) { $view.Why = $lost }
         $state = Get-DeleteState -Count (Get-DeleteCount -Control $control) -Unlooked (Get-DeleteUnlooked -Control $control) -Verify $seen.counts -Damage $Story.Damage
         foreach ($name in 'State', 'Text', 'Level') { $view.$name = $state.$name }
         if (-not $view.Why) { $view.Why = $Story.Delete.Reason }
@@ -832,16 +887,21 @@ function Get-StoryView {
     }
     # An incident without a search is one that never began
     elseif (-not $Story.Damage) { $view.State = 'Draft'; $view.Text = 'Not searched yet'; $view.Level = ''; $view.Open = $false }
+    if ($fault.Broken -and -not $Story.Damage -and -not $Story.ClosedNow) {
+        Set-NotProvenView -View $view -Fault $fault
+        $view.Open = $true; $view.Why = $fault.Broken
+    }
     if ($Story.Torn -and -not $view.Why) { $view.Why = 'its last entry was written only in part' }
     if ($Story.Damage) { $view.Level = 'Warning' } elseif ($Story.Ended) { $view.Open = $false }
     $view
 }
 
 function Read-IncidentList {
-    # Rows of the incidents that are not finished, the newest first, and Errors
+    # Rows of the incidents that are not finished, the newest first, Errors, and Finished: how many
+    # others there are. All: those too, for their report or a restore
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root)
-    $rows = @(); $errors = @()
+    param([Parameter(Mandatory)][string]$Root, [switch]$All)
+    $rows = @(); $errors = @(); $finished = 0
     if ([System.IO.Directory]::Exists($Root)) {
         try {
             $folders = @([System.IO.Directory]::GetDirectories($Root, 'INC-*') | Sort-Object -Descending)
@@ -853,7 +913,11 @@ function Read-IncidentList {
             try {
                 $story = Get-IncidentStory -Path $path
                 $view = Get-StoryView -Story $story -Check
-                if (-not $view.Open) { continue }
+                if (-not $view.Open) {
+                    if (-not $story.Search) { continue }
+                    $finished++
+                    if (-not $All) { continue }
+                }
                 $busy = ''
                 try { (Lock-Incident -Path $path -Tries 1).Dispose() } catch { $busy = Get-PlainError $_ }
                 $what = $story.Search.Intent
@@ -869,7 +933,7 @@ function Read-IncidentList {
             }
         }
     }
-    [PSCustomObject]@{ Rows = $rows; Errors = $errors }
+    [PSCustomObject]@{ Rows = $rows; Errors = $errors; Finished = $finished }
 }
 
 function Read-Incident {
@@ -877,7 +941,8 @@ function Read-Incident {
     .SYNOPSIS
         Everything the window needs to show an incident again: Story, Warning, Mailbox, Map,
         Progress, Control, Condition, Plan (Read-DeletionPlan) or PlanError, and Copy, the control
-        of the copies when some were begun, Delete, that of the deletion, and Verify (Read-VerifyFile).
+        of the copies when some were begun, Delete, that of the deletion, Verify (Read-VerifyFile) and
+        Restore, the control of the messages that were put back. Fault: Get-StoryFault.
         Asks no server.
         Control.Ready is the table of the messages that were found, filled here and not in the window,
         Copy.Ready that of the copies.
@@ -889,7 +954,7 @@ function Read-Incident {
     param([Parameter(Mandatory)][string]$Path, [int]$Most = 1000, [int]$MostCopies = 300, [hashtable]$Incident)
     $story = if ($Incident) { Repair-Incident -Incident $Incident -PassThru } else { Get-IncidentStory -Path $Path }
     if (-not $story.Search) { throw $(if ($story.Damage) { "$($story.Number): $($story.Damage)" } else { "$($story.Number) has no search in it" }) }
-    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Delete = $null; Verify = $null; Parts = @{}; Age = $null }
+    $r = [PSCustomObject]@{ Story = $story; Warning = "$(Get-FolderWarning -Path $Path)"; Mailbox = @(); Map = (New-Object System.Collections.Hashtable ([System.StringComparer]::OrdinalIgnoreCase)); Progress = $null; Control = $null; Condition = $null; Plan = $null; PlanError = ''; Copy = $null; Delete = $null; Verify = $null; Restore = $null; Parts = @{}; Age = $null; Fault = (Get-StoryFault -Story $story) }
     $intent = $story.Search.Intent
     $file = { param($Name) Join-Path $Path (Split-Path "$Name" -Leaf) }
     $r.Condition = ConvertFrom-ConditionFact $intent.condition
@@ -963,6 +1028,13 @@ function Read-Incident {
             try { $r.Verify = Read-VerifyFile -Path (& $file $story.Verify.file) -Sha256 $story.Verify.sha256 -Most $MostCopies }
             catch { $story.Verify = $null; $r.Delete.Reason = "the list of the last check cannot be used: $_" }
         }
+    }
+    if ($story.Restore) {
+        $r.Restore = New-RestoreControl -Chosen $story.Restore.Chosen -Outcome $story.Restore.Outcome
+        if ($r.Plan) { $r.Restore.Rows = $r.Plan.Items }
+        $r.Restore.Reason = $story.Restore.Reason
+        $rows = Get-RestoreRow -Control $r.Restore -Most $MostCopies
+        $r.Restore.Ready = @{ Changes = $r.Restore.Changes; Total = $rows.Total; Count = $rows.Rows.Count; Table = (ConvertTo-DataTable @($rows.Rows)) }
     }
     $r
 }

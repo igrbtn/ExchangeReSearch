@@ -40,9 +40,13 @@ function Get-DeleteView {
             $of.Read = $d.Look.Control.Checked; $of.Asked = if ($d.Look.Control.Scope) { $d.Look.Control.Scope } else { $d.Look.Total }
             # Its Stop is set at the end of every search, Halted only when somebody ended it
             $of.Stopping = [bool]$d.Look.Control.Halted
+            $look = Get-VerifyLook -Control $d.Look.Control
+            if ($look) { $of.Look = $look }
         }
     } else { $of.Unlooked = Get-DeleteUnlooked -Control $d.Control }
-    Get-DeleteState @of
+    $view = Get-DeleteState @of
+    if ($d.Phase -ne 'Running') { Set-PageFault -View $view }
+    $view
 }
 
 # --- Before the start --------------------------------------------------------
@@ -397,6 +401,7 @@ function Show-PlanDeletion {
         "Searched for: $($r.Plan.Fact.text)$(if ("$($r.Plan.Fact.condition.unit)") { ", only in $($r.Plan.Fact.condition.unit)" })."
         if ($runs) { if ($d.Kind -ne 'Verifying') { "Now: $($d.Control.Now)" } }
         elseif (-not $r.Folder.Damage) { Get-DeleteDetail -Count $count -Verify $d.Verify.Count -Quarantine "$($r.Plan.Fact.quarantine)" -Folder (Get-CopyFolderName -Incident $r.Plan.Fact.incident -Plan $r.Plan.Number -Sha256 $r.Plan.Sha256) -Unit "$($r.Plan.Fact.condition.unit)" }
+        if (-not $runs) { Get-PageFault }
         if ($d.Control.EventLog) { "Windows Event Log: not written: $($d.Control.EventLog)" }
         if ($d.Reason) { "$($d.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
@@ -465,12 +470,19 @@ function Show-PlanDeletion {
 }
 
 function Get-FormerText {
-    # Below the search itself: what stands in its tables is from before the deletion
+    # Below the search itself: what stands in its tables is from before the deletion, and what came after it.
+    # Restore: that of the record. Closed: the entry CONCLUDED
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan)
+    param([Parameter(Mandatory)][hashtable]$Delete, [Parameter(Mandatory)]$Plan, $Restore, $Closed)
     $found = [int]$Delete.Control.OnlyFound
     $sure = [int]$Delete.Control.Ok - $found
     "These are the findings from before the deletion. Of them $(Format-Count $sure message) $(if ($sure -eq 1) { 'was' } else { 'were' }) deleted by plan $($Plan.Number)$(if ($found) { ", $found found in Recoverable Items" })$(if ($Delete.Control.Unknown) { ", and of $($Delete.Control.Unknown) it is not known" }): press Show plan"
+    if ($Restore) {
+        $c = Get-RestoreCount -Control $Restore.Control
+        $back = $c.ok + $c.there
+        "$(Format-Count $back message) $(if ($back -eq 1) { 'is' } else { 'are' }) in the mailboxes again$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
+    }
+    if ($Closed) { "The incident was closed by $($Closed.operator). Reason: $($Closed.reason)" }
 }
 
 function Switch-DeleteTable {

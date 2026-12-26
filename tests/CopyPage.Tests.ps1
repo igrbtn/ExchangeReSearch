@@ -4,9 +4,9 @@
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
     $script:GuiRoot = Join-Path $script:RepoRoot 'gui'
-    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
+    foreach ($n in 'Remote', 'Csv', 'Settings', 'Ews', 'MailboxSearch', 'Rights', 'Views', 'Incident', 'Workers', 'Tracking', 'Journal', 'Plan', 'Quarantine', 'EventLog', 'Deletion', 'Verify', 'Restore', 'Closing', 'Report', 'AsyncRunner', 'AppState', 'Requests', 'Connection') { . (Join-Path $script:RepoRoot "lib/$n.ps1") }
     $script:AppDataPath = Join-Path $TestDrive 'appdata'
-    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
+    foreach ($n in 'XamlLoader', 'Dialogs', 'Tables', 'Problems', 'Shell', 'Search', 'Plan', 'Copy', 'Delete', 'Restore', 'Report', 'tabs/Incident', 'tabs/Mailbox') { . (Join-Path $script:GuiRoot "$n.ps1") }
     foreach ($n in 'EwsStandIns', 'CopyStandIns', 'WpfStandIns', 'PlanStandIns') { . (Join-Path $PSScriptRoot "$n.ps1") }
 
     # A window waits for its turn: what is put off runs with & $script:Later
@@ -512,6 +512,28 @@ Describe 'Closing the window and the next start' {
         Should -Invoke Close-Shell -Times 1
     }
 
+    It 'the list of the copies was changed: yellow and named, and a run that writes a new one ends that' {
+        & $script:Ready
+        $script:Hook.ExportItems = { & $script:Click 'BtnStopCopy' }
+        & $script:Ask
+        & $script:DoRun
+        $script:Hook.Clear()
+        $path = $script:App.Incident.Record.Folder.Path
+        $script:App.Incident.Record.Folder.Lock.Dispose(); $script:App.Incident.Record.Folder = $null
+        [System.IO.File]::AppendAllText((Join-Path $path 'copies-001.jsonl'), ' ')
+        $quar = $script:Quar; $mail = $script:Mail
+        & $script:Window $script:AppDataPath
+        & $script:ReadList
+        & $script:Open
+        & $script:Look | Should -BeLike 'Not proven, the list of the copies cannot be used. Interrupted: 1 copied*|Warning|Continue,*'
+        $script:Tab.LblDetail.Text | Should -BeLike '*the list of the copies cannot be used: *Nothing here is proven any more*'
+        & $script:Online
+        & $script:NewCopyBox; $script:Mail = $mail; $script:Quar = $quar; & $script:WithWindow
+        & $script:Ask 'BtnContinueCopy'
+        & $script:DoRun
+        & $script:Look | Should -BeLike '3 messages copied and checked. Nothing is deleted*|Working|*'
+    }
+
     It 'after a kill it opens as Interrupted, asks no server, and Continue makes no second copy' {
         $script:RealRow = ${function:Get-CopyRow}
         & $script:Ready
@@ -534,10 +556,12 @@ Describe 'Closing the window and the next start' {
         # Its table was made by the job that has read the folder
         Mock Get-CopyRow { throw 'not in the window' }
         $script:App.Incident.Record.Copy.Drawn = -1
+        $script:App.Incident.Record.Copy.Later = $true; $script:App.Incident.Record.Copy.NextDraw = [datetime]::MinValue
         Show-PlanCopy
         (@($script:Tab.GridCopies.Items | ForEach-Object { "$($_['No']) $($_['Outcome'])" }) -join ', ') | Should -Be '1 copied and checked, 2 not started, 3 not started'
         # What has changed since is not in that table
         $script:App.Incident.Record.Copy.Control.Changes++
+        $script:App.Incident.Record.Copy.Later = $true
         { Show-PlanCopy } | Should -Throw 'not in the window'
         $script:App.Incident.Record.Copy.Control.Changes--
         Mock Get-CopyRow { & $script:RealRow @PesterBoundParameters }

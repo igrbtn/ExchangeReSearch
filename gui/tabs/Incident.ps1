@@ -2,7 +2,8 @@
 .SYNOPSIS
     Incident tab: find a message in all mailboxes, show to whom it was delivered, make a plan
     (gui/Plan.ps1), copy its messages to the quarantine (gui/Copy.ps1), delete them and check all
-    mailboxes again (gui/Delete.ps1). Restore belongs to a later version.
+    mailboxes again (gui/Delete.ps1), put them back (gui/Restore.ps1), save the report and close the
+    incident (gui/Report.ps1).
 .DESCRIPTION
     Message tracking and the search run at the same time and do not wait for each other. What
     tracking brings only changes the order in which mailboxes are read.
@@ -31,8 +32,8 @@ function Initialize-IncidentTab {
         Filling = $false
         # gui/Plan.ps1: the folder and the plan, the incidents left unfinished, the one that is being opened
         Record = New-IncidentRecord; Unfinished = $null; Opening = $null; Quarantine = $null
-        # SHA-256 of the plan whose copies and whose deletion the tables show
-        CopiesOf = ''; DeletedOf = ''
+        # SHA-256 of the plan whose copies, deletion and restore the tables show
+        CopiesOf = ''; DeletedOf = ''; RestoredOf = ''
     }
     foreach ($text in $script:IncidentChoice.Keys) { [void]$ui.CmbShow.Items.Add($text) }
     $ui.CmbShow.SelectedItem = 'With the message'
@@ -61,6 +62,16 @@ function Initialize-IncidentTab {
     $ui.BtnStopDelete.Add_Click({ Stop-PlanDeletion })
     $ui.BtnVerify.Add_Click({ Start-PlanVerify -Rest:($script:App.Ui.Incident.BtnVerify.Content -eq 'Retry unchecked') })
     $ui.BtnSwitch.Add_Click({ Switch-DeleteTable })
+    $ui.BtnRestore.Add_Click({ Open-RestoreChoice })
+    $ui.BtnContinueRestore.Add_Click({ Open-RestoreChoice })
+    $ui.BtnRestoreChosen.Add_Click({ Request-PlanRestore })
+    $ui.BtnTickAll.Add_Click({ Set-RestoreChoice })
+    $ui.BtnRestoreCancel.Add_Click({ Close-RestoreChoice })
+    $ui.BtnCheckRestored.Add_Click({ Start-RestoreCheck })
+    $ui.BtnStopRestore.Add_Click({ Stop-PlanRestore })
+    $ui.BtnReport.Add_Click({ Save-ShownReport })
+    $ui.BtnCloseIncident.Add_Click({ Request-IncidentClose })
+    $ui.ChkFinished.Add_Click({ Update-UnfinishedList })
     $script:App.HoldClose = { Test-CopyHold }
     $ui.BtnExportPlan.Add_Click({ Export-IncidentPlan })
     $ui.BtnOpen.Add_Click({ Open-ChosenIncident })
@@ -351,6 +362,7 @@ function Reset-IncidentServer {
     # The message at hand is finished: it needs EWS only
     Stop-PlanCopy -Reason $why
     Stop-PlanDeletion -Reason $why
+    Stop-PlanRestore -Reason $why
     $script:App.Incident.List = @{ State = 'None'; Answer = $null; Unit = ''; At = $null; Server = ''; Error = ''; Job = $null }
     if ($server -and $s.Server -ne $server -and (Get-OpenPlan)) {
         # The plan stays on the page and says why it cannot be used
@@ -387,7 +399,7 @@ function Show-Incident {
     $ui.BtnShowSimilar.Visibility = if ((Get-TabSearchView -Search $s).CanShowSimilar) { 'Visible' } else { 'Collapsed' }
     $ui.BtnList.IsEnabled = $script:AppState.Connected -and $s.Phase -ne 'Running'
     $r = $script:App.Incident.Record
-    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack', 'BtnCopy', 'BtnStopCopy', 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnStopDelete', 'BtnVerify') { $ui[$name].Visibility = 'Collapsed' }
+    foreach ($name in 'BtnNewPlan', 'BtnSearchAgain', 'BtnBack', 'BtnCopy', 'BtnStopCopy', 'BtnContinueCopy', 'BtnCheckUnknown', 'BtnDelete', 'BtnContinueDelete', 'BtnCheckDeleted', 'BtnStopDelete', 'BtnVerify', 'BtnStopRestore', 'BtnCheckRestored', 'BtnContinueRestore', 'BtnRestoreChosen', 'BtnTickAll', 'BtnRestoreCancel') { $ui[$name].Visibility = 'Collapsed' }
     if ($r.Making -or (Test-CopyRunning)) { $ui.BtnSearch.IsEnabled = $false; $ui.BtnContinue.Visibility = 'Collapsed' }
     $ends = $s.Phase -eq 'Ended' -and -not $r.Making
     $planned = $r.View -eq 'Plan' -and $r.Plan
@@ -395,12 +407,14 @@ function Show-Incident {
     $ui.BtnShowPlan.Visibility = if ($ends -and $r.Plan -and -not $planned) { 'Visible' } else { 'Collapsed' }
     if ($planned) {
         foreach ($name in 'BtnContinue', 'BtnShowSimilar', 'LblForwarded') { $ui[$name].Visibility = 'Collapsed' }
-        if ($r.Delete) { Show-PlanDeletion } elseif ($r.Copy) { Show-PlanCopy } else { Show-IncidentPlan }
+        if ($r.Choice) { Show-RestoreChoice } elseif ($r.Restore) { Show-PlanRestore } elseif ($r.Delete) { Show-PlanDeletion } elseif ($r.Copy) { Show-PlanCopy } else { Show-IncidentPlan }
+        if ($r.Closed -and -not $r.Choice) { Show-ClosedIncident }
     }
     else {
-        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
+        $ui.LblDetail.Text = @($ui.LblDetail.Text; Get-AgeText -Search $s; if ($r.Delete) { Get-FormerText -Delete $r.Delete -Plan $r.Plan -Restore $r.Restore -Closed $r.Closed }; if ($s.Phase -ne 'Draft') { $r.Warning }) -ne '' -join "`n"
         $ui.LblDetail.Visibility = if ($ui.LblDetail.Text) { 'Visible' } else { 'Collapsed' }
     }
+    Show-IncidentEnd
     Show-IncidentArea
 }
 

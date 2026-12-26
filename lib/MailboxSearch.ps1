@@ -109,6 +109,13 @@ function Test-MessageIdCut {
     $Text.Length -ge 255
 }
 
+function Test-MessageIdShort {
+    # A search for a few characters fits half of a mailbox: such a MessageId is not looked for
+    [CmdletBinding()]
+    param([string]$Text)
+    $Text.Trim().Length -lt 5
+}
+
 # Where a sender can be: the field From, then the name and the address of From and of Sender
 $script:SenderProperties = @('0x0042', '0x5D02', '0x0C1A', '0x5D01')
 # Key that an invitation and its calendar entry have in common

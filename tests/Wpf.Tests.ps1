@@ -41,7 +41,7 @@ Describe 'XAML files' {
 
     It 'have every element the code uses, and the code uses every named one' {
         # The shell with MainWindow.xaml, each tab with the file of its name
-        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' }, @{ Area = 'Incident'; Xaml = 'Incident.xaml'; Code = 'Incident.ps1', 'Search.ps1', 'Plan.ps1', 'Copy.ps1', 'Delete.ps1' }, @{ Area = 'Question'; Xaml = 'Question.xaml'; Code = 'Dialogs.ps1' }, @{ Area = 'Mailbox'; Xaml = 'Mailbox.xaml'; Code = 'Mailbox.ps1', 'Search.ps1' })
+        $pairs = @(@{ Area = 'Shell'; Xaml = 'MainWindow.xaml'; Code = 'Shell.ps1' }, @{ Area = 'Problems'; Xaml = 'Problems.xaml'; Code = 'Problems.ps1' }, @{ Area = 'Audit'; Xaml = 'Audit.xaml'; Code = 'Audit.ps1' }, @{ Area = 'Settings'; Xaml = 'Settings.xaml'; Code = 'Settings.ps1' }, @{ Area = 'Incident'; Xaml = 'Incident.xaml'; Code = 'Incident.ps1', 'Search.ps1', 'Plan.ps1', 'Copy.ps1', 'Delete.ps1', 'Restore.ps1', 'Report.ps1' }, @{ Area = 'Question'; Xaml = 'Question.xaml'; Code = 'Dialogs.ps1' }, @{ Area = 'Mailbox'; Xaml = 'Mailbox.xaml'; Code = 'Mailbox.ps1', 'Search.ps1' })
         $pairs.Count | Should -Be ($script:XamlFiles.Count - 4) -Because 'Theme.xaml and the three planned pages have no code'
         foreach ($p in $pairs) {
             $xml = & $script:ReadXml ($script:XamlFiles | Where-Object Name -EQ $p.Xaml)
@@ -139,7 +139,7 @@ Describe 'Code of the window' {
     It 'the window, the start script and the documents show the same version' {
         foreach ($rel in 'gui/xaml/MainWindow.xaml', 'ExchangeReSearch.ps1', 'README.md', 'CLAUDE.md') {
             $found = @([regex]::Matches([System.IO.File]::ReadAllText((Join-Path $script:RepoRoot $rel)), '(?<![\d.])2\.\d+\.\d+(-\w+)?') | ForEach-Object Value | Select-Object -Unique)
-            $found | Should -Be '2.0.0-alpha6' -Because $rel
+            $found | Should -Be '2.0.0-alpha7' -Because $rel
         }
     }
 }

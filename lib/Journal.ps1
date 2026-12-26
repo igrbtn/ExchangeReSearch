@@ -14,9 +14,9 @@
 
 # Of the journal and of every file. A higher number is refused: docs/design.md, section 7
 $script:IncidentFormat = 1
-$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY'
+$script:IncidentTypes = 'INCIDENT', 'INTENT', 'RESULT', 'PLAN', 'EXPIRED', 'CLOSED', 'ENDED', 'CUT', 'CONFIRMED', 'COPIES', 'RESUMED', 'STOPPED', 'VERIFY', 'CONCLUDED'
 # Of INTENT and RESULT. What a later version has begun must not look like nothing to do
-$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify'
+$script:IncidentActions = 'Search', 'Plan', 'Folder', 'Copy', 'Check', 'Delete', 'Verify', 'Restore'
 # More entries than any journal has: such a number is damage
 $script:IncidentMostEntries = 1000000000
 $script:IncidentUtf8 = New-Object System.Text.UTF8Encoding $false
@@ -138,7 +138,7 @@ function New-Incident {
         Add-PrivateFolder -Path $root
         $year = [datetime]::Now.Year
         $last = 0
-        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d{1,9})\z' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
+        foreach ($d in [System.IO.Directory]::GetDirectories($root, "INC-$year-*")) { if ((Split-Path $d -Leaf) -match '^INC-\d{4}-(\d{1,9})(?!\d)' -and [int]$Matches[1] -gt $last) { $last = [int]$Matches[1] } }
         for ($n = $last + 1; ; $n++) {
             $path = Join-Path $root ('INC-{0}-{1:0000}' -f $year, $n)
             Add-PrivateFolder -Path $path
@@ -410,10 +410,20 @@ function Get-IncidentFilePath {
 
 # --- Quarantines of all incidents --------------------------------------------
 
+function Read-SharedText {
+    # The text of a file that another window may have open
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    $reader = New-Object System.IO.StreamReader $stream, $script:IncidentUtf8
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
 function Get-FormerQuarantine {
     <#
     .SYNOPSIS
-        Every mailbox that was the quarantine of an incident of this Windows account, by address. It has the
+        Every mailbox that was the quarantine of an incident of this Windows account: its address, and
+        'guid:' with its GUID when the journal has it (2.0.0-alpha6 did not write it). It has the
         copies, so nothing is ever deleted from it, whatever the settings say now. Throws when a
         journal cannot be read: then not all of them are known.
     #>
@@ -425,16 +435,13 @@ function Get-FormerQuarantine {
         $file = Join-Path $path 'journal.jsonl'
         # Never begun
         if (-not [System.IO.File]::Exists($file) -and [System.IO.Directory]::GetFiles($path, 'plan-*').Count -eq 0) { continue }
-        try {
-            $stream = [System.IO.File]::Open($file, 'Open', 'Read', 'ReadWrite')
-            $reader = New-Object System.IO.StreamReader $stream, $script:IncidentUtf8
-            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        } catch { throw "Which mailboxes were a quarantine before is not known, because the journal of $(Split-Path $path -Leaf) cannot be read: $(Get-PlainError $_)" }
+        try { $text = Read-SharedText -Path $file } catch { throw "Which mailboxes were a quarantine before is not known, because the journal of $(Split-Path $path -Leaf) cannot be read: $(Get-PlainError $_)" }
         # Not entry by entry: ten thousand of them take half a minute. A damaged journal gives its lines too
         foreach ($m in [regex]::Matches($text, '(?<!\\)"quarantine":("(?:[^"\\\r\n]|\\.)*")')) {
             $one = "$(ConvertFrom-Json -InputObject "[$($m.Groups[1].Value)]")".Trim()
             if ($one) { $null = $all.Add($one) }
         }
+        foreach ($m in [regex]::Matches($text, '(?<!\\)"quarantineGuid":"([^"\\\r\n]+)"')) { $null = $all.Add("guid:$($m.Groups[1].Value)") }
     }
     Write-Output -InputObject $all -NoEnumerate
 }

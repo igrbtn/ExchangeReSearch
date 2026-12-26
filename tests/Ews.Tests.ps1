@@ -34,9 +34,10 @@ Describe 'What may be sent' {
         $script:EwsOperations | Should -Be @('GetFolder', 'FindFolder', 'FindItem', 'GetItem', 'ExportItems')
         $script:EwsWrites | Should -Be @('CreateFolder', 'UploadItems')
         $script:EwsDeletes | Should -Be @('DeleteItem')
+        $script:EwsMoves | Should -Be @('MoveItem')
     }
 
-    It '<Name> does not leave this computer, not for the quarantine either' -TestCases @('MoveItem', 'CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'DeleteFolder', 'MoveFolder', 'UpdateFolder', 'MarkAllItemsAsRead', 'getitem', 'finditem', 'uploaditems' | ForEach-Object { @{ Name = $_ } }) {
+    It '<Name> does not leave this computer, not for the quarantine either' -TestCases @('CopyItem', 'CreateItem', 'UpdateItem', 'SendItem', 'EmptyFolder', 'DeleteFolder', 'MoveFolder', 'UpdateFolder', 'MarkAllItemsAsRead', 'getitem', 'finditem', 'uploaditems' | ForEach-Object { @{ Name = $_ } }) {
         Mock Send-EwsBytes { throw 'sent' }
         Mock Get-AppSettings { @{ QuarantineMailbox = 'quar@x.test' } }
         $c = New-EwsConnection -Address 'https://localhost/EWS/Exchange.asmx'
@@ -158,6 +159,12 @@ Describe 'Nothing is written but into the quarantine' {
         $null = Add-EwsNode (Add-EwsNode $r.Operation 'm:ItemIds') 't:ItemId' @{ Id = 'i1' }
         { Invoke-EwsRequest -Connection $script:To -Request $r -Mailbox 'a@x.test' } | Should -Throw '*ErrorServerBusy*'
         $script:Sent | Should -BeGreaterThan 1
+    }
+
+    It 'one message was too much for a busy server, the other one was done: each answer of <Name> goes to the caller' -TestCases @(@{ Name = 'DeleteItem' }, @{ Name = 'MoveItem' }) {
+        $body = & $script:Answer "<m:${Name}Response><m:ResponseMessages><m:${Name}ResponseMessage ResponseClass=`"Error`"><m:ResponseCode>ErrorServerBusy</m:ResponseCode></m:${Name}ResponseMessage><m:${Name}ResponseMessage ResponseClass=`"Success`"><m:ResponseCode>NoError</m:ResponseCode></m:${Name}ResponseMessage></m:ResponseMessages></m:${Name}Response>"
+        $doc = Read-EwsAnswer -Answer $body -Operation $Name -Server 'here'
+        @(Get-EwsNode $doc '//m:ResponseCode' | ForEach-Object { $_.InnerText }) -join ' ' | Should -Be 'ErrorServerBusy NoError'
     }
 
     It 'folders are known from answers for the quarantine only' {
