@@ -273,3 +273,53 @@ Describe 'What the journal says of an erasing, entry by entry' {
         $by['Windows Event Log'] | Should -BeLike 'not written: a test*'
     }
 }
+
+Describe 'What the page says below the state' {
+    BeforeAll {
+        $script:Zero = { param([hashtable]$With = @{}) $n = [ordered]@{ total = 9; ok = 0; notSaid = 0; notRead = 0; seen = 0; purged = 0; back = 0; gone = 0; failed = 0; unknown = 0; unlooked = 0; notStarted = 0; kept = 0; twin = 0; cannot = 0 }; foreach ($k in $With.Keys) { $n[$k] = $With[$k] }; $n }
+        $script:Below = { param([hashtable]$Count = @{}, [hashtable]$With = @{}) $w = @{ Deleted = 9; Quarantine = 'quar@x.test'; Folder = 'F' }; foreach ($k in $With.Keys) { $w[$k] = $With[$k] }; @(Get-EraseDetail -Count (& $script:Zero $Count) @w) }
+    }
+
+    It 'a line of its own for <Name>' -TestCases @(
+        @{ Name = 'gone without an answer'; Of = @{ notSaid = 1 }; Say = '1 message is gone, but the server did not confirm that this program erased it' }
+        @{ Name = 'one from before the incident'; Of = @{ twin = 2 }; Say = '2 messages lie there a second time, deleted by the owner before the incident*users can recover it' }
+        @{ Name = 'seen again'; Of = @{ seen = 1 }; Say = '1 message was seen in the mailbox again after the erasing*' }
+        @{ Name = 'put back'; Of = @{ back = 2 }; Say = '2 messages were put back into a folder by somebody and not erased*' }
+        @{ Name = 'nowhere'; Of = @{ gone = 1 }; Say = '1 message is not in the mailbox any more: purged, or put back and moved to somebody else' }
+        @{ Name = 'not erased'; Of = @{ failed = 1 }; Say = '1 message was not erased, the reason is in the list' }
+        @{ Name = 'unknown'; Of = @{ unknown = 1 }; Say = 'What became of 1 message is not known: press Check unknown' }
+        @{ Name = 'not chosen'; Of = @{ total = 7 }; Say = '2 deleted messages were not chosen and not erased: users may still recover them' }
+        @{ Name = 'from before the plan'; With = @{ Before = 1 }; Say = '1 message that lay in Recoverable Items before the plan was not touched: users may still recover it' }
+    ) {
+        @(& $script:Below | Where-Object { $_ -like $Say }).Count | Should -Be 0
+        @(& $script:Below $(if ($Of) { $Of } else { @{} }) $(if ($With) { $With } else { @{} }) | Where-Object { $_ -like $Say }).Count | Should -Be 1
+    }
+
+    It 'the state names one that is nowhere' {
+        (Get-EraseState -Count (& $script:Zero @{ total = 3; ok = 2; gone = 1; cannot = 2 }) -After ([PSCustomObject]@{ Level = 'Ok'; Text = 'x' }) -Deleted 3).Text | Should -Be 'Partly erased: 2 of 3, 1 not found anywhere'
+    }
+
+    It 'the numbers beside it: the rows for what is odd only when it is there' {
+        $fact = [PSCustomObject]@{ counts = [PSCustomObject]@{ messages = 9 }; quarantine = 'quar@x.test'; incident = 'INC-2026-0001'; plan = 1 }
+        $names = { param([hashtable]$Of = @{}, [hashtable]$With = @{}) @(Get-EraseNumber -Count (& $script:Zero $Of) -Deleted 9 -Fact $fact -Sha256 ('0' * 64) @With) }
+        $extra = 'Gone, not confirmed', 'Put back into the mailboxes', 'Mailboxes on hold', 'With single item recovery', 'Hold not known'
+        $all = & $names @{ failed = 1 }
+        @($all | Where-Object { $_.Name -cin $extra }).Count | Should -Be 0
+        "$(($all | Where-Object Name -CEQ 'Not erased').RowLevel)|$(($all | Where-Object Name -CEQ 'Not known').RowLevel)" | Should -Be 'Warning|'
+        $all = & $names @{ notSaid = 1; ok = 2 } @{ EraseFact = [PSCustomObject]@{ hold = 1; single = 2; notKnown = 3 }; Restored = [PSCustomObject]@{ ok = 1; there = 1 } }
+        $all.Name | Should -Contain 'Gone, not confirmed'
+        $all.Name | Should -Contain 'Mailboxes on hold'
+        @($all | Where-Object { "$($_.Name)" -like '*not known*' -and $_.Value -eq '3' }).Count | Should -Be 1
+        $all.Count | Should -Be ((& $names).Count + 5)
+    }
+
+    It 'the list: the odd ones first, an archive is named, and the colour says which to look at' {
+        $o = { param($No, $Outcome, $Code, $Kept = 0, $Twin = 0) New-EraseOutcome -No $No -Outcome $Outcome -Code $Code -Place ([PSCustomObject]@{ Error = ''; Kept = $Kept; Twin = $Twin }) }
+        $chosen = @{}; foreach ($n in 1..5) { $chosen[$n] = 'OK' }
+        $c = New-EraseControl -Chosen $chosen -Outcome @{ 1 = (& $o 1 'OK' ''); 2 = (& $o 2 'OK' '' 1); 3 = (& $o 3 'OK' '' 0 1); 4 = (& $o 4 'OK' $script:EraseNotRead); 5 = (& $o 5 'MOVED OR GONE' $script:ErasePurged) }
+        $c.Rows = @(1..5 | ForEach-Object { [PSCustomObject]@{ no = $_; mailbox = 'a@x.test'; folder = '\Inbox'; archive = $_ -eq 1 } })
+        $rows = (Get-EraseRow -Control $c).Rows
+        "$($rows.No)" | Should -Be '2 3 4 5 1'
+        ($rows | ForEach-Object { "$($_.From):$($_.RowLevel)" }) -join '|' | Should -Be '\Inbox:|\Inbox:Warning|\Inbox:Warning|\Inbox:|Archive \Inbox:'
+    }
+}
