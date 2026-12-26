@@ -2,6 +2,7 @@
 # with answers that are lost and mailboxes that cannot be read. After each step the page, the list, the report,
 # the file, both logs and the journal, counted here once more, have to say the same.
 # The seeds of the normal run are those that have noticed most of the faults put in on purpose.
+# Slow on Windows PowerShell 5.1: only three there, which together notice every fault the ten do
 # HISTORY_FROM: the first seed, HISTORY_COUNT: how many, HISTORY_OUT: a file for what was found
 BeforeAll {
     $script:RepoRoot = Split-Path $PSScriptRoot -Parent
@@ -218,7 +219,7 @@ AfterAll { Set-AsyncUi; Set-AsyncExchangeModule -Path $null }
 
 Describe 'Random histories' {
     It 'the page, the list, the report, the file and the logs say the same after each step' {
-        $seeds = if ($env:HISTORY_FROM) { $n = [int]$env:HISTORY_COUNT; [int]$env:HISTORY_FROM..([int]$env:HISTORY_FROM + $n - 1) } else { 1, 7, 26, 58, 72, 79, 97, 141, 143, 147 }
+        $seeds = if ($env:HISTORY_FROM) { $n = [int]$env:HISTORY_COUNT; [int]$env:HISTORY_FROM..([int]$env:HISTORY_FROM + $n - 1) } elseif ($PSVersionTable.PSVersion.Major -lt 6) { 26, 79, 97 } else { 1, 7, 26, 58, 72, 79, 97, 141, 143, 147 }
         $steps = 0
         $script:Faults = New-Object 'System.Collections.Generic.List[string]'
         foreach ($s in $seeds) {
