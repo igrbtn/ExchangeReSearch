@@ -217,6 +217,10 @@ function Get-IncidentReport {
         if (-not $dark -and $not) { $null = $notes.Add("Of $(Format-Count $c.total message) chosen to be erased $not $(if ($not -eq 1) { 'is' } else { 'are' }) not proven to be erased by this program$(Get-EraseTail -Count $c)$(if ($c.unknown) { ", $($c.unknown) not known" })$(if ($c.notRead) { ", $($c.notRead) confirmed and not read again" })$(if ($c.notStarted) { ", $($c.notStarted) not started" })") }
         if (-not $dark -and $c.sure) { $null = $notes.Add("$(Format-Count $c.sure message) $(if ($c.sure -eq 1) { 'was' } else { 'were' }) erased for good and cannot be restored. What stays on hold, with single item recovery or in backups is not erased. The copies are in $($story.Plan.quarantine)") }
         if ($dark) { $null = $notes.Add('An erasing was confirmed. What became of it is not known') }
+        elseif ($plan -and -not $story.ClosedNow) {
+            $held = Get-HeldText -Held (Get-EraseHeld -Story $story -Item $plan.Rows -Unread (Read-UnreadMailbox -Story $story))
+            if ($held) { $null = $notes.Add($held) }
+        }
     }
     $r.Numbers = @($number)
 

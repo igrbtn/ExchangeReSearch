@@ -314,11 +314,11 @@ function Start-PlanRestore {
 }
 
 function Start-RestoreCheck {
-    # Check unknown: it only reads, so there is nothing to confirm
+    # Check unknown: it only reads, so there is nothing to confirm. After an erasing too
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
-    if ($r.Making -or -not $r.Restore -or $r.Turn -ceq 'Erase' -or $r.Choice -or (Test-CopyRunning)) { return }
+    if ($r.Making -or -not $r.Restore -or $r.Choice -or (Test-CopyRunning)) { return }
     Show-SearchHint -Tab 'Incident'
     try { $connection = Get-SearchConnection; $quarantine = Get-SetQuarantine } catch { Show-SearchHint -Tab 'Incident' -Text "Nothing was checked. $_"; return }
     Start-PlanRestore -Connection $connection -Quarantine $quarantine -Check
@@ -418,6 +418,7 @@ function Show-PlanRestore {
         if ($runs) { "Now: $($b.Control.Now)" }
         elseif (-not $r.Folder.Damage) { Get-RestoreDetail -Count $count -Deleted $deleted -Held (Get-HeldCount -Counts $r.Plan.Fact.counts) -Verify $r.Delete.Verify.Count -Erased $erased -Off:([bool]$r.Fault.Plan) -Stay $stay -Quarantine "$($r.Plan.Fact.quarantine)" -Folder $folder }
         if (-not $runs) { Get-PageFault }
+        if (-not $runs -and $erased -and -not $r.Folder.Damage -and -not $r.Fault.Broken) { Get-HeldText -Held (Get-PageHeld) }
         if ($b.Control.EventLog) { "Windows Event Log: not written: $($b.Control.EventLog)" }
         if ($b.Reason) { "$($b.Reason)" }
         if ($r.Folder.Damage) { "It can only be looked at: $($r.Folder.Damage)" }
@@ -430,8 +431,10 @@ function Show-PlanRestore {
     & $show 'BtnStopRestore' $runs
     $ui.BtnStopRestore.IsEnabled = $view.CanStop
     & $show 'BtnCheckRestored' ($may -and $view.CanCheck)
-    # Whether something was erased can still be found out. One button of this name at a time
-    & $show 'BtnCheckErased' ($may -and -not $view.CanCheck -and $erased -and $erased.unknown + $erased.notRead -and -not $r.Fault.Plan)
+    $ui.BtnCheckRestored.Content = 'Check unknown'
+    # Whether something was erased can still be found out
+    $ui.BtnCheckErased.Content = 'Check unknown erasing'
+    & $show 'BtnCheckErased' ($may -and $erased -and $erased.unknown + $erased.notRead -and -not $r.Fault.Plan)
     & $show 'BtnContinueRestore' ($may -and $view.CanContinue)
     $ui.BtnContinueRestore.Content = "$($view.ContinueText)..."
     & $show 'BtnNew' (-not $runs)

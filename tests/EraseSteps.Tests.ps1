@@ -92,6 +92,115 @@ Describe 'A check of all mailboxes after an erasing' {
     }
 }
 
+Describe 'The restore and the erasing of one incident know each other' {
+    AfterEach { & $script:LetGo }
+
+    It 'Check unknown finds the message that a lost answer has erased: its mailbox is not left out any more' {
+        & $script:Gone3
+        & $script:Wipe 1 { param($Who) if ($Who -like 'a*') { 'lost' } }
+        @(& $script:Lines | Where-Object { $_ -like '*left out and not erased now. a@x.test: *' }).Count | Should -Be 1
+        (Get-PageHeld).Count | Should -Be 1
+        & $script:Click 'BtnCheckErased'; & $script:DoErase; & $script:Now
+        (Get-PageHeld).Count | Should -Be 0
+        @(& $script:Lines | Where-Object { $_ -like '*left out*' }).Count | Should -Be 0
+        $script:Tab.BtnErase.IsEnabled | Should -BeTrue
+        $null = & $script:Same
+    }
+
+    It 'a restore left unknown can still be found out after an erasing' {
+        & $script:Gone3
+        & $script:PutBack 3 { 'lost' }
+        $script:Tab.BtnCheckRestored.Content | Should -Be 'Check unknown'
+        $script:Hook.FindFolder = $script:NotB
+        & $script:Click 'BtnCheckRestored'; & $script:DoRestore; $script:Hook.Clear()
+        $script:Tab.BtnCheckRestored.Visibility | Should -Be 'Visible'
+        & $script:Wipe 1
+        "$($script:Tab.BtnCheckRestored.Visibility) $($script:Tab.BtnCheckRestored.Content)|$($script:Tab.BtnCheckErased.Visibility)" | Should -Be 'Visible Check unknown restore|Collapsed'
+        $null = & $script:Same
+        & $script:Click 'BtnCheckRestored'; & $script:DoRestore
+        $script:App.Incident.Record.Restore.Control.Outcome[3].outcome | Should -Be 'OK'
+        $script:Tab.BtnCheckRestored.Visibility | Should -Be 'Collapsed'
+        $null = & $script:Same
+    }
+
+    It 'the restore and the erasing are both not known: the page of the restore has a button for each' {
+        & $script:Gone3
+        & $script:Wipe 1 { 'lost' }
+        $script:Hook.FindFolder = { param($Who) if ($Who -like 'a*') { 'ErrorMailboxStoreUnavailable' } }
+        & $script:Click 'BtnCheckErased'; & $script:DoErase; $script:Hook.Clear()
+        & $script:PutBack 3 { 'lost' }
+        "$($script:Tab.BtnCheckRestored.Visibility) $($script:Tab.BtnCheckRestored.Content)|$($script:Tab.BtnCheckErased.Visibility) $($script:Tab.BtnCheckErased.Content)" | Should -Be 'Visible Check unknown|Visible Check unknown erasing'
+        & $script:Click 'BtnCheckErased'; & $script:DoErase; & $script:Now
+        $script:App.Incident.Record.Erase.Control.Outcome[1].code | Should -Be $script:EraseNotSaid
+        "$($script:Tab.BtnCheckRestored.Visibility) $($script:Tab.BtnCheckRestored.Content)|$($script:Tab.BtnCheckErased.Visibility) $($script:Tab.BtnCheckErased.Content)" | Should -Be 'Visible Check unknown restore|Collapsed Check unknown'
+    }
+
+    It 'a message that was not erased and then restored is no message of the erasing, in both logs and below the search too' {
+        & $script:Gone3
+        & $script:Wipe 3 { 'ErrorAccessDenied' }
+        & $script:PutBack 3
+        & $script:Wipe 1, 2
+        $null = & $script:Same
+        & $script:Number 'Erased for good' | Should -Be 2
+        & $script:Number 'Chosen to be erased' | Should -Be 2
+        $script:OpLog[-1] | Should -BeLike '*erased 2 of 2,*failed 0,*'
+        @($script:Events | Where-Object { $_ -like 'ERASED*' })[-1] | Should -BeLike '*Erased for good 2 of 2,*failed 0,*'
+        $r = $script:App.Incident.Record
+        @(Get-FormerText -Delete $r.Delete -Plan $r.Plan -Restore $r.Restore -Erase $r.Erase)[-1] | Should -Be '2 messages were erased for good'
+    }
+
+    It 'the numbers of an erasing cannot be asked for without saying what the restore did' {
+        (Get-Command Get-EraseCount).Parameters['Restored'].Attributes.Where({ $_ -is [System.Management.Automation.ParameterAttribute] }).Mandatory | Should -BeTrue
+    }
+
+    It 'the exported list says OK only of a message that was read again and not seen' {
+        & $script:Gone3
+        & $script:Wipe 1, 2, 3 { param($Who) if ($Who -like 'b*') { & $script:AddMail 'b@x.test' 'i2-again' }; if ($Who -like 'a*') { foreach ($o in 'FindItem', 'FindFolder', 'GetItem') { $script:Hook[$o] = { param($Of) if ($Of -like 'a*') { 'ErrorMailboxStoreUnavailable' } } } } }
+        $null = & $script:Same
+        "$(& $script:Number 'Erased for good') $(& $script:Number 'Confirmed, seen again') $(& $script:Number 'Confirmed, not read again yet')" | Should -Be '0 1 2'
+        Mock Get-SavePath { Join-Path $TestDrive 'words.csv' }
+        & $script:Click 'BtnExportPlan'
+        $with = (& $script:LastJob 'EraseExport').Request.Parameters.With
+        (@(ConvertTo-EraseExport @with | ForEach-Object { "$($_.Mailbox) $($_.Erased)" }) -join ',') | Should -Be 'a@x.test NOT READ AGAIN,a@x.test NOT READ AGAIN,b@x.test SEEN AGAIN'
+    }
+
+    It 'closed on the disk, and the page does not know it: <Name> writes no line and asks the server nothing' -TestCases @(
+        @{ Name = 'an erasing'; Do = { param($C) Start-PlanErase -Connection $C -Quarantine 'quar@x.test' -No 3 -Messages 1 -Mailboxes 1 } }
+        @{ Name = 'a look for erased ones'; Do = { param($C) Start-PlanErase -Connection $C -Quarantine 'quar@x.test' -Check } }
+        @{ Name = 'a deletion'; Do = { param($C) $script:App.Incident.Record.Erase = $null; Start-PlanDeletion -Connection $C -Quarantine 'quar@x.test' -Messages 3 -Mailboxes 2 } }
+        @{ Name = 'a copy'; Do = { param($C) $script:App.Incident.Record.Erase = $null; Start-PlanCopy -Connection $C -Quarantine 'quar@x.test' -Messages 3 -Bytes 1 } }
+        @{ Name = 'a check of all mailboxes'; Do = { Start-PlanVerify } }
+    ) {
+        & $script:Gone3
+        & $script:Wipe 1, 2 { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } }
+        $null = Add-IncidentEntry -Incident $script:App.Incident.Record.Folder -Type CONCLUDED -With @{ plan = 1; reason = 'done'; operator = 'op' }
+        $script:App.Incident.Record.Closed | Should -BeNullOrEmpty
+        $was = & $script:Kinds; $log = $script:OpLog.Count; $jobs = $script:Started.Count
+        $script:Calls.Clear()
+        & $Do (Get-SearchConnection)
+        "$($script:Tab.LblHint.Text)$($script:Tab.LblSearchHint.Text)" | Should -BeLike '*incident is closed*'
+        & $script:Kinds | Should -Be $was
+        "$($script:OpLog.Count) $($script:Started.Count) $($script:Calls.Count)" | Should -Be "$log $jobs 0"
+        $story = Get-IncidentStory -Path (& $script:Path)
+        "$($story.ClosedNow)|$($story.Damage)" | Should -Be 'True|'
+    }
+
+    It 'the report says which mailbox was left out, and why' {
+        & $script:Gone3 -NoCheck
+        foreach ($o in 'FindItem', 'FindFolder', 'GetItem') { $script:Hook[$o] = $script:NotB }
+        & $script:Click 'BtnVerify'; & $script:DoVerify; $script:Hook.Clear()
+        & $script:Wipe 1
+        $null = & $script:Same
+        $line = @(& $script:Lines | Where-Object { $_ -like '*left out and not erased now. b@x.test: *' })
+        $line.Count | Should -Be 1
+        @($script:Report.Notes) | Should -Contain $line[0]
+        # The page of a restore after it says so too
+        & $script:PutBack 2
+        $script:App.Incident.Record.Turn | Should -Be 'Restore'
+        & $script:Lines | Should -Contain $line[0]
+    }
+}
+
 Describe 'A restore after an erasing' {
     AfterEach { & $script:LetGo }
 

@@ -176,10 +176,11 @@ function Get-EraseCount {
         Of all deleted ones: stay: not chosen, restored: put back by this incident, lost: its restore did not
         find them, restoreUnknown, and restoreOpen: the restore has not finished with them, and nobody has erased them.
     .PARAMETER Deleted
-        Outcomes of the deletion. Restored: the control of the restore (New-RestoreControl).
+        Outcomes of the deletion. Restored: the control of the restore (New-RestoreControl), or null: a caller
+        that forgot it would count a message as not erased that is in the mailbox again.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Control, [hashtable]$Deleted, [hashtable]$Restored)
+    param([Parameter(Mandatory)][hashtable]$Control, [hashtable]$Deleted, [Parameter(Mandatory)][AllowNull()][hashtable]$Restored)
     $n = [ordered]@{ total = 0; ok = 0; sure = 0; notSaid = 0; notRead = 0; seen = 0; purged = 0; back = 0; gone = 0; failed = 0; unknown = 0; unlooked = 0; notStarted = 0; kept = 0; twin = 0; empty = 0; cannot = 0; stay = 0; restored = 0; lost = 0; restoreUnknown = 0; restoreOpen = 0 }
     $by = Get-CopyOutcome -Control $Control
     $again = if ($Restored) { Get-CopyOutcome -Control $Restored } else { @{} }
@@ -228,7 +229,7 @@ function Get-StoryEraseCount {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Story)
     if (-not $Story.Erase) { return }
-    $of = @{ Control = (New-EraseControl -Chosen $Story.Erase.Chosen -Outcome $Story.Erase.Outcome); Deleted = $Story.Delete.Outcome }
+    $of = @{ Control = (New-EraseControl -Chosen $Story.Erase.Chosen -Outcome $Story.Erase.Outcome); Deleted = $Story.Delete.Outcome; Restored = $null }
     if ($Story.Restore) { $of.Restored = New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome }
     Get-EraseCount @of
 }
@@ -566,18 +567,18 @@ function Invoke-PlanErase {
         }
         if (-not $Control.Lost -and $asked -and $silent -eq $asked) { $Control.Lost = 'the server did not answer' }
     } finally { $script:EwsMayErase = @{}; $script:EwsMayEraseNow.Clear() }
-    $count = Get-EraseCount -Control $Control
+    $count = Get-EraseCount -Control $Control -Restored $With.Restored
     # Without this entry a run that has ended looks like one that was cut off
     if (-not $Control.Stop -and -not $Control.Lost -and ($count.notStarted -or $count.unknown -or $count.notRead)) { $Control.Reason = 'it has come to its end, and not every message has an outcome' }
     if ($count.notStarted -or $count.unknown -or $count.notRead) { $null = Add-IncidentEntry -Incident $With.Incident -Type STOPPED -With @{ plan = $With.Plan; run = $With.Number; reason = $(if ($Control.Lost) { $Control.Lost } else { $Control.Reason }); counts = $count } }
-    if (-not $Check) { $Control.EventLog = "$(Write-EraseEvent -Control $Control -Work $work -Plan "$($file.Fact.incident) plan $($With.Plan) run $($With.Number)")" }
+    if (-not $Check) { $Control.EventLog = "$(Write-EraseEvent -Control $Control -Count $count -Work $work -Plan "$($file.Fact.incident) plan $($With.Plan) run $($With.Number)")" }
 }
 
 function Write-EraseEvent {
     # What came of each mailbox of a run, for the Windows Event Log
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)]$Work, [Parameter(Mandatory)][string]$Plan)
-    $c = Get-EraseCount -Control $Control
+    param([Parameter(Mandatory)][hashtable]$Control, [Parameter(Mandatory)]$Count, [Parameter(Mandatory)]$Work, [Parameter(Mandatory)][string]$Plan)
+    $c = $Count
     $lines = foreach ($box in $Work.Keys) {
         $n = @{}
         foreach ($i in $Work[$box]) { $o = $Control.Outcome[[int]$i.no]; $n[$(if ($o) { $o.outcome } else { 'NOT STARTED' })]++ }
@@ -746,7 +747,7 @@ function Add-EraseStory {
     }
     # The last outcome is written: nothing was cut off
     if ($e.type -ceq 'RESULT' -and $r.Reason -ceq 'the program ended while it erased') {
-        $c = Get-EraseCount -Control (New-EraseControl -Chosen $r.Chosen -Outcome $by)
+        $c = Get-EraseCount -Control (New-EraseControl -Chosen $r.Chosen -Outcome $by) -Restored $(if ($Story.Restore) { New-RestoreControl -Chosen $Story.Restore.Chosen -Outcome $Story.Restore.Outcome })
         if (-not ($c.notStarted + $c.unknown + $c.notRead)) { $r.Reason = '' }
     }
 }
@@ -967,7 +968,7 @@ function ConvertTo-EraseExport {
     foreach ($row in ConvertTo-RestoreExport -PlanPath $PlanPath -Sha256 $Sha256 -Outcome $Outcome -Copy $Copy -Restored $Restored -Chosen $RestoreChosen -State $State) {
         $no = [int]$row.No
         $o = $Erased[$no]
-        $row | Add-Member -NotePropertyMembers ([ordered]@{ Erased = $(if (-not $Chosen.ContainsKey($no)) { 'NOT CHOSEN' } elseif ($o.code -ceq $script:EraseNotSaid) { 'GONE, NOT CONFIRMED' } elseif ($o) { $o.outcome } else { 'NOT STARTED' }); LeftAfterErasing = $(if ($Chosen.ContainsKey($no)) { Get-EraseLeft -Outcome $o } else { '' }); ErasedReason = "$($o.reason)"; ErasedCode = "$($o.code)" })
+        $row | Add-Member -NotePropertyMembers ([ordered]@{ Erased = $(if (-not $Chosen.ContainsKey($no)) { 'NOT CHOSEN' } elseif ($o.code -ceq $script:EraseNotSaid) { 'GONE, NOT CONFIRMED' } elseif ($o.code -ceq $script:EraseSeen) { 'SEEN AGAIN' } elseif ($o.outcome -ceq 'OK' -and $o.code -ceq $script:EraseNotRead) { 'NOT READ AGAIN' } elseif ($o) { $o.outcome } else { 'NOT STARTED' }); LeftAfterErasing = $(if ($Chosen.ContainsKey($no)) { Get-EraseLeft -Outcome $o } else { '' }); ErasedReason = "$($o.reason)"; ErasedCode = "$($o.code)" })
         $row
     }
 }

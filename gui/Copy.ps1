@@ -164,7 +164,7 @@ function Assert-CopyStart {
     param([switch]$Restore)
     $r = $script:App.Incident.Record
     if (-not $r.Plan) { throw 'There is no plan' }
-    if (-not $Restore -and $r.Closed) { throw 'The incident is closed. Press New search' }
+    if (-not $Restore -and ($r.Closed -or (Test-IncidentClosed -Path $r.Folder.Path))) { throw 'The incident is closed. Press New search' }
     if (-not $Restore -and $r.Restore) { throw 'Messages of this plan were restored, and it copies, deletes and checks nothing any more. Press New search' }
     if ($r.Folder.Damage) { throw "The incident $($r.Folder.Number) can only be looked at: $($r.Folder.Damage)" }
     if ($script:AppState.Connected -and "$($r.Plan.Fact.server)" -ne $script:AppState.Server) { throw "The plan was made on $($r.Plan.Fact.server), and the window is connected to $($script:AppState.Server)" }

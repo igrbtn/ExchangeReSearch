@@ -111,7 +111,7 @@ Describe 'Why nothing is erased now' {
         $chosen = @{}; foreach ($n in 1..6) { $chosen[$n] = 'OK' }
         $c = New-EraseControl -Chosen $chosen -Outcome @{ 1 = (New-EraseOutcome 1 OK); 2 = (New-EraseOutcome 2 OK $script:EraseNotSaid); 3 = (New-EraseOutcome 3 OK $script:EraseNotRead); 4 = (New-EraseOutcome 4 OK $script:EraseSeen); 5 = (New-EraseOutcome 5 FAILED 'x') }
         $deleted = @{}; foreach ($n in 1..9) { $deleted[$n] = New-DeleteOutcome -No $n -Outcome $(if ($n -eq 9) { 'FAILED' } else { 'OK' }) }
-        $of = @{ Control = $c; Deleted = $deleted }
+        $of = @{ Control = $c; Deleted = $deleted; Restored = $null }
         if ($Back) {
             $put = @{}; $pick = @{}
             foreach ($n in $Back.Keys) { $pick[$n] = 'OK'; if ($Back[$n]) { $put[$n] = New-RestoreOutcome -No $n -Outcome $Back[$n][0] -Code $Back[$n][1] } }
@@ -124,7 +124,7 @@ Describe 'Why nothing is erased now' {
     It 'nothing found is said of a message only when neither a copy nor the same one from before was there' {
         $read = { param($Kept, $Twin) [PSCustomObject]@{ Error = ''; Kept = $Kept; Twin = $Twin } }
         $c = New-EraseControl -Chosen @{ 1 = 'OK'; 2 = 'OK'; 3 = 'OK'; 4 = 'OK' } -Outcome @{ 1 = (New-EraseOutcome 1 OK -Place (& $read 0 0)); 2 = (New-EraseOutcome 2 OK -Place (& $read 1 0)); 3 = (New-EraseOutcome 3 OK -Place (& $read 0 1)); 4 = (New-EraseOutcome 4 OK -Place (& $read 1 1)) }
-        $n = Get-EraseCount -Control $c
+        $n = Get-EraseCount -Control $c -Restored $null
         "$($n.kept) $($n.twin) $($n.empty) $($n.cannot)" | Should -Be '2 2 1 2'
         @(Get-EraseDetail -Count $n -Quarantine q -Folder f | Where-Object { $_ -like 'Of 1 message the reading found nothing*' }).Count | Should -Be 1
         @(Get-EraseDetail -Count (& $script:Zero @{ total = 1; ok = 1; twin = 1 }) -Quarantine q -Folder f | Where-Object { $_ -like '*found nothing*' }).Count | Should -Be 0
@@ -259,13 +259,13 @@ Describe 'The steps of a run' {
     It 'Check unknown cannot look into the mailbox: as before, with the reason' {
         $script:Hook.DeleteItem = { 'lost' }
         & $script:Erase -No 1
-        $n = Get-EraseCount -Control $script:Case.Wipe
+        $n = Get-EraseCount -Control $script:Case.Wipe -Restored $null
         "$($n.unknown) $($n.unlooked)" | Should -Be '1 1'
         $script:Hook = @{ FindFolder = { param($Who) if ($Who -like 'a*') { 'ErrorAccessDenied' } } }
         & $script:Erase -Check
         "$(& $script:Fell)|$($script:Case.Wipe.Lost)" | Should -Be 'UNKNOWN:NoAnswer - -|'
         & $script:WhyWipe | Should -BeLike 'the mailbox could not be looked into: *'
-        $n = Get-EraseCount -Control $script:Case.Wipe
+        $n = Get-EraseCount -Control $script:Case.Wipe -Restored $null
         "$($n.unknown) $($n.unlooked)" | Should -Be '1 0'
         $script:Hook = @{ FindFolder = { param($Who) if ($Who -like 'a*') { 'silent' } } }
         & $script:Erase -Check
@@ -283,7 +283,7 @@ Describe 'The steps of a run' {
         $o = { param($No, $Outcome, $Code = '') $x = New-EraseOutcome -No $No -Outcome $Outcome -Code $Code; $x.read = $true; $x }
         $chosen = @{}; foreach ($n in 1..8) { $chosen[$n] = 'OK' }
         $c = New-EraseControl -Chosen $chosen -Outcome @{ 1 = (& $o 1 'OK'); 2 = (& $o 2 'NOT STARTED'); 3 = (& $o 3 'MOVED OR GONE' $script:ErasePurged); 4 = (& $o 4 'MOVED OR GONE' $script:EraseBack); 5 = (& $o 5 'MOVED OR GONE' 'Nowhere'); 6 = (& $o 6 'UNKNOWN'); 7 = (& $o 7 'FAILED' 'x') }
-        $n = Get-EraseCount -Control $c
+        $n = Get-EraseCount -Control $c -Restored $null
         "$($n.total) $($n.ok) $($n.purged) $($n.back) $($n.gone) $($n.unknown) $($n.failed) $($n.notStarted) $($n.cannot)" | Should -Be '8 1 1 1 1 1 1 2 2'
     }
 }

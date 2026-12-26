@@ -227,6 +227,33 @@ Describe 'What the client itself refuses to erase' {
         { & $script:Allow 1 } | Should -Throw '*the incident is closed*'
     }
 
+    It 'an incident closed on the disk: refused before a line is written or a request is sent, still closed and readable' {
+        & $script:Pick -No 1
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'done'; operator = 'op' }
+        $file = Join-Path $script:Case.Incident.Path 'journal.jsonl'
+        $was = [System.IO.File]::ReadAllText($file)
+        $script:Calls.Clear()
+        { & $script:Erase -No 1 } | Should -Throw '*the incident is closed*'
+        { & $script:Allow 1 } | Should -Throw '*the incident is closed*'
+        $script:Calls.Count | Should -Be 0
+        [System.IO.File]::ReadAllText($file) | Should -BeExactly $was
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        "$($story.ClosedNow)|$($story.Damage)" | Should -Be 'True|'
+    }
+
+    It 'whatever wrote it, an entry <Type> of an erasing in a closed incident is damage and does not open it' -TestCases @(@{ Type = 'CONFIRMED' }, @{ Type = 'INTENT' }, @{ Type = 'RESULT' }) {
+        & $script:Pick -No 1
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type CONCLUDED -With @{ plan = 1; reason = 'done'; operator = 'op' }
+        Mock Test-IncidentClosed { $false }
+        $items = if ($Type -eq 'RESULT') { , @(@{ no = 1; outcome = 'OK' }) } else { , @(1) }
+        $null = Add-IncidentEntry -Incident $script:Case.Incident -Type $Type -With @{ action = 'Erase'; plan = 1; run = $(if ($Type -eq 'CONFIRMED') { $script:Case.Run + 1 } else { $script:Case.Run }); items = $items }
+        $story = Get-IncidentStory -Path $script:Case.Incident.Path
+        $story.Damage | Should -BeLike '*goes on with an incident that was closed'
+        $story.ClosedNow | Should -BeTrue
+        { & $script:Allow 1 } | Should -Throw
+        & $script:Wipes | Should -Be 0
+    }
+
     It 'a plan that was changed, another plan, a damaged journal, a former quarantine' {
         & $script:Pick -No 1
         { Register-EwsErase -PlanPath $script:Case.Path -Sha256 ('0' * 64) -No 1 } | Should -Throw '*SHA-256*'
@@ -405,7 +432,7 @@ Describe 'An erasing' {
         if ((& $script:Fell) -eq 'OK') {
             $s.State | Should -Be 'Partly erased'
             $s.Text | Should -BeLike '*of 1 the same message lay there before the incident and users can recover it*'
-            (Get-EraseCount -Control $script:Case.Wipe).cannot | Should -Be 0
+            (Get-EraseCount -Control $script:Case.Wipe -Restored $null).cannot | Should -Be 0
         } else { & $script:Fell | Should -BeLike 'FAILED:Several' }
     }
 
@@ -501,9 +528,9 @@ Describe 'An erasing whose answer is lost or says no' {
         & $script:Erase -Check
         & $script:Fell | Should -Be 'OK:NotConfirmed - -'
         & $script:Wipes | Should -Be 1
-        (Get-EraseCount -Control $script:Case.Wipe).kept | Should -Be 1
+        (Get-EraseCount -Control $script:Case.Wipe -Restored $null).kept | Should -Be 1
         # It is not said that this program has erased it
-        $n = Get-EraseCount -Control $script:Case.Wipe
+        $n = Get-EraseCount -Control $script:Case.Wipe -Restored $null
         "$($n.ok) $($n.notSaid) $($n.cannot)" | Should -Be '1 1 1'
     }
 
@@ -611,7 +638,7 @@ Describe 'An erasing whose answer is lost or says no' {
         $script:Hook.DeleteItem = { & $script:AddMail 'c@x.test' 'back' @{ Folder = 'F2'; Mime = "Message-ID: <a@x.test>`r`n`r`ntext of c@x.test" }; $null }
         & $script:Erase -No 3
         & $script:Fell | Should -Be '- - OK:SeenAgain'
-        $n = Get-EraseCount -Control $script:Case.Wipe
+        $n = Get-EraseCount -Control $script:Case.Wipe -Restored $null
         "$($n.cannot) $($n.seen)" | Should -Be '0 1'
         (& $script:StateWipe).State | Should -Be 'Partly erased'
     }

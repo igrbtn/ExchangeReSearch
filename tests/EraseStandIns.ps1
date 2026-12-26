@@ -58,7 +58,7 @@ $script:ReopenWipe = {
 $script:Fell = { (@(foreach ($n in 1..$script:Case.Total) { $o = $script:Case.Wipe.Outcome[$n]; if ($o) { "$($o.outcome)$(if ($o.code) { ":$($o.code)" })" } else { '-' } }) -join ' ') }
 $script:WhyWipe = { param([int]$No = 1) $script:Case.Wipe.Outcome[$No].reason }
 $script:After = { Get-DeleteState -Count (Get-DeleteCount -Control $script:Case.Control) -Verify $script:Case.Seen }
-$script:Sum = { $of = @{ Control = $script:Case.Wipe; Deleted = $script:Case.Control.Outcome }; if ($script:Case.Back) { $of.Restored = $script:Case.Back }; Get-EraseCount @of }
+$script:Sum = { $of = @{ Control = $script:Case.Wipe; Deleted = $script:Case.Control.Outcome; Restored = $null }; if ($script:Case.Back) { $of.Restored = $script:Case.Back }; Get-EraseCount @of }
 $script:StateWipe = { param([hashtable]$With = @{}) Get-EraseState -Count (& $script:Sum) -After (& $script:After) @With }
 # How often the server was asked to erase something
 $script:Wipes = { @($script:Calls | Where-Object { $_ -like 'DeleteItem*' }).Count }

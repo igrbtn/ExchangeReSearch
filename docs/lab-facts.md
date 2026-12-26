@@ -488,6 +488,7 @@ Alpha7, 10 писем (2 по 14 МБ), 14 ящиков, мс: удаление 
 | litigation hold включали и сняли | нигде |
 
 - В `Purges` и `DiscoveryHolds` письмо лежит с новым `ItemId`, `SearchKey` тот же. У архива это `Purges` архива.
+- Чтение администратором (`Get-MailboxFolderStatistics -FolderScope RecoverableItems`) сходится с таблицей у всех видов ящиков на 2019 и SE: у ящика без удержания во всех частях, кроме `Deletions` с соседним письмом, 0.
 - Второй `HardDelete` по прежнему id - `ErrorItemNotFound`, по новому id в `Purges` или `DiscoveryHolds` - `ErrorCannotDeleteObject`, письмо остаётся.
 - Соседнее удалённое письмо остаётся в `Deletions` с прежним id.
 - Delay hold в локальном Exchange после снятия litigation hold не появляется: `DelayHoldApplied` остаётся `False`.

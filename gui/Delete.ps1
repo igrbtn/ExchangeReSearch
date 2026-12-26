@@ -492,7 +492,7 @@ function Get-FormerText {
         "$(Format-Count $back message) $(if ($back -eq 1) { 'is' } else { 'are' }) in the mailboxes again$(if ($c.unknown) { ", and of $($c.unknown) it is not known" })"
     }
     if ($Erase) {
-        $c = Get-EraseCount -Control $Erase.Control
+        $c = Get-EraseCount -Control $Erase.Control -Restored $Restore.Control
         $not = $c.total - $c.sure
         "$(Format-Count $c.sure message) $(if ($c.sure -eq 1) { 'was' } else { 'were' }) erased for good$(if ($not) { ", and of $not chosen to be erased that is not proven" })"
     }

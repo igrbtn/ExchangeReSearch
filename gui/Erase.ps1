@@ -17,7 +17,8 @@ function New-EraseRecord {
         Control = $Control; Run = $Run; Phase = 'Ended'; Kind = 'Erasing'
         # Join-EraseFact: mailboxes on hold and with single item recovery, as the operator was told
         Fact = $Fact
-        Target = ''; Reason = ''; Note = ''
+        # Restore: the control of the restore before it
+        Target = ''; Reason = ''; Note = ''; Restore = $null
         # Messages, or Mailboxes: those of the last check
         Show = 'Messages'
         Drawn = ''; NextDraw = [datetime]::MinValue; Later = $false; Same = ''
@@ -42,8 +43,7 @@ function Get-EraseNow {
     param()
     $r = $script:App.Incident.Record
     if (-not $r.Erase) { return }
-    $of = @{ Control = $r.Erase.Control; Deleted = (Get-CopyOutcome -Control $r.Delete.Control) }
-    if ($r.Restore) { $of.Restored = $r.Restore.Control }
+    $of = @{ Control = $r.Erase.Control; Deleted = (Get-CopyOutcome -Control $r.Delete.Control); Restored = $r.Restore.Control }
     Get-EraseCount @of
 }
 
@@ -81,13 +81,14 @@ function Get-EraseBar {
 }
 
 function Get-PageHeld {
-    # Get-EraseHeld with what the page knows. Again only when an outcome or the check is another one
+    # Get-EraseHeld with what the page knows. Again only when an outcome or the check is another one. Each run
+    # counts its changes from the beginning
     [CmdletBinding()]
     param()
     $r = $script:App.Incident.Record
     # Its file cannot be used
     if (-not $r.Plan.Items) { return @{} }
-    $key = @($r.Plan.Sha256, $r.Delete.Verify.File; foreach ($x in $r.Delete, $r.Restore, $r.Erase) { if ($x) { $x.Control.Changes } else { '-' } }) -join '|'
+    $key = @($r.Plan.Sha256, $r.Delete.Verify.File; foreach ($x in $r.Delete, $r.Restore, $r.Erase) { if ($x) { "$($x.Run) $($x.Control.Changes)" } else { '-' } }) -join '|'
     if (-not $r.Held -or $r.Held.Key -cne $key) { $r.Held = @{ Key = $key; By = (Get-EraseHeld -Story (Get-PageStory) -Item $r.Plan.Items -Unread $r.Delete.Verify.Unread) } }
     $r.Held.By
 }
@@ -101,7 +102,7 @@ function Assert-EraseStart {
     $r = $script:App.Incident.Record
     if (-not $r.Plan -or -not $r.Delete) { throw 'No message of a plan was deleted' }
     Assert-CopyStart -Restore
-    if ($r.Closed) { throw 'The incident is closed' }
+    if ($r.Closed -or (Test-IncidentClosed -Path $r.Folder.Path)) { throw 'The incident is closed' }
     if ($r.Delete.Phase -eq 'Running') { throw 'Messages are being deleted or mailboxes are being checked' }
     if ($Check) { return }
     $why = Get-EraseBar
@@ -255,11 +256,11 @@ function Start-PlanErase {
         foreach ($n in $Found) { $chosen[$n] = $script:OnlyFound }
         $control = New-EraseControl -Chosen $chosen -Outcome $(if ($r.Erase) { Get-CopyOutcome -Control $r.Erase.Control } else { @{} })
         $control.Rows = $r.Plan.Items
-        $before = Get-EraseCount -Control $control
+        $before = Get-EraseCount -Control $control -Restored $r.Restore.Control
         Write-ShellLog -Action $action -Target $target -Result STARTED -Details "$(if ($Check) { "looking for $(Format-Count ($before.unknown + $before.notRead) message) without a known outcome or not read again" } else { "$(Format-Count $Messages message) in $(Format-Count $Mailboxes mailbox) out of Recoverable Items for good; the number was typed; $($Found.Count) of them only found there, the deletion is not confirmed" }); SHA-256 of the plan $($r.Plan.Sha256)"
         $said = $target
         $new = New-EraseRecord -Control $control -Run $run -Fact (Join-EraseFact -Former $r.Erase.Fact -Fact $Fact)
-        $new.Phase = 'Running'; $new.Target = $target
+        $new.Phase = 'Running'; $new.Target = $target; $new.Restore = $r.Restore.Control
         if ($Check) { $new.Kind = 'Looking' }
         $by = @{ plan = $r.Plan.Number; run = $run; operator = (Get-OperatorName); computer = [Environment]::MachineName }
         # Another step may have come after the erasing that goes on: then it is no going on, but a new beginning
@@ -274,7 +275,7 @@ function Start-PlanErase {
         if (-not $Check) { $null = Write-WindowsEvent -Kind CONFIRMED -Text "$target run $run. $(Get-OperatorName) has confirmed that $(Format-Count $Messages message) in $(Format-Count $Mailboxes mailbox) $(if ($Messages -eq 1) { 'is' } else { 'are' }) erased for good. SHA-256 of the plan $($r.Plan.Sha256)." }
         $request = New-EraseRequest -Name "$action $target" -Connection $Connection -Control $control -Check:$Check -With @{
             Incident = $r.Folder; Plan = $r.Plan.Number; Number = $run; PlanPath = $r.Plan.Path; Sha256 = $r.Plan.Sha256; Quarantine = $Quarantine
-            Copies = (Get-CopyOutcome -Control $r.Copy.Control); Deleted = (Get-CopyOutcome -Control $r.Delete.Control); No = $all; Messages = $Messages
+            Copies = (Get-CopyOutcome -Control $r.Copy.Control); Deleted = (Get-CopyOutcome -Control $r.Delete.Control); Restored = $new.Restore; No = $all; Messages = $Messages
         }
         $null = Start-Request -Request $request -Stamp $stamp -State @{ Erase = $new } -OnComplete {
             param($result, $state)
@@ -325,7 +326,7 @@ function Complete-EraseRun {
     $e.Phase = 'Ended'
     $e.Reason = @($Failure, $(if ($c.Lost) { $c.Lost } else { $c.Reason }) | Where-Object { $_ }) -join '. '
     $here = [object]::ReferenceEquals($script:App.Incident.Record.Erase, $e)
-    $n = Get-EraseCount -Control $c
+    $n = Get-EraseCount -Control $c -Restored $e.Restore
     $fault = if ($here) { Get-RunFault }
     $whole = $n.sure -eq $n.total -and $n.cannot -eq $n.total -and -not $n.notSaid
     $result = if ($Failure) { 'FAILED' } elseif ($whole -and -not $fault) { 'OK' } elseif (($c.Stop -or $c.Lost) -and $n.ok -ne $n.total) { 'STOPPED' } else { 'INCOMPLETE' }
@@ -376,6 +377,11 @@ function Show-PlanErase {
     & $show 'BtnStopErase' $runs
     $ui.BtnStopErase.IsEnabled = $view.CanStop
     & $show 'BtnCheckErased' ($may -and $view.CanCheck)
+    $ui.BtnCheckErased.Content = 'Check unknown'
+    # What became of the restore before it can still be found out
+    $back = if ($r.Restore) { Get-RestoreCount -Control $r.Restore.Control }
+    & $show 'BtnCheckRestored' ($may -and $back -and $back.unknown + $back.notRead -and -not $r.Fault.Plan)
+    $ui.BtnCheckRestored.Content = 'Check unknown restore'
     & $show 'BtnContinueErase' ($may -and $view.CanContinue -and -not $bar -and (Get-EraseOpen))
     $ui.BtnContinueErase.Content = "$($view.ContinueText)..."
     # What was erased does not keep the mailboxes from being checked. After a restore they are not

@@ -174,7 +174,7 @@ function Add-IncidentEntry {
     <#
     .SYNOPSIS
         Add one line to the journal and return its number. Throws when it is not on the disk:
-        whoever asked for it must not go on.
+        whoever asked for it must not go on. An incident that is closed takes no confirmation but that of a restore.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Incident, [Parameter(Mandatory)][string]$Type, [hashtable]$With = @{})
@@ -184,6 +184,7 @@ function Add-IncidentEntry {
     try {
         if ($Incident.Damage) { throw $Incident.Damage }
         if (-not $Incident.Lock) { throw 'the incident is not open for writing' }
+        if ($Type -ceq 'CONFIRMED' -and $With.action -cne 'Restore' -and (Test-IncidentClosed -Path $Incident.Path)) { throw 'the incident is closed' }
         $entry = [ordered]@{ v = $script:IncidentFormat; n = $Incident.Next; at = (Format-UtcTime ([datetime]::UtcNow)); type = $Type }
         foreach ($key in $With.Keys | Sort-Object) { $entry[$key] = $With[$key] }
         $bytes = $script:IncidentUtf8.GetBytes("$(ConvertTo-Json -InputObject $entry -Compress -Depth 6)`n")
@@ -202,6 +203,25 @@ function Add-IncidentEntry {
         $entry.n
     } catch { throw "The journal of the incident cannot be written: $(Get-PlainError $_)" }
     finally { [System.Threading.Monitor]::Exit($Incident.SyncRoot) }
+}
+
+function Test-IncidentClosed {
+    # Whether the journal on the disk ends closed: nothing after CONCLUDED but a restore or a new plan opens it
+    # again. Get-IncidentStory says the same, but reads every line
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $file = Join-Path $Path 'journal.jsonl'
+    if (-not [System.IO.File]::Exists($file)) { return $false }
+    $text = Read-SharedText -Path $file
+    if ($text.IndexOf('"type":"CONCLUDED"', [System.StringComparison]::Ordinal) -lt 0) { return $false }
+    $lines = $text.Split("`n")
+    for ($n = $lines.Count - 1; $n -ge 0; $n--) {
+        if ($lines[$n] -cnotmatch '"type":"(CONCLUDED|PLAN|CONFIRMED)"') { continue }
+        $e = try { ConvertFrom-Json -InputObject $lines[$n] -ErrorAction Stop } catch { $null }
+        if ($e.type -ceq 'CONCLUDED') { return $true }
+        if ($e.type -ceq 'PLAN' -or ($e.type -ceq 'CONFIRMED' -and $e.action -ceq 'Restore')) { return $false }
+    }
+    $false
 }
 
 function Read-IncidentJournal {

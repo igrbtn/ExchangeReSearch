@@ -852,6 +852,13 @@ Describe 'A restore' {
         Get-CloseReason -State $view.State | Should -BeNullOrEmpty
     }
 
+    It 'the rest was erased, and users still have the same one from before the incident: <Twin>' -TestCases @(@{ Twin = 0; Say = 'Restored|' }, @{ Twin = 1; Say = 'Restored, still open|Warning' }) {
+        & $script:Restore -No 1
+        $erased = [ordered]@{ total = 2; sure = 2; twin = $Twin }
+        $view = Get-RestoreState -Count (Get-RestoreCount -Control $script:Case.Back) -Deleted (Get-DeleteCount -Control $script:Case.Control) -Held 0 -Verify ([PSCustomObject]@{ left = 0 }) -Erased $erased
+        "$($view.State)|$($view.Level)" | Should -Be $Say
+    }
+
     It 'what keeps an incident open after a restore: <Name>' -TestCases @(
         @{ Name = 'no copy'; NoCopy = @('i3'); Say = 'Restored: 1 of 1. 1 message was not deleted by this program' }
         @{ Name = 'held back'; Plan = @{ heldBack = 1 }; Say = 'Restored: 1 of 1. 1 message was not deleted by this program' }
