@@ -659,19 +659,22 @@ function Get-EraseState {
         if ($c.failed) { "$($c.failed) not erased" }
     )
     $tail = if ($rest) { ", $($rest -join ', ')" }
+    # What the last check has left in the mailboxes is said in every state, not only at the end
+    $open = if ($After.Level -in 'Warning', 'Error') { ". The deletion before it: $($After.Text)" }
+    if ($After.Level -eq 'Error') { $r.Level = 'Error' }
     if ($c.unknown -or $c.notRead) {
         $r.State = 'Erasing not known'
-        $r.Text = "Not known whether $(Format-Count ($c.unknown + $c.notRead) message) $(& $is ($c.unknown + $c.notRead) 'is' 'are') erased: $sure of $($c.total) erased$(if ($c.unknown) { ", $($c.unknown) unknown" })$(if ($c.notRead) { ", $($c.notRead) confirmed and not read again" })$(if ($c.notStarted) { ", $($c.notStarted) not started" })$tail"
+        $r.Text = "Not known whether $(Format-Count ($c.unknown + $c.notRead) message) $(& $is ($c.unknown + $c.notRead) 'is' 'are') erased: $sure of $($c.total) erased$(if ($c.unknown) { ", $($c.unknown) unknown" })$(if ($c.notRead) { ", $($c.notRead) confirmed and not read again" })$(if ($c.notStarted) { ", $($c.notStarted) not started" })$tail$open"
         return $r
     }
     if ($c.notStarted) {
         $r.State = 'Erasing interrupted'
-        $r.Text = "Erasing interrupted: $sure of $($c.total) erased, $($c.notStarted) not started$tail"
+        $r.Text = "Erasing interrupted: $sure of $($c.total) erased, $($c.notStarted) not started$tail$open"
         return $r
     }
     if ($c.failed -or $c.back -or $c.gone -or $c.seen -or $c.twin) {
         $r.State = 'Partly erased'; $r.ContinueText = 'Retry failed'
-        $r.Text = "Partly erased: $sure of $($c.total)$tail"
+        $r.Text = "Partly erased: $sure of $($c.total)$tail$open"
         return $r
     }
     $kept = if ($c.kept) { ". Copies of $($c.kept) stay for an administrator" }
@@ -683,10 +686,9 @@ function Get-EraseState {
         if ($Before) { "$(Format-Count $Before message) from before the incident $(& $is $Before 'lies' 'lie') in Recoverable Items" }
     )
     $r.Text = "Erased for good: $sure of $($c.total)$tail$kept$(if ($more) { ". $($more -join '. ')" })"
-    if ($After.Level -in 'Warning', 'Error' -or $Restored.unknown -or $Restored.notRead -or $Restored.notStarted -or $Restored.failed) {
+    if ($open -or $Restored.unknown -or $Restored.notRead -or $Restored.notStarted -or $Restored.failed) {
         $r.State = 'Erased, still open'
-        $r.Level = if ($After.Level -eq 'Error') { 'Error' } else { 'Warning' }
-        $r.Text += if ($After.Level -in 'Warning', 'Error') { ". The deletion before it: $($After.Text)" } else { '. The restore is not finished' }
+        $r.Text += if ($open) { $open } else { '. The restore is not finished' }
         return $r
     }
     if ($c.kept) { $r.State = 'Erased, copies stay'; $r.Level = ''; return $r }

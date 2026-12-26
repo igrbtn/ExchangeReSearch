@@ -373,6 +373,9 @@ function Complete-PlanVerify {
     if (-not $here) { return }
     $d.Drawn = ''
     $d.NextDraw = [datetime]::MinValue
+    # The check has put its numbers into the table that the page of an erasing uses too
+    $e = $script:App.Incident.Record.Erase
+    if ($e) { $e.Drawn = '' }
     Set-ShellReadStatus -Text "Incident: $($view.Text)" -Tab 'Incident'
     Show-Incident
 }

@@ -247,6 +247,23 @@ Describe 'While it erases and after it' {
         $script:Tab.LblState.Text | Should -BeLike 'Erased for good: 3 of 3*The deletion before it: *'
     }
 
+    It 'partly erased, and then the check finds one in a folder: red, and the numbers beside it are those of the erasing' {
+        & $script:Gone3; & $script:Choose; & $script:Agree
+        $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
+        & $script:DoErase
+        $script:Hook.Clear()
+        & $script:AddMail 'c@x.test' 'x9'
+        & $script:Click 'BtnVerify'
+        & $script:DoVerify
+        "$($script:Tab.StateBar.Tag)|$($script:Tab.LblState.Text)" | Should -BeLike 'Error|Partly erased: 2 of 3, 1 not erased. The deletion before it: Not finished: 1 message is left*'
+        # The table comes in a later turn of the timer
+        $script:App.Incident.Record.Erase.NextDraw = [datetime]::MinValue
+        Show-Incident
+        $names = @($script:Tab.GridNumbers.Items | ForEach-Object { $_['Name'] })
+        $names | Should -Contain 'Chosen to be erased'
+        $names | Should -Not -Contain 'Mailboxes checked again'
+    }
+
     It 'Partly erased: yellow, the reason in the list, and Retry failed asks for that one only' {
         & $script:Gone3; & $script:Choose; & $script:Agree
         $script:Hook.DeleteItem = { param($Who) if ($Who -like 'b*') { 'ErrorAccessDenied' } }
