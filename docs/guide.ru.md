@@ -100,7 +100,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\scripts\New-OperatorRoleGroup.ps1
 
 Ожидаемый результат: группа, три её роли, область с числом ящиков в ней, участники, строка `Quarantine mailbox: quarantine@contoso.com is in the scope` и список того, что будет создано. Пока ничего не изменено. Посмотрите на число ящиков. Если оно верное, запустите ту же строку ещё раз, добавив в конце `-Apply`.
 
-Ожидаемый результат: три строки, которые начинаются с `Created:` - роль `ExchangeReSearch Server List`, область `ExchangeReSearch Operators Scope` и группа ролей `ExchangeReSearch Operators`. Роли начинают работать не сразу, это может занять несколько минут.
+Ожидаемый результат: три строки, которые начинаются с `Created:` - роль `ExchangeReSearch Server List`, область `ExchangeReSearch Operators Scope` и группа ролей `ExchangeReSearch Operators`. Между ними Exchange выводит два предупреждения, что область `won't be applied` к двум ролям. Так и должно быть: она ограничивает только `ApplicationImpersonation`. Роли начинают работать не сразу, это может занять несколько минут.
 
 - Несколько операторов: `-Member CONTOSO\anna,CONTOSO\boris`.
 - Другая область: `-RecipientFilter "CustomAttribute1 -ne 'VIP'"`, отдельно или вместе с OU, либо `-WholeOrganization`. Карантин всегда должен быть внутри неё. Если область задана фильтром, ящики вне её остаются в списке поиска и названы как `could not be checked`.
@@ -132,7 +132,7 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\
 Групповая политика, которая разрешает только подписанные скрипты, сильнее, чем `-ExecutionPolicy Bypass`. Скрипты не подписаны: на таком компьютере программа не запустится.
 
 1. Введите `ex01.contoso.com` в поле **Server** и нажмите **Connect**. Ожидаемый результат: `Connected: ex01.contoso.com`.
-2. Откройте вкладку **Settings**. Под **EWS address** должно быть `Works: https://...`. Если написано, что Windows не доверяет сертификату, сравните показанный отпечаток с отпечатком на сервере. **Trust this certificate** принимает ровно этот сертификат ровно для этого сервера.
+2. Откройте вкладку **Settings**. Под **EWS address** должно быть `Works: https://...`. Если написано, что Windows не доверяет сертификату, не доверяйте ему на глаз: попросите администратора Exchange выполнить в Exchange Management Shell `Get-ExchangeCertificate -Server ex01 | Format-Table Thumbprint, Services, Subject`. Показанный отпечаток должен быть в этом списке. **Trust this certificate** принимает ровно этот сертификат ровно для этого сервера.
 3. Введите `quarantine@contoso.com` в поле **Quarantine mailbox** и нажмите **Save**.
 4. Нажмите **Check rights**. Ожидаемый результат: пять строк, которые начинаются с `OK`. Строка `MISSING` говорит, что без этого не работает. Если речь о ящиках, подождите несколько минут после 1.3, нажмите **Disconnect** и **Connect** и проверьте ещё раз.
 
@@ -144,7 +144,7 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\
 
 Нужно то, по чему искать. Лучше всего **MessageId** фишингового письма: откройте его в Outlook, File, Properties, Internet headers, строка `Message-ID`. Если его нет, подойдут отправитель и тема.
 
-У каждого шага есть кнопка вверху вкладки **Incident**. Цветная полоса всегда говорит, на каком вы шаге.
+У каждого шага есть кнопка вверху вкладки **Incident**. Цветная полоса всегда говорит, на каком вы шаге. Снимки сделаны в лаборатории: имена и числа на них не те, что в тексте.
 
 ### 2.1 Поиск
 
@@ -296,7 +296,7 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\
 ![Возвращено](img/6-restored.png)
 
 - Письмо возвращается в ту папку, где было. Если её больше нет - в Inbox, и из архива тоже: в Inbox основного ящика.
-- **После возврата страница никогда не бывает зелёной.** Она жёлтая, пока от удаления что-то не закончено, и говорит, что именно; иначе серая.
+- **После возврата страница никогда не бывает зелёной.** Она жёлтая, пока от удаления что-то не закончено, и говорит, что именно; иначе серая. Серый инцидент закончен: в списке **Not finished** его нет, а кнопка **Close incident** выключена.
 - **Этот план больше ничего не удаляет и не проверяет.** Чтобы удалить снова, нажмите **New search** и начните с 2.1.
 - **Если часть писем надо стереть, а часть вернуть, сначала сотрите** (4.2).
 - Копии остаются в карантине.
@@ -337,6 +337,7 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\
 | `Not known whether 2 messages are erased: ...` | **Check unknown**. Она ничего не стирает. Если не помогло - **Check again** |
 | `Erasing interrupted: 5 of 11 erased, 6 not started` | **Continue**. Или **Restore** для остальных |
 | `Partly erased: 9 of 11, 2 not erased` | Причины в списке. **Retry failed**, если кнопка есть, иначе **Check again** или **Close incident** |
+| `Erased for good: 1 of 1. 2 messages from before the incident lie in Recoverable Items` | Эти два письма удалил не этот инцидент. Если их удалил прежний, отметьте **Also the finished ones**, откройте его и сотрите их там |
 | `Erased for good: 9 of 9. The deletion before it: ...` | Стирание закончено, а удаление до него нет. **Check again** или **Close incident** |
 
 ## 5. Файлы, журналы, обновление и удаление

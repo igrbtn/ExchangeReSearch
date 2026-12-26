@@ -100,7 +100,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\scripts\New-OperatorRoleGroup.ps1
 
 Expected: the group, its three roles, the scope with the number of mailboxes in it, the members, `Quarantine mailbox: quarantine@contoso.com is in the scope`, and the list of what would be created. Nothing is changed yet. Look at the number of mailboxes. When it is right, run the same line again with `-Apply` at the end.
 
-Expected: three lines that begin with `Created:`, for the role `ExchangeReSearch Server List`, the management scope `ExchangeReSearch Operators Scope` and the role group `ExchangeReSearch Operators`. Exchange can take some minutes until the roles work.
+Expected: three lines that begin with `Created:`, for the role `ExchangeReSearch Server List`, the management scope `ExchangeReSearch Operators Scope` and the role group `ExchangeReSearch Operators`. Between them Exchange prints two warnings that the scope `won't be applied` to two of the roles. That is right: it limits only `ApplicationImpersonation`. Exchange can take some minutes until the roles work.
 
 - Several operators: `-Member CONTOSO\anna,CONTOSO\boris`.
 - Another scope: `-RecipientFilter "CustomAttribute1 -ne 'VIP'"`, alone or together with the OU, or `-WholeOrganization`. The quarantine mailbox must always be in it. With a filter the mailboxes outside of the scope stay in the list of the search and are named as `could not be checked`.
@@ -132,7 +132,7 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\ExchangeReSearch\
 A group policy that allows only signed scripts goes before `-ExecutionPolicy Bypass`. The scripts are not signed: such a computer cannot run the program.
 
 1. Type `ex01.contoso.com` into **Server** and press **Connect**. Expected: `Connected: ex01.contoso.com`.
-2. Open the tab **Settings**. Expected below **EWS address**: `Works: https://...`. When it says that Windows does not trust the certificate, compare the thumbprint that is shown with that of your server. **Trust this certificate** accepts exactly this one for exactly this server.
+2. Open the tab **Settings**. Expected below **EWS address**: `Works: https://...`. When it says that Windows does not trust the certificate, do not trust it unseen: ask the administrator of Exchange to run `Get-ExchangeCertificate -Server ex01 | Format-Table Thumbprint, Services, Subject` in the Exchange Management Shell. The thumbprint that is shown has to be in that list. **Trust this certificate** accepts exactly this one for exactly this server.
 3. Type `quarantine@contoso.com` into **Quarantine mailbox** and press **Save**.
 4. Press **Check rights**. Expected: five lines that begin with `OK`. A line `MISSING` says what does not work without it. When it is about mailboxes, wait some minutes after 1.3, press **Disconnect** and **Connect**, and check again.
 
@@ -144,7 +144,7 @@ These are settings of the operator who is logged on. Each operator enters the qu
 
 You need something to search for. Best is the **MessageId** of the phishing message: open it in Outlook, File, Properties, Internet headers, line `Message-ID`. Without it, sender and subject do.
 
-Each step has a button at the top of the tab **Incident**. The coloured bar always says where you are.
+Each step has a button at the top of the tab **Incident**. The coloured bar always says where you are. The pictures are from the lab: their names and numbers are not those of the text.
 
 ### 2.1 Search
 
@@ -296,7 +296,7 @@ Expected: `Restored: 1 of 1`. The list names the folder of each message.
 ![Restored](img/6-restored.png)
 
 - A message returns to the folder it came from. When that folder is gone, it goes to the Inbox, also from an archive: to the Inbox of the primary mailbox.
-- **The page is never green after a restore.** It is yellow while something of the deletion is open, and says what, else grey.
+- **The page is never green after a restore.** It is yellow while something of the deletion is open, and says what, else grey. A grey one is finished: it leaves the list **Not finished**, and **Close incident** is off.
 - **This plan deletes and checks nothing any more.** To delete again, press **New search** and begin with 2.1.
 - **If you want to erase some messages for good and restore others, erase first** (4.2).
 - The copies stay in the quarantine.
@@ -337,6 +337,7 @@ Expected: `Erased for good: 11 of 11`, or `Erased for good: 11 of 11. Copies of 
 | `Not known whether 2 messages are erased: ...` | **Check unknown**. It erases nothing. If it stays, **Check again** |
 | `Erasing interrupted: 5 of 11 erased, 6 not started` | **Continue**. Or **Restore** for the others |
 | `Partly erased: 9 of 11, 2 not erased` | See the reasons in the list. **Retry failed** when it is offered, else **Check again** or **Close incident** |
+| `Erased for good: 1 of 1. 2 messages from before the incident lie in Recoverable Items` | This incident did not delete those two. When an earlier one did, tick **Also the finished ones**, open it and erase them there |
 | `Erased for good: 9 of 9. The deletion before it: ...` | The erasing is done, the deletion is not. **Check again**, or **Close incident** |
 
 ## 5. Files, logs, updating and removing
