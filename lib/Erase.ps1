@@ -482,7 +482,7 @@ function Get-HoldText {
     $single = @($keep | Where-Object { $_.Single -ceq 'yes' }).Count
     if ($keep) { & $row 'A copy stays' Note "in $(Format-Count $keep.Count mailbox): $(@(if ($hold) { "$hold on hold" }; if ($single) { "$single with single item recovery" }) -join ', '). Users cannot recover the message there any more, an administrator can, until the hold or the retention time ends" }
     if ($dark) { & $row 'Not known' Note "$(Format-Count $dark.Count mailbox): Exchange did not say whether $(if ($dark.Count -eq 1) { 'it is' } else { 'they are' }) on hold or $(if ($dark.Count -eq 1) { 'has' } else { 'have' }) single item recovery. A copy may stay for an administrator" }
-    if ($none) { & $row 'Without a hold' Note "$(Format-Count $none mailbox) without a hold of $(if ($none -eq 1) { 'its' } else { 'their' }) own and without single item recovery: nobody can bring the message back there. A hold of the whole organization is not shown to your role" }
+    if ($none) { & $row 'Without a hold' Note "$(Format-Count $none mailbox) without a hold of $(if ($none -eq 1) { 'its' } else { 'their' }) own and without single item recovery: nothing there is known to keep a copy of a message. An invitation or an entry of a calendar may still leave a copy for an administrator. A hold of the whole organization is not shown to your role" }
 }
 
 function Test-Erase {

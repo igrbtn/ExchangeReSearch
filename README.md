@@ -162,6 +162,7 @@ What it does:
 What stays:
 
 - **A mailbox on hold or with single item recovery keeps a copy** where users do not see it, in `Purges` or `DiscoveryHolds`. Users cannot recover it, an administrator can, until the hold or the retention time ends. The program cannot take it away. The page says of how many messages, and is grey then: "Erased for good: 11 of 11. Copies of 4 stay for an administrator".
+- **An invitation or an entry of a calendar may leave a copy also without a hold**: Exchange keeps versions of them in `Calendar Logging`. Users do not see it, an administrator does. The page counts it among the copies that stay.
 - What Exchange did not say about a mailbox is "not known". A hold of the whole organization is never shown to the role of an operator. Backups and copies outside of Exchange are not known to this program either.
 - A message that its owner deleted before the incident is not touched, even when it is the same one. The page says that users can recover it.
 - The quarantine. This version never cleans it.
